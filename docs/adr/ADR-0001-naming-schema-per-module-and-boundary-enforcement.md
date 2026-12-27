@@ -36,7 +36,7 @@
 | Java Package / Maven Group | `io.github.<user>.mercato.<domain>` | 統一根套件，避免建立無邊界的 `common`/`core` 領域雜燴 |
 | 領域模組（P0 單體內模組） | `iam`、`catalog`、`search`、`cart`、`inventory`、`ordering`、`payment` | 以純 Bounded Context 命名；P2 拆為獨立服務時才加 `-service` 後綴 |
 | 共用技術庫 | `io.github.<user>.mercato.libs.*` | 僅限橫切技術與純契約（`event-envelope`、`outbox-core`、`observability-starter`、`test-support`），禁止承載業務邏輯 |
-| PostgreSQL Schema | `mercato_<module>`（共 7 個獨立 Schema） | Schema-per-Module，徹底隔離資料所有權 |
+| PostgreSQL Schema | `mercato_<module>`（7 個領域 Schema）＋ `mercato_outbox`（P0a 基礎設施 Schema） | Schema-per-Module 隔離領域資料所有權；`mercato_outbox` 僅由 `libs/outbox-core` 獨佔管理 |
 | Kafka Topic（P2 起） | `mercato.<domain>.events.v1`、`mercato.<domain>.events.v1.dlq.<consumer>` | 以 `專案.領域.事件.版本` 隔離演進版本與消費者 DLQ |
 | Redis Key | `mercato:inv:sku:{skuId}:soldout`、`mercato:ratelimit:{scope}:{id}` | 冒號階層＋固定前綴，明確區分用途且不承載交易真相 |
 | 容器與 K8s Namespace | `ghcr.io/<user>/mercato-core:<ver>`、`mercato-local` / `mercato-staging` | 清楚區分映像版本與部署環境 |
@@ -52,6 +52,8 @@
 - `mercato_inventory`
 - `mercato_ordering`
 - `mercato_payment`
+
+此外，在 P0a 模組化單體階段額外配置一個共用基礎設施 Schema **`mercato_outbox`**（存放 `outbox_events` 與 `processed_events`），由 `libs/outbox-core` 獨佔擁有與遷移管理：領域模組**僅能透過 `OutboxWriter` 與 `InboxGuard` 互動，嚴禁直接以 SQL 查詢或寫入 `mercato_outbox`**；未來在 P2 將任一模組拆為獨立微服務時，該服務即隨 `outbox-core` 帶走自己專屬的 Outbox／Inbox Schema 與資料表，維持零業務層改造（詳見 [ADR-0004](ADR-0004-transactional-outbox-and-event-publisher-abstraction.md)）。
 
 嚴格禁止跨 Schema 外鍵（Foreign Key）、跨 Schema `JOIN` 與跨模組共用 JPA Entity。為確保每個模組的資料庫演進獨立並降低人為失誤靜默失敗的風險，在 `ModuleFlywayConfiguration` 建立**三層 Flyway 防護機制**：
 
