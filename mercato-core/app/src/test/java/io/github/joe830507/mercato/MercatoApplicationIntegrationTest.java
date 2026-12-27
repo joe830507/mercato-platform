@@ -111,13 +111,14 @@ class MercatoApplicationIntegrationTest {
                     .as("Schema %s should have its own flyway_schema_history table", schema)
                     .isEqualTo(1);
 
-            Integer appliedV1Count = jdbcTemplate.queryForObject(
-                    "SELECT COUNT(*) FROM " + schema + ".flyway_schema_history WHERE version = '1' AND success = true",
+            Integer appliedMigrationCount = jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM " + schema
+                            + ".flyway_schema_history WHERE (version = '1' OR (version IS NULL AND type = 'SQL')) AND success = true",
                     Integer.class
             );
-            assertThat(appliedV1Count)
-                    .as("Schema %s should have V1 migration applied", schema)
-                    .isEqualTo(1);
+            assertThat(appliedMigrationCount)
+                    .as("Schema %s should have at least one Flyway migration applied", schema)
+                    .isGreaterThanOrEqualTo(1);
         }
     }
 

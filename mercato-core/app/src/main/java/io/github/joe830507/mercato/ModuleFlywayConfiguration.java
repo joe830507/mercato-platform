@@ -50,10 +50,14 @@ public class ModuleFlywayConfiguration {
     );
 
     static final String MIGRATION_RESOURCE_PATTERN = "classpath*:db/migration/*/*";
+    static final String ROOT_MIGRATION_RESOURCE_PATTERN = "classpath*:db/migration/*";
+    static final String PLURAL_MIGRATION_RESOURCE_PATTERN = "classpath*:db/migrations/**";
 
     private static final Pattern MIGRATION_FILE_PATH = Pattern.compile(".*/db/migration/([^/]+)/([^/]+)$");
+    private static final Pattern ROOT_MIGRATION_FILE_PATH = Pattern.compile(".*/db/migration/([^/]+)$");
+    private static final Pattern PLURAL_MIGRATION_FILE_PATH = Pattern.compile(".*/db/migrations/(?:.+/)?([^/]+)$");
     private static final Pattern VALID_MODULE_NAME = Pattern.compile("^[a-z][a-z0-9_]*$");
-    private static final Pattern VALID_MIGRATION_FILENAME = Pattern.compile("^(?:V\\d+(?:\\.\\d+)*|R)__.+\\.sql$");
+    private static final Pattern VALID_MIGRATION_FILENAME = Pattern.compile("^(?:V\\d+(?:[._]\\d+)*|R)__.+\\.sql$");
 
     @Bean
     FlywayMigrationInitializer moduleFlywayMigrationInitializer(
@@ -65,22 +69,46 @@ public class ModuleFlywayConfiguration {
         return new FlywayMigrationInitializer(primaryFlyway, ignored -> migrateAllModules(dataSource, modules));
     }
 
+    public static boolean isValidMigrationFilename(String fileName) {
+        return fileName != null && VALID_MIGRATION_FILENAME.matcher(fileName).matches();
+    }
+
+    public static boolean hasValidMigrationForModule(ResourcePatternResolver resolver, String module) throws IOException {
+        String pattern = "classpath*:db/migration/" + module + "/*";
+        for (Resource resource : resolver.getResources(pattern)) {
+            String location = extractLocation(resource);
+            if (isDirectoryResource(resource, location)) {
+                continue;
+            }
+            Matcher matcher = MIGRATION_FILE_PATH.matcher(location);
+            if (!matcher.matches() || !module.equals(matcher.group(1))) {
+                continue;
+            }
+            String fileName = matcher.group(2);
+            if (fileName.startsWith(".")) {
+                continue;
+            }
+            if (isValidMigrationFilename(fileName)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     static List<String> discoverMigrationModules() {
         return discoverMigrationModules(new PathMatchingResourcePatternResolver());
     }
 
     static List<String> discoverMigrationModules(ResourcePatternResolver resolver) {
-        Resource[] resources;
-        try {
-            resources = resolver.getResources(MIGRATION_RESOURCE_PATTERN);
-        } catch (IOException ex) {
-            throw new UncheckedIOException("Failed to scan module Flyway migrations: " + MIGRATION_RESOURCE_PATTERN, ex);
-        }
+        rejectPluralMigrationsDirectory(resolver);
+        rejectRootMigrationFiles(resolver);
+
+        Resource[] resources = resolveResources(resolver, MIGRATION_RESOURCE_PATTERN);
 
         Set<String> modules = new TreeSet<>();
         for (Resource resource : resources) {
             String location = extractLocation(resource);
-            if (location.endsWith("/")) {
+            if (isDirectoryResource(resource, location)) {
                 continue;
             }
             Matcher matcher = MIGRATION_FILE_PATH.matcher(location);
@@ -98,7 +126,7 @@ public class ModuleFlywayConfiguration {
                                 + "' (must match " + VALID_MODULE_NAME.pattern() + ") in " + location
                 );
             }
-            if (!VALID_MIGRATION_FILENAME.matcher(fileName).matches()) {
+            if (!isValidMigrationFilename(fileName)) {
                 throw new IllegalStateException(
                         "Invalid Flyway migration filename '" + fileName + "' in module '" + moduleName
                                 + "' (expected V<version>__<description>.sql or R__<description>.sql): " + location
@@ -113,6 +141,70 @@ public class ModuleFlywayConfiguration {
             );
         }
         return List.copyOf(modules);
+    }
+
+    private static void rejectPluralMigrationsDirectory(ResourcePatternResolver resolver) {
+        for (Resource resource : resolveResources(resolver, PLURAL_MIGRATION_RESOURCE_PATTERN)) {
+            String location = extractLocation(resource);
+            if (isDirectoryResource(resource, location)) {
+                continue;
+            }
+            Matcher matcher = PLURAL_MIGRATION_FILE_PATH.matcher(location);
+            if (!matcher.matches()) {
+                continue;
+            }
+            String fileName = matcher.group(1);
+            if (fileName.startsWith(".")) {
+                continue;
+            }
+            throw new IllegalStateException(
+                    "Misplaced Flyway migration resource under plural 'db/migrations/' directory; "
+                            + "use 'db/migration/<module>/' instead: " + location
+            );
+        }
+    }
+
+    private static void rejectRootMigrationFiles(ResourcePatternResolver resolver) {
+        for (Resource resource : resolveResources(resolver, ROOT_MIGRATION_RESOURCE_PATTERN)) {
+            String location = extractLocation(resource);
+            if (isDirectoryResource(resource, location)) {
+                continue;
+            }
+            Matcher matcher = ROOT_MIGRATION_FILE_PATH.matcher(location);
+            if (!matcher.matches()) {
+                continue;
+            }
+            String fileName = matcher.group(1);
+            if (fileName.startsWith(".")) {
+                continue;
+            }
+            throw new IllegalStateException(
+                    "Misplaced Flyway migration file '" + fileName + "' directly under 'db/migration/' root; "
+                            + "use 'db/migration/<module>/' instead: " + location
+            );
+        }
+    }
+
+    private static Resource[] resolveResources(ResourcePatternResolver resolver, String pattern) {
+        try {
+            return resolver.getResources(pattern);
+        } catch (IOException ex) {
+            throw new UncheckedIOException("Failed to scan module Flyway migrations: " + pattern, ex);
+        }
+    }
+
+    private static boolean isDirectoryResource(Resource resource, String location) {
+        if (location.endsWith("/")) {
+            return true;
+        }
+        if (resource.isFile()) {
+            try {
+                return resource.getFile().isDirectory();
+            } catch (IOException ignored) {
+                return false;
+            }
+        }
+        return false;
     }
 
     private static String extractLocation(Resource resource) {

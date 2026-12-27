@@ -7,11 +7,11 @@ import com.tngtech.archunit.core.domain.JavaClasses;
 import com.tngtech.archunit.core.importer.ClassFileImporter;
 import com.tngtech.archunit.core.importer.ImportOption;
 import io.github.joe830507.mercato.MercatoApplication;
+import io.github.joe830507.mercato.ModuleFlywayConfiguration;
 import java.io.IOException;
 import java.util.List;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
-import org.springframework.core.io.Resource;
 import org.springframework.core.io.support.PathMatchingResourcePatternResolver;
 import org.springframework.modulith.core.ApplicationModules;
 
@@ -79,10 +79,10 @@ class ModuleArchitectureTest {
     void everyDiscoveredDomainModuleHasFlywayMigrationResources() throws IOException {
         PathMatchingResourcePatternResolver resolver = new PathMatchingResourcePatternResolver();
         for (String module : DISCOVERED_DOMAIN_MODULES) {
-            Resource[] migrations = resolver.getResources("classpath*:db/migration/" + module + "/V*.sql");
-            assertThat(migrations)
-                    .as("Domain module '%s' must provide at least one Flyway migration under db/migration/%s/", module, module)
-                    .isNotEmpty();
+            assertThat(ModuleFlywayConfiguration.hasValidMigrationForModule(resolver, module))
+                    .as("Domain module '%s' must provide at least one valid Flyway migration (V*__*.sql or R__*.sql) under db/migration/%s/",
+                            module, module)
+                    .isTrue();
         }
     }
 
