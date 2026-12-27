@@ -17,6 +17,7 @@
 | ----- | ----- | ----- | 
 | **Java Package / Maven Group** | `io.github.<user>.mercato.<domain>` | 統一根套件，避免過度依賴 `core`、`common` 大雜燴 | 
 | **模組（P0 為單體內模組）** | `iam`、`catalog`、`search`、`cart`、`inventory`、`ordering`、`payment` | 以純領域名詞（Bounded Context）切分；P2 拆成獨立服務時才加 `-service` 後綴 | 
+| **API 路徑** | `/api/v1/<資源>`、後台 `/api/v1/admin/<資源>` | 業務與後台 API 都帶版本號；健康檢查維持 `/actuator/health/**` |
 | **Kafka Topic** | `mercato.<domain>.events.v1`、`mercato.<domain>.commands.v1`、`mercato.<domain>.events.v1.dlq.<consumer>` | 用 `專案.領域.事件.版本` 隔離環境與演進版本 | 
 | **Redis Key** | `mercato:inv:sku:{skuId}:soldout`、`mercato:ratelimit:{scope}:{id}` | 冒號分層加固定前綴；Redis 只做限流與售罄短快取，庫存與冪等鍵的真相都在 PostgreSQL | 
 | **資料庫 Schema** | `mercato_iam`、`mercato_catalog`、`mercato_search`、`mercato_cart`、`mercato_inventory`、`mercato_ordering`、`mercato_payment`；基礎設施用 `mercato_outbox` | Schema-per-Module，禁止跨 Schema 外鍵與 `JOIN` | 
@@ -331,7 +332,7 @@ P0 採用 **Polling Relay**（搭配 `FOR UPDATE SKIP LOCKED` 支援多實例併
 * **沒有訂閱者**：視為投遞失敗，照常重試並告警，不可標為已發布。應用程式啟動完成後才開始輪詢。
 * **告警的定義（P0a）**：該筆 `ERROR` 日誌在 Loki 查得到，且 Grafana 有依指標或 `FAILED` 筆數觸發的規則。
 * **不可重試的錯誤**：消費者明確回報重試也不會成功時（例如內容不合規格），直接轉 `FAILED` 並告警，不再重試。
-* **人工重送**：只能把 `FAILED` 重設為 `PENDING`，並將 `retry_count` 歸零；重複投遞由 Inbox 去重。重送功能屬於 P0a 第 2 項；對外的 `POST /api/admin/outbox/{eventId}/replay` 需要員工權限與審計紀錄，因此在第 4 項完成後才開放。
+* **人工重送**：只能把 `FAILED` 重設為 `PENDING`，並將 `retry_count` 歸零；重複投遞由 Inbox 去重。重送功能屬於 P0a 第 2 項；對外的 `POST /api/v1/admin/outbox/{eventId}/replay` 需要員工權限與審計紀錄，因此在第 4 項完成後才開放。
 
 ```
 -- 1. 發布端：交易型發件匣（Outbox Table）
@@ -458,15 +459,15 @@ CREATE TABLE mercato_outbox.processed_events (
 **第 4 項：登入與權限**
 
 * 買家與員工使用 Keycloak 的兩個獨立 realm。沒登入或 token 無效回 `401`；用另一個 realm 的有效 token 或角色不足回 `403`。
-* 不需登入的路徑只有商品與搜尋的讀取 API、健康檢查；API 文件只在本機公開。未設定規則的路徑預設拒絕。
+* 不需登入的路徑只有 `GET /api/v1/products/**`、`GET /api/v1/search/**` 與 `/actuator/health/**`；API 文件只在本機公開。未設定規則的路徑預設拒絕。
 * 要檢查 token 的簽發者與 `audience`。Access token 有效 5 分鐘，停用帳號或收回角色後最慢於到期時生效。沒有金鑰可驗證時一律拒絕，不可放行。
 * 買家只能存取自己的資料；存取別人的資源回 `404`，不透露是否存在。本項先用測試用路徑驗證，第 7 項再用訂單查詢 API 驗證。
 * 員工分兩種角色：`ADMIN`（全部後台功能）與 `OPERATOR`（日常營運，不能重送事件）。`OPERATOR` 的其他權限在第 11 項驗收。
 * 後台寫入成功就一定有審計紀錄，寫入回滾則不留「成功」紀錄。內容包含操作者、時間、動作、對象、異動前後與 `correlationId`。
 * 已登入者被拒絕的後台操作（`403`、`404`、`409`）用獨立交易寫審計；`401` 只寫日誌與指標。審計寫入失敗時仍維持拒絕並告警。
 * 審計紀錄只能新增，以資料庫 trigger 擋下 `UPDATE`、`DELETE`、`TRUNCATE`；不防範資料庫管理者。
-* `GET /api/admin/outbox/events?status=FAILED`：查詢失敗的事件，兩種角色都可用。
-* `POST /api/admin/outbox/{eventId}/replay`：限 `ADMIN`。只接受 `FAILED`，其他狀態回 `409`，不存在回 `404`。
+* `GET /api/v1/admin/outbox/events?status=FAILED`：查詢失敗的事件，兩種角色都可用。
+* `POST /api/v1/admin/outbox/{eventId}/replay`：限 `ADMIN`。只接受 `FAILED`，其他狀態回 `409`，不存在回 `404`。
 
 **第 5 項：商品與基本搜尋**
 
@@ -514,7 +515,7 @@ CREATE TABLE mercato_outbox.processed_events (
 * 訂單狀態只能依第六節的表轉換，以 CAS 更新。建單與每次成功轉換都寫入狀態歷程。
 * 不合法的轉換一律拒絕，並用獨立交易留下紀錄。要求轉到目前的狀態視為重複，不算違規；CAS 搶輸時重新讀取狀態，再依表判斷。
 * 狀態轉換在同一交易寫出對應的庫存指令。
-* 提供買家查詢自己訂單的清單與單筆 API。
+* 結帳 API 為 `POST /api/v1/checkouts`；買家用 `GET /api/v1/orders` 與 `GET /api/v1/orders/{orderId}` 查詢自己的訂單。
 * 建單成功後，由訂單事件從購物車扣除已結帳的數量，最多扣到 0，只扣一次；結帳期間新加入的商品要保留。扣除失敗不影響訂單與庫存。
 * 限流：每位買家每分鐘 10 次結帳，可設定、可關閉；已有結果的重送不計次。Redis 逾時上限 100 毫秒，逾時或中斷時放行。
 * 透過 API 補驗情境 1：關閉限流，1,000 人搶 1 件，恰好 1 筆成功、999 筆 `409 OUT_OF_STOCK`、沒有 5xx。
