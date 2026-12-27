@@ -7,8 +7,11 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
@@ -19,9 +22,14 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 /**
  * Polling relay worker that claims eligible {@code PENDING} outbox events using
- * {@code FOR UPDATE SKIP LOCKED} with a {@code NOT EXISTS} per-{@code partition_key} ordering
- * guard, delivers each event via {@link EventPublisher}, and applies configurable retry backoff
- * and {@code FAILED} alerting (per docs/mercato.md Section 8).
+ * {@code FOR UPDATE SKIP LOCKED} with a {@code NOT EXISTS} per-{@code (topic, partition_key)}
+ * ordering guard, delivers each event via {@link EventPublisher}, and applies configurable retry
+ * backoff and {@code FAILED} alerting (per docs/mercato.md Section 8).
+ *
+ * <p>If delivery throws a {@link NonRetryableEventException} (directly or in its cause chain),
+ * the event transitions straight to {@link OutboxStatus#FAILED} without consuming remaining
+ * automatic retries; {@code retry_count} remains unchanged (reflecting only auto-retries already
+ * scheduled).
  */
 public class OutboxRelay {
 
@@ -72,7 +80,7 @@ public class OutboxRelay {
         this.properties = Objects.requireNonNull(properties, "properties must not be null");
 
         this.failedCounter = Counter.builder(FAILED_METRIC_NAME)
-                .description("Total number of outbox events that transitioned to FAILED after exhausting auto-retries")
+                .description("Total number of outbox events that transitioned to FAILED (exhausted auto-retries or non-retryable failure)")
                 .register(meterRegistry);
 
         String table = properties.getSchema() + ".outbox_events";
@@ -196,7 +204,12 @@ public class OutboxRelay {
         try {
             eventPublisher.publish(event);
         } catch (Throwable ex) {
-            if (ex instanceof VirtualMachineError vmError && !(ex instanceof StackOverflowError)) {
+            // Both top-level and cause-chain non-StackOverflowError VirtualMachineError (e.g., a
+            // transient OOM wrapped inside NonRetryableEventException) follow normal retry
+            // progression, commit retry/FAILED state, and rethrow the VirtualMachineError
+            // post-commit instead of immediately fast-failing and blocking the partition.
+            VirtualMachineError vmError = findFatalVirtualMachineError(ex);
+            if (vmError != null) {
                 PollOutcome failureOutcome = PollOutcome.PROCESSED;
                 try {
                     failureOutcome = handlePublishFailure(event, now, vmError);
@@ -217,7 +230,7 @@ public class OutboxRelay {
                         event.partitionKey(),
                         event.aggregateId(),
                         event.eventType(),
-                        vmError
+                        ex
                 );
                 return new PollResult(failureOutcome, vmError);
             }
@@ -240,6 +253,32 @@ public class OutboxRelay {
     }
 
     private PollOutcome handlePublishFailure(OutboxEvent event, Instant now, Throwable ex) {
+        // A transient OOM (or other non-StackOverflowError VirtualMachineError) wrapped inside
+        // NonRetryableEventException must follow normal retry progression instead of immediately
+        // failing and blocking the partition.
+        NonRetryableEventException nonRetryable = findFatalVirtualMachineError(ex) != null
+                ? null
+                : findNonRetryableCause(ex);
+        if (nonRetryable != null) {
+            String errorMessage = formatError(nonRetryable);
+            MapSqlParameterSource params = new MapSqlParameterSource()
+                    .addValue("lastError", errorMessage)
+                    .addValue("eventId", event.eventId());
+            jdbcTemplate.update(markFailedSql, params);
+            log.error(
+                    "Outbox event transitioned immediately to FAILED (non-retryable): "
+                            + "event_id={}, partition_key={}, aggregate_id={}, event_type={}, retry_count={}, non_retryable=true, last_error={}",
+                    event.eventId(),
+                    event.partitionKey(),
+                    event.aggregateId(),
+                    event.eventType(),
+                    event.retryCount(),
+                    errorMessage,
+                    ex
+            );
+            return PollOutcome.TRANSITIONED_TO_FAILED;
+        }
+
         String errorMessage = formatError(ex);
         if (event.retryCount() >= properties.getMaxAutoRetries()) {
             MapSqlParameterSource params = new MapSqlParameterSource()
@@ -302,6 +341,30 @@ public class OutboxRelay {
      */
     protected void beforeMarkPublished(OutboxEvent event) {
         // No-op in production
+    }
+
+    private static VirtualMachineError findFatalVirtualMachineError(Throwable ex) {
+        Set<Throwable> visited = Collections.newSetFromMap(new IdentityHashMap<>());
+        Throwable current = ex;
+        while (current != null && visited.add(current)) {
+            if (current instanceof VirtualMachineError vmError && !(current instanceof StackOverflowError)) {
+                return vmError;
+            }
+            current = current.getCause();
+        }
+        return null;
+    }
+
+    private static NonRetryableEventException findNonRetryableCause(Throwable ex) {
+        Set<Throwable> visited = Collections.newSetFromMap(new IdentityHashMap<>());
+        Throwable current = ex;
+        while (current != null && visited.add(current)) {
+            if (current instanceof NonRetryableEventException nonRetryable) {
+                return nonRetryable;
+            }
+            current = current.getCause();
+        }
+        return null;
     }
 
     private static String formatError(Throwable ex) {

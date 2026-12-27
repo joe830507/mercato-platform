@@ -1085,6 +1085,218 @@ class OutboxInboxIntegrationTest {
         assertThat(countProcessedEvents("swallow-consumer", stored.eventId())).isZero();
     }
 
+    @Test
+    void nonRetryableExceptionFailsFastOnFirstAttemptRollsBackIsolatesTopicsAndAllowsReplay() {
+        OutboxEvent firstOrderEvent = writeInTx(
+                EventTopics.ORDER_EVENTS_V1,
+                sampleEnvelope("order", "ord_nr_1", "chk_nr", 1L, "mercato.order.created")
+        );
+        OutboxEvent secondOrderEvent = writeInTx(
+                EventTopics.ORDER_EVENTS_V1,
+                sampleEnvelope("order", "ord_nr_1", "chk_nr", 2L, "mercato.order.paid")
+        );
+        OutboxEvent otherTopicSamePartitionEvent = writeInTx(
+                EventTopics.PAYMENT_EVENTS_V1,
+                sampleEnvelope("payment", "pay_nr_1", "chk_nr", 1L, "mercato.payment.confirmed")
+        );
+
+        Logger relayLogger = (Logger) LoggerFactory.getLogger(OutboxRelay.class);
+        ListAppender<ILoggingEvent> logAppender = new ListAppender<>();
+        logAppender.start();
+        relayLogger.addAppender(logAppender);
+
+        try {
+            AtomicBoolean shouldFailFirst = new AtomicBoolean(true);
+            AtomicInteger firstOrderInvocations = new AtomicInteger(0);
+            List<UUID> deliveredOrder = new ArrayList<>();
+
+            TransactionTemplate requiredTx = new TransactionTemplate(txManager);
+            requiredTx.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRED);
+
+            InProcessEventPublisher publisher = new InProcessEventPublisher(txManager, namedJdbcTemplate);
+            publisher.subscribe(EventTopics.ORDER_EVENTS_V1, event -> requiredTx.executeWithoutResult(status ->
+                    inboxGuard.executeOnce("non-retryable-order-consumer", event, () -> {
+                        if (event.eventId().equals(firstOrderEvent.eventId())) {
+                            firstOrderInvocations.incrementAndGet();
+                            jdbcTemplate.update(
+                                    "INSERT INTO mercato_outbox.test_business_records (id, note) VALUES (?, ?)",
+                                    "ord_nr_1", "applied-by-consumer"
+                            );
+                            if (shouldFailFirst.get()) {
+                                throw new NonRetryableEventException("Invalid\u0000payload\u0000rejected");
+                            }
+                        }
+                        deliveredOrder.add(event.eventId());
+                        recordConsumerEffect(event.eventId(), "non-retryable-order-consumer");
+                    })
+            ));
+            publisher.subscribe(EventTopics.PAYMENT_EVENTS_V1, event -> requiredTx.executeWithoutResult(status ->
+                    inboxGuard.executeOnce("non-retryable-payment-consumer", event, () -> {
+                        deliveredOrder.add(event.eventId());
+                        recordConsumerEffect(event.eventId(), "non-retryable-payment-consumer");
+                    })
+            ));
+
+            OutboxRelay relay = new OutboxRelay(
+                    namedJdbcTemplate, txManager, publisher, clock, meterRegistry, properties
+            );
+
+            // Single pollOnce():
+            // - firstOrderEvent transitions straight to FAILED on attempt 1 (does NOT burn 5 retries)
+            // - secondOrderEvent on the SAME (topic, partition_key) stays blocked (PENDING)
+            // - otherTopicSamePartitionEvent on a DIFFERENT topic with same partition_key publishes freely
+            int processed = relay.pollOnce();
+            assertThat(processed).isEqualTo(2);
+            assertThat(firstOrderInvocations.get()).isEqualTo(1);
+            assertThat(deliveredOrder).containsExactly(otherTopicSamePartitionEvent.eventId());
+
+            // 1. Consumer business row and processed_events marker BOTH rolled back
+            assertThat(countBusinessRecords("ord_nr_1")).isZero();
+            assertThat(countProcessedEvents("non-retryable-order-consumer", firstOrderEvent.eventId())).isZero();
+            assertThat(countConsumerEffects(firstOrderEvent.eventId(), "non-retryable-order-consumer")).isZero();
+
+            // 2. Event is immediately FAILED with retry_count = 0, sanitized last_error, metric +1, ERROR log
+            OutboxEvent failedRow = loadEvent(firstOrderEvent.eventId());
+            assertThat(failedRow.status()).isEqualTo(OutboxStatus.FAILED);
+            assertThat(failedRow.retryCount()).isZero();
+            assertThat(failedRow.lastError())
+                    .isEqualTo("NonRetryableEventException: Invalidpayloadrejected")
+                    .doesNotContain("\u0000");
+            assertThat(meterRegistry.get(OutboxRelay.FAILED_METRIC_NAME).counter().count()).isEqualTo(1.0);
+
+            assertThat(logAppender.list)
+                    .anySatisfy(logEvent -> {
+                        assertThat(logEvent.getLevel()).isEqualTo(Level.ERROR);
+                        assertThat(logEvent.getFormattedMessage())
+                                .contains("event_id=" + firstOrderEvent.eventId())
+                                .contains("partition_key=chk_nr")
+                                .contains("aggregate_id=ord_nr_1")
+                                .contains("non_retryable=true")
+                                .contains("Invalidpayloadrejected");
+                    });
+
+            // 3. Same (topic, partition_key) stays blocked; different topic already published
+            assertThat(loadEvent(secondOrderEvent.eventId()).status()).isEqualTo(OutboxStatus.PENDING);
+            assertThat(loadEvent(otherTopicSamePartitionEvent.eventId()).status()).isEqualTo(OutboxStatus.PUBLISHED);
+            assertThat(relay.pollOnce()).isZero();
+
+            // 4. Replay resets to PENDING (retry_count = 0) and delivers both order events in order once fixed
+            shouldFailFirst.set(false);
+            clock.advance(Duration.ofMinutes(1));
+            OutboxEvent replayed = replayService.replay(firstOrderEvent.eventId(), "ops-hank", "payload fixed");
+            assertThat(replayed.status()).isEqualTo(OutboxStatus.PENDING);
+            assertThat(replayed.retryCount()).isZero();
+            assertThat(replayed.lastError()).isNull();
+
+            assertThat(relay.pollOnce()).isEqualTo(2);
+            assertThat(deliveredOrder).containsExactly(
+                    otherTopicSamePartitionEvent.eventId(),
+                    firstOrderEvent.eventId(),
+                    secondOrderEvent.eventId()
+            );
+            assertThat(loadEvent(firstOrderEvent.eventId()).status()).isEqualTo(OutboxStatus.PUBLISHED);
+            assertThat(loadEvent(secondOrderEvent.eventId()).status()).isEqualTo(OutboxStatus.PUBLISHED);
+            assertThat(countBusinessRecords("ord_nr_1")).isEqualTo(1);
+            assertThat(countProcessedEvents("non-retryable-order-consumer", firstOrderEvent.eventId())).isEqualTo(1);
+            assertThat(countProcessedEvents("non-retryable-order-consumer", secondOrderEvent.eventId())).isEqualTo(1);
+            assertThat(countPendingOrFailedRows()).isZero();
+        } finally {
+            relayLogger.detachAppender(logAppender);
+        }
+    }
+
+    @Test
+    void wrappedNonRetryableExceptionInCauseChainFailsFastOnFirstAttempt() {
+        OutboxEvent stored = writeInTx(
+                EventTopics.ORDER_EVENTS_V1,
+                sampleEnvelope("order", "ord_nr_wrap", "chk_nr_wrap", 1L, "mercato.order.created")
+        );
+
+        AtomicInteger consumerInvocations = new AtomicInteger(0);
+        TransactionTemplate requiredTx = new TransactionTemplate(txManager);
+        requiredTx.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRED);
+
+        InProcessEventPublisher publisher = new InProcessEventPublisher(txManager, namedJdbcTemplate);
+        publisher.subscribe(EventTopics.ORDER_EVENTS_V1, event -> requiredTx.executeWithoutResult(status ->
+                inboxGuard.executeOnce("wrapped-nr-consumer", event, () -> {
+                    consumerInvocations.incrementAndGet();
+                    jdbcTemplate.update(
+                            "INSERT INTO mercato_outbox.test_business_records (id, note) VALUES (?, ?)",
+                            "ord_nr_wrap", "should-rollback"
+                    );
+                    throw new RuntimeException("wrapped", new NonRetryableEventException("REJECTED"));
+                })
+        ));
+
+        OutboxRelay relay = new OutboxRelay(
+                namedJdbcTemplate, txManager, publisher, clock, meterRegistry, properties
+        );
+
+        // Single pollOnce() detects NonRetryableEventException in cause chain -> immediate FAILED
+        assertThat(relay.pollOnce()).isEqualTo(1);
+        assertThat(consumerInvocations.get()).isEqualTo(1);
+        assertThat(countBusinessRecords("ord_nr_wrap")).isZero();
+        assertThat(countProcessedEvents("wrapped-nr-consumer", stored.eventId())).isZero();
+
+        OutboxEvent failedRow = loadEvent(stored.eventId());
+        assertThat(failedRow.status()).isEqualTo(OutboxStatus.FAILED);
+        assertThat(failedRow.retryCount()).isZero();
+        assertThat(failedRow.lastError()).isEqualTo("NonRetryableEventException: REJECTED");
+        assertThat(meterRegistry.get(OutboxRelay.FAILED_METRIC_NAME).counter().count()).isEqualTo(1.0);
+
+        // No further retries occur
+        assertThat(relay.pollOnce()).isZero();
+        assertThat(consumerInvocations.get()).isEqualTo(1);
+    }
+
+    @Test
+    void nonRetryableExceptionWrappingOutOfMemoryErrorRetriesSixAttemptsBeforeFailed() {
+        OutboxEvent stored = writeInTx(
+                EventTopics.ORDER_EVENTS_V1,
+                sampleEnvelope("order", "ord_nr_oom", "chk_nr_oom", 1L, "mercato.order.created")
+        );
+
+        AtomicInteger consumerInvocations = new AtomicInteger(0);
+        TransactionTemplate requiredTx = new TransactionTemplate(txManager);
+        requiredTx.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRED);
+
+        InProcessEventPublisher publisher = new InProcessEventPublisher(txManager, namedJdbcTemplate);
+        publisher.subscribe(EventTopics.ORDER_EVENTS_V1, event -> requiredTx.executeWithoutResult(status ->
+                inboxGuard.executeOnce("nr-oom-consumer", event, () -> {
+                    consumerInvocations.incrementAndGet();
+                    throw new NonRetryableEventException("x", new OutOfMemoryError("transient"));
+                })
+        ));
+
+        OutboxRelay relay = new OutboxRelay(
+                namedJdbcTemplate, txManager, publisher, clock, meterRegistry, properties
+        );
+
+        // Must NOT fast-fail on attempt 1: retries through 1 initial + 5 auto-retries = 6 attempts,
+        // committing retry/FAILED state and rethrowing the cause-chain OutOfMemoryError post-commit on each attempt
+        for (int attempt = 1; attempt <= 6; attempt++) {
+            assertThatThrownBy(relay::pollOnce)
+                    .isInstanceOf(OutOfMemoryError.class)
+                    .hasMessageContaining("transient");
+            OutboxEvent row = loadEvent(stored.eventId());
+            if (attempt < 6) {
+                assertThat(row.status()).isEqualTo(OutboxStatus.PENDING);
+                assertThat(row.retryCount()).isEqualTo(attempt);
+                assertThat(row.lastError()).contains("transient");
+                assertThat(meterRegistry.get(OutboxRelay.FAILED_METRIC_NAME).counter().count()).isZero();
+                clock.set(row.nextRetryAt());
+            } else {
+                assertThat(row.status()).isEqualTo(OutboxStatus.FAILED);
+                assertThat(row.retryCount()).isEqualTo(5);
+                assertThat(row.lastError()).contains("transient");
+            }
+        }
+
+        assertThat(consumerInvocations.get()).isEqualTo(6);
+        assertThat(meterRegistry.get(OutboxRelay.FAILED_METRIC_NAME).counter().count()).isEqualTo(1.0);
+        assertThat(relay.pollOnce()).isZero();
+    }
+
     private OutboxEvent writeInTx(String topic, EventEnvelope<Map<String, String>> envelope) {
         return txTemplate.execute(status -> outboxWriter.write(topic, envelope));
     }
