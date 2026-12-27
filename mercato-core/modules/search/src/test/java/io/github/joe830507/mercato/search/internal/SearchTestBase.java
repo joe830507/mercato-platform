@@ -7,6 +7,7 @@ import io.github.joe830507.mercato.catalog.api.ProductSnapshot;
 import io.github.joe830507.mercato.catalog.api.ProductStatus;
 import io.github.joe830507.mercato.catalog.api.SkuSnapshot;
 import io.github.joe830507.mercato.catalog.api.SkuStatus;
+import io.github.joe830507.mercato.libs.eventenvelope.EventEnvelope;
 import io.github.joe830507.mercato.libs.eventenvelope.EventTopics;
 import io.github.joe830507.mercato.libs.outbox.InProcessEventPublisher;
 import io.github.joe830507.mercato.libs.outbox.InboxGuard;
@@ -124,10 +125,25 @@ abstract class SearchTestBase {
     }
 
     static OutboxEvent event(ProductSnapshot product) {
-        String payload = JSON.writeValueAsString(Map.of("data", product));
-        return new OutboxEvent(1, UUID.randomUUID(), "product", product.productId(), product.productId(),
+        EventEnvelope<ProductSnapshot> envelope = envelope(product);
+        return new OutboxEvent(1, envelope.eventId(), "product", product.productId(), product.productId(),
                 product.version(), CatalogEvents.PRODUCT_CHANGED, 1, EventTopics.CATALOG_EVENTS_V1,
-                "key", "correlation", null, null, payload, OutboxStatus.PENDING, 0, T0, null, T0, null, T0);
+                envelope.idempotencyKey(), "correlation", null, null, JSON.writeValueAsString(envelope), OutboxStatus.PENDING, 0, T0, null, T0, null, T0);
+    }
+
+    static EventEnvelope<ProductSnapshot> envelope(ProductSnapshot product) {
+        return EventEnvelope.<ProductSnapshot>builder()
+                .eventId(UUID.randomUUID())
+                .eventType(CatalogEvents.PRODUCT_CHANGED)
+                .source("mercato/catalog")
+                .occurredAt(T0)
+                .aggregateType("product")
+                .aggregateId(product.productId())
+                .aggregateVersion(product.version())
+                .idempotencyKey(product.productId() + ":v" + product.version())
+                .correlationId("correlation")
+                .data(product)
+                .build();
     }
 
     static ProductQuery keyword(String keyword) {

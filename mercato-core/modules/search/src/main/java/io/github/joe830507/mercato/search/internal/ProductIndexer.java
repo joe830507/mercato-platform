@@ -2,12 +2,16 @@ package io.github.joe830507.mercato.search.internal;
 
 import io.github.joe830507.mercato.catalog.api.CatalogEvents;
 import io.github.joe830507.mercato.catalog.api.ProductSnapshot;
+import io.github.joe830507.mercato.libs.eventenvelope.EventEnvelope;
 import io.github.joe830507.mercato.libs.eventenvelope.EventTopics;
 import io.github.joe830507.mercato.libs.outbox.EventConsumer;
 import io.github.joe830507.mercato.libs.outbox.InProcessEventPublisher;
 import io.github.joe830507.mercato.libs.outbox.InboxGuard;
+import io.github.joe830507.mercato.libs.outbox.NonRetryableEventException;
 import io.github.joe830507.mercato.libs.outbox.OutboxEvent;
 import org.springframework.stereotype.Component;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.ObjectMapper;
 
 /**
@@ -18,6 +22,9 @@ import tools.jackson.databind.ObjectMapper;
 class ProductIndexer implements EventConsumer {
 
     static final String CONSUMER_GROUP = "search.product-index";
+
+    private static final TypeReference<EventEnvelope<ProductSnapshot>> PRODUCT_ENVELOPE =
+            new TypeReference<>() { };
 
     private final ProductIndexRepository repository;
     private final InboxGuard inbox;
@@ -37,16 +44,39 @@ class ProductIndexer implements EventConsumer {
     @Override
     public void accept(OutboxEvent event) {
         if (!CatalogEvents.PRODUCT_CHANGED.equals(event.eventType())) {
-            return;
+            return; // other catalog events are none of this module's business
         }
+        inbox.executeOnce(CONSUMER_GROUP, event, () -> repository.upsertIfNewer(readProduct(event)));
+    }
+
+    /**
+     * Only reading the event can fail for good. Anything that goes wrong while writing the index is left
+     * as it is, so the relay retries it.
+     */
+    private ProductSnapshot readProduct(OutboxEvent event) {
         if (event.schemaVersion() != CatalogEvents.PRODUCT_CHANGED_SCHEMA_VERSION) {
-            throw new IllegalArgumentException("Unsupported schemaVersion " + event.schemaVersion()
-                    + " of " + event.eventType() + " event " + event.eventId());
+            throw unprocessable(event, "unsupported schema version " + event.schemaVersion(), null);
         }
-        inbox.executeOnce(CONSUMER_GROUP, event, () -> {
-            ProductSnapshot product = objectMapper.treeToValue(
-                    objectMapper.readTree(event.payload()).get("data"), ProductSnapshot.class);
-            repository.upsertIfNewer(product);
-        });
+        EventEnvelope<ProductSnapshot> envelope;
+        try {
+            envelope = objectMapper.readValue(event.payload(), PRODUCT_ENVELOPE);
+        } catch (JacksonException ex) {
+            throw unprocessable(event, "malformed payload", ex);
+        }
+        if (envelope == null) {
+            throw unprocessable(event, "malformed payload: JSON null", null);
+        }
+        ProductSnapshot product = envelope.data();
+        if (!product.productId().equals(event.partitionKey()) || product.version() != event.aggregateVersion()) {
+            throw unprocessable(event, "payload is for product " + product.productId()
+                    + " version " + product.version(), null);
+        }
+        return product;
+    }
+
+    /** The event itself is invalid: the relay moves it straight to FAILED and raises the alert. */
+    private static NonRetryableEventException unprocessable(OutboxEvent event, String reason, Throwable cause) {
+        return new NonRetryableEventException("Cannot index product " + event.partitionKey()
+                + " version " + event.aggregateVersion() + ": " + reason, cause);
     }
 }

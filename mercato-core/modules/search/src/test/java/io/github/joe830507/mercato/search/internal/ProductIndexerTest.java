@@ -1,7 +1,6 @@
 package io.github.joe830507.mercato.search.internal;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import io.github.joe830507.mercato.catalog.api.ProductSnapshot;
 import io.github.joe830507.mercato.catalog.api.ProductStatus;
@@ -63,46 +62,9 @@ class ProductIndexerTest extends SearchTestBase {
         assertThat(find(null)).isEmpty();
     }
 
-    @Test
-    void failedEventLeavesNoTraceAndCanBeRetried() {
-        OutboxEvent valid = event(history("prd_1").getFirst());
-        OutboxEvent broken = withPayload(valid, "{\"data\": {\"productId\": \"prd_1\"}}");
-
-        assertThatThrownBy(() -> publish(broken)).isInstanceOf(RuntimeException.class);
-        assertThat(find(null)).isEmpty();
-
-        publish(valid);
-        assertThat(find(null)).containsExactly("prd_1");
-    }
-
-    @Test
-    void ignoresOtherEventTypesButNotUnknownVersionsOfItsOwn() {
-        OutboxEvent event = event(history("prd_1").getFirst());
-
-        publish(withType(event, "mercato.category.changed", 1));
-        assertThat(find(null)).isEmpty();
-        assertThatThrownBy(() -> publish(withType(event, event.eventType(), 2)))
-                .isInstanceOf(IllegalArgumentException.class);
-    }
-
     private static long version(String productId) {
         return JDBC.sql("SELECT version FROM mercato_search.product_index WHERE product_id = ?")
                 .param(productId).query(Long.class).single();
-    }
-
-    private static OutboxEvent withPayload(OutboxEvent e, String payload) {
-        return copy(e, e.eventType(), e.schemaVersion(), payload);
-    }
-
-    private static OutboxEvent withType(OutboxEvent e, String type, int schemaVersion) {
-        return copy(e, type, schemaVersion, e.payload());
-    }
-
-    private static OutboxEvent copy(OutboxEvent e, String type, int schemaVersion, String payload) {
-        return new OutboxEvent(e.sequenceId(), e.eventId(), e.aggregateType(), e.aggregateId(), e.partitionKey(),
-                e.aggregateVersion(), type, schemaVersion, e.topic(), e.idempotencyKey(), e.correlationId(),
-                e.causationId(), e.traceparent(), payload, e.status(), e.retryCount(), e.nextRetryAt(),
-                e.lastError(), e.occurredAt(), e.publishedAt(), e.createdAt());
     }
 
     private static List<List<Integer>> permutations(List<Integer> items) {

@@ -2,6 +2,7 @@ package io.github.joe830507.mercato.catalog.api;
 
 import java.time.Instant;
 import java.util.List;
+import java.util.Objects;
 
 /**
  * Complete state of a product at one version. Also the {@code data} of
@@ -22,6 +23,26 @@ public record ProductSnapshot(
         String description,
         Instant listedAt,
         List<SkuSnapshot> skus) {
+
+    /** Rejects incomplete event data; the catalog itself never produces any. */
+    public ProductSnapshot {
+        Objects.requireNonNull(productId, "productId must not be null");
+        Objects.requireNonNull(status, "status must not be null");
+        Objects.requireNonNull(categoryId, "categoryId must not be null");
+        Objects.requireNonNull(title, "title must not be null");
+        Objects.requireNonNull(description, "description must not be null");
+        categoryPath = List.copyOf(categoryPath);
+        skus.forEach(sku -> Objects.requireNonNull(sku, "skus must not contain null"));
+        if (version < 1) {
+            throw new IllegalArgumentException("version must be positive");
+        }
+        if (categoryPath.isEmpty() || !categoryPath.getLast().equals(categoryId)) {
+            throw new IllegalArgumentException("categoryPath must end with categoryId");
+        }
+        if (status != ProductStatus.DRAFT && listedAt == null) {
+            throw new IllegalArgumentException("listedAt must not be null for a listed product");
+        }
+    }
 
     /** The SKUs buyers may see. When there are none, the product itself is hidden from them as well. */
     public List<SkuSnapshot> listedSkus() {
