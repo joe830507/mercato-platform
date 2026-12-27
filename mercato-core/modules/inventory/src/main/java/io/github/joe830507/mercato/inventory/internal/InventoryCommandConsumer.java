@@ -8,8 +8,13 @@ import io.github.joe830507.mercato.libs.eventenvelope.EventEnvelope;
 import io.github.joe830507.mercato.libs.outbox.EventConsumer;
 import io.github.joe830507.mercato.libs.outbox.InProcessEventPublisher;
 import io.github.joe830507.mercato.libs.outbox.InboxGuard;
+import io.github.joe830507.mercato.libs.outbox.NonRetryableEventException;
 import io.github.joe830507.mercato.libs.outbox.OutboxEvent;
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.MeterRegistry;
 import jakarta.annotation.PostConstruct;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 import tools.jackson.core.JacksonException;
 import tools.jackson.core.type.TypeReference;
@@ -24,6 +29,9 @@ import tools.jackson.databind.ObjectMapper;
 class InventoryCommandConsumer implements EventConsumer {
 
     static final String CONSUMER_GROUP = "inventory";
+    static final String REJECTED_METRIC_NAME = "mercato_inventory_command_rejected_total";
+
+    private static final Logger log = LoggerFactory.getLogger(InventoryCommandConsumer.class);
 
     private static final TypeReference<EventEnvelope<InventoryCommand>> COMMAND_ENVELOPE =
             new TypeReference<>() { };
@@ -32,17 +40,22 @@ class InventoryCommandConsumer implements EventConsumer {
     private final InboxGuard inbox;
     private final InventoryModuleApi inventory;
     private final ObjectMapper objectMapper;
+    private final Counter rejectedCounter;
 
     InventoryCommandConsumer(
             InProcessEventPublisher publisher,
             InboxGuard inbox,
             InventoryModuleApi inventory,
-            ObjectMapper objectMapper
+            ObjectMapper objectMapper,
+            MeterRegistry meterRegistry
     ) {
         this.publisher = publisher;
         this.inbox = inbox;
         this.inventory = inventory;
         this.objectMapper = objectMapper;
+        this.rejectedCounter = Counter.builder(REJECTED_METRIC_NAME)
+                .description("Inventory commands refused because orders and inventory disagree")
+                .register(meterRegistry);
     }
 
     /** Runs while the context is starting; the relay only polls once the application is ready. */
@@ -53,9 +66,6 @@ class InventoryCommandConsumer implements EventConsumer {
 
     @Override
     public void accept(OutboxEvent event) {
-        if (!event.eventType().startsWith(InventoryCommandType.EVENT_TYPE_PREFIX)) {
-            return; // An order event for other consumers of the shared topic.
-        }
         inbox.executeOnce(CONSUMER_GROUP, event, () -> handle(event));
     }
 
@@ -74,9 +84,19 @@ class InventoryCommandConsumer implements EventConsumer {
         };
         switch (result.outcome()) {
             case APPLIED, UNCHANGED -> { }
-            case REJECTED, NOT_FOUND, OUT_OF_STOCK -> throw unprocessable(
-                    event, result.outcome() + ", reservation status " + result.status(), null);
+            case REJECTED, NOT_FOUND, OUT_OF_STOCK -> reportRejection(event, checkoutId, result);
         }
+    }
+
+    /**
+     * Orders and inventory disagree and redelivery cannot fix that, so the event counts as processed
+     * and later commands of the checkout still run. Reported before the commit: a crash in between
+     * repeats the alert instead of losing it.
+     */
+    private void reportRejection(OutboxEvent event, String checkoutId, CommandResult result) {
+        rejectedCounter.increment();
+        log.error("Inventory command rejected: event_id={}, event_type={}, checkout_id={}, outcome={}, status={}",
+                event.eventId(), event.eventType(), checkoutId, result.outcome(), result.status());
     }
 
     private String readCheckoutId(OutboxEvent event) {
@@ -92,9 +112,9 @@ class InventoryCommandConsumer implements EventConsumer {
         return checkoutId;
     }
 
-    /** Retrying cannot help these events. */
-    private static RuntimeException unprocessable(OutboxEvent event, String reason, Throwable cause) {
-        return new IllegalStateException(
+    /** The event itself is invalid: the relay moves it straight to FAILED and raises the alert. */
+    private static NonRetryableEventException unprocessable(OutboxEvent event, String reason, Throwable cause) {
+        return new NonRetryableEventException(
                 "Cannot process " + event.eventType() + " for checkout " + event.partitionKey() + ": " + reason,
                 cause);
     }

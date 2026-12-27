@@ -15,6 +15,7 @@ import io.github.joe830507.mercato.libs.eventenvelope.EventEnvelope;
 import io.github.joe830507.mercato.libs.eventenvelope.UuidV7Generator;
 import io.github.joe830507.mercato.libs.outbox.OutboxWriter;
 import io.github.joe830507.mercato.libs.testsupport.MercatoContainers;
+import io.micrometer.core.instrument.MeterRegistry;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.List;
@@ -100,6 +101,9 @@ class InventoryModuleWiringTest {
     private JdbcClient jdbc;
 
     @Autowired
+    private MeterRegistry meterRegistry;
+
+    @Autowired
     private PlatformTransactionManager transactionManager;
 
     @Test
@@ -115,6 +119,12 @@ class InventoryModuleWiringTest {
 
         assertThat(inventory.findStock("sku_1"))
                 .contains(new StockLevel("sku_1", "sel_self_operated", 0, 1));
+    }
+
+    /** An alert on the metric needs it to exist before the first rejection. */
+    @Test
+    void rejectionMetricIsOnTheApplicationRegistry() {
+        assertThat(meterRegistry.get("mercato_inventory_command_rejected_total").counter().count()).isZero();
     }
 
     @Test

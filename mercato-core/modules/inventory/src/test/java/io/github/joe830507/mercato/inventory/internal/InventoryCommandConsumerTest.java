@@ -6,6 +6,10 @@ import static io.github.joe830507.mercato.inventory.api.InventoryCommandType.REL
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import io.github.joe830507.mercato.inventory.api.InventoryCommand;
 import io.github.joe830507.mercato.inventory.api.InventoryCommandType;
 import io.github.joe830507.mercato.inventory.api.ReservationStatus;
@@ -16,7 +20,6 @@ import io.github.joe830507.mercato.libs.outbox.InboxGuard;
 import io.github.joe830507.mercato.libs.outbox.OutboxEvent;
 import io.github.joe830507.mercato.libs.outbox.OutboxProperties;
 import io.github.joe830507.mercato.libs.outbox.OutboxRelay;
-import io.github.joe830507.mercato.libs.outbox.OutboxReplayService;
 import io.github.joe830507.mercato.libs.outbox.OutboxWriter;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.time.Clock;
@@ -41,6 +44,7 @@ import org.junit.jupiter.api.RepeatedTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.slf4j.LoggerFactory;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.ObjectMapper;
@@ -59,7 +63,7 @@ class InventoryCommandConsumerTest extends InventoryTestBase {
     private final OutboxWriter outbox = new OutboxWriter(NAMED_JDBC, objectMapper, clock, properties);
     private final InProcessEventPublisher publisher = new InProcessEventPublisher(TRANSACTIONS, NAMED_JDBC);
     private final InventoryCommandConsumer consumer = new InventoryCommandConsumer(
-            publisher, new InboxGuard(NAMED_JDBC, clock, properties), inventory, objectMapper);
+            publisher, new InboxGuard(NAMED_JDBC, clock, properties), inventory, objectMapper, metrics);
     private final OutboxRelay relay = relay(() -> { });
 
     @BeforeAll
@@ -103,7 +107,7 @@ class InventoryCommandConsumerTest extends InventoryTestBase {
                 "mercato.inventory.commit_reservation",
                 "mercato.inventory.release_reservation",
                 "mercato.inventory.cancel_restock");
-        assertThat(InventoryCommandType.TOPIC).isEqualTo("mercato.order.events.v1");
+        assertThat(InventoryCommandType.TOPIC).isEqualTo("mercato.inventory.commands.v1");
         assertThat(objectMapper.writeValueAsString(new InventoryCommand("chk_1")))
                 .isEqualTo("{\"checkoutId\":\"chk_1\"}");
     }
@@ -272,41 +276,33 @@ class InventoryCommandConsumerTest extends InventoryTestBase {
     }
 
     @Test
-    void commitAfterReleaseFailsLoudlyAndBlocksOnlyItsOwnCheckout() {
+    void commitAfterReleaseIsReportedAndDoesNotHoldBackLaterCommands() {
         consumer.subscribe();
         String sku = newSku("a", 5);
-        String released = reserved(line(sku, 2));
-        String other = reserved(line(sku, 1));
-        inventory.release(released);
-        OutboxEvent refused = send(COMMIT, released);
-        OutboxEvent next = send(CANCEL_RESTOCK, released);
-        OutboxEvent unrelated = send(COMMIT, other);
+        String checkoutId = reserved(line(sku, 2));
+        inventory.release(checkoutId);
 
-        pollUntilSettled();
+        OutboxEvent commit = send(COMMIT, checkoutId);
+        List<ILoggingEvent> errors = errorsLoggedDuring(relay::pollOnce);
 
-        assertFailed(refused, "REJECTED");
-        assertThat(outboxRow(next)).containsEntry("status", "PENDING");
-        assertPublished(unrelated);
-        assertThat(inventory.findReservationStatus(released)).contains(ReservationStatus.RELEASED);
-        assertStock(sku, 4, 0);
+        assertRejected(commit, checkoutId, "REJECTED", errors);
+        assertState(checkoutId, ReservationStatus.RELEASED, sku, 5, 0);
 
-        // Once the cause is resolved, a manual replay succeeds and unblocks the checkout.
-        inventory.reacquire(released);
-        new OutboxReplayService(NAMED_JDBC, TRANSACTIONS, clock, properties).replay(refused.eventId());
-        relay.pollOnce();
-        assertPublished(refused);
-        assertPublished(next);
-        assertState(released, ReservationStatus.CANCELLED_RESTOCKED, sku, 4, 0);
+        assertPublishedAfterPoll(send(CANCEL_RESTOCK, checkoutId));
+        assertState(checkoutId, ReservationStatus.CANCELLED_RESTOCKED, sku, 5, 0);
+        assertThat(rejections()).isEqualTo(1);
     }
 
     @Test
-    void commitWithoutReservationFailsLoudly() {
+    void commitWithoutReservationIsReported() {
         consumer.subscribe();
-        OutboxEvent event = send(COMMIT, newId("chk"));
+        String checkoutId = newId("chk");
 
-        pollUntilSettled();
+        OutboxEvent commit = send(COMMIT, checkoutId);
+        List<ILoggingEvent> errors = errorsLoggedDuring(relay::pollOnce);
 
-        assertFailed(event, "NOT_FOUND");
+        assertRejected(commit, checkoutId, "NOT_FOUND", errors);
+        assertThat(inventory.findReservationStatus(checkoutId)).isEmpty();
     }
 
     @Test
@@ -332,22 +328,14 @@ class InventoryCommandConsumerTest extends InventoryTestBase {
                 .data(Map.of())
                 .build());
 
-        pollUntilSettled();
+        relay.pollOnce();
 
         assertFailed(wrongPartition, "partition key");
         assertFailed(newerSchema, "schema version 2");
         assertFailed(unknownType, "unknown command type");
         assertFailed(noCheckoutId, "malformed payload");
+        assertThat(rejections()).isZero();
         assertState(checkoutId, ReservationStatus.HELD, sku, 3, 2);
-    }
-
-    @Test
-    void otherEventsOnTheSharedTopicAreIgnored() {
-        consumer.subscribe();
-        OutboxEvent orderCreated = write(envelope(COMMIT, newId("chk")).eventType("mercato.order.created").build());
-
-        assertPublishedAfterPoll(orderCreated);
-        assertThat(inboxCount(orderCreated)).isZero();
     }
 
     private OutboxRelay relay(Runnable beforeMarkPublished) {
@@ -386,13 +374,6 @@ class InventoryCommandConsumerTest extends InventoryTestBase {
         now.updateAndGet(instant -> instant.plus(Duration.ofMinutes(5)));
     }
 
-    /** Runs through every automatic retry. */
-    private void pollUntilSettled() {
-        while (relay.pollOnce() > 0) {
-            advanceClock();
-        }
-    }
-
     private void assertPublishedAfterPoll(OutboxEvent event) {
         relay.pollOnce();
         assertPublished(event);
@@ -402,8 +383,36 @@ class InventoryCommandConsumerTest extends InventoryTestBase {
         assertThat(outboxRow(event)).containsEntry("status", "PUBLISHED");
     }
 
+    /** Processed on the first delivery, with one ERROR and one metric increment to alert on. */
+    private void assertRejected(
+            OutboxEvent event, String checkoutId, String outcome, List<ILoggingEvent> errors) {
+        assertThat(outboxRow(event)).containsEntry("status", "PUBLISHED").containsEntry("retry_count", 0);
+        assertThat(inboxCount(event)).isEqualTo(1);
+        assertThat(rejections()).isEqualTo(1);
+        assertThat(errors).singleElement().satisfies(error -> assertThat(error.getFormattedMessage())
+                .contains(checkoutId, outcome, event.eventId().toString()));
+    }
+
+    private double rejections() {
+        return metrics.counter(InventoryCommandConsumer.REJECTED_METRIC_NAME).count();
+    }
+
+    private static List<ILoggingEvent> errorsLoggedDuring(Runnable action) {
+        Logger logger = (Logger) LoggerFactory.getLogger(InventoryCommandConsumer.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        try {
+            action.run();
+        } finally {
+            logger.detachAppender(appender);
+        }
+        return appender.list.stream().filter(event -> event.getLevel() == Level.ERROR).toList();
+    }
+
+    /** FAILED on the first delivery: no automatic retry was spent, and nothing was recorded. */
     private void assertFailed(OutboxEvent event, String reason) {
-        assertThat(outboxRow(event)).containsEntry("status", "FAILED");
+        assertThat(outboxRow(event)).containsEntry("status", "FAILED").containsEntry("retry_count", 0);
         assertThat(outboxRow(event).get("last_error")).asString().contains(reason);
         assertThat(inboxCount(event)).isZero();
         assertThat(metrics.counter(OutboxRelay.FAILED_METRIC_NAME).count()).isPositive();

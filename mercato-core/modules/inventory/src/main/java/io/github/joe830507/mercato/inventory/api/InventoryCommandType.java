@@ -1,6 +1,5 @@
 package io.github.joe830507.mercato.inventory.api;
 
-import io.github.joe830507.mercato.libs.eventenvelope.EventTopics;
 import java.util.Arrays;
 import java.util.Optional;
 
@@ -23,11 +22,9 @@ public enum InventoryCommandType {
     /** See {@link InventoryModuleApi#cancelRestock}. */
     CANCEL_RESTOCK("cancel_restock");
 
-    /** Shared with order events, so commands stay in order with everything else about a checkout. */
-    public static final String TOPIC = EventTopics.ORDER_EVENTS_V1;
+    /** Only inventory consumes it, so no other consumer's failure can hold back a stock command. */
+    public static final String TOPIC = "mercato.inventory.commands.v1";
     public static final int SCHEMA_VERSION = 1;
-    /** Reserved for inventory commands; any other event type under it is an error. */
-    public static final String EVENT_TYPE_PREFIX = "mercato.inventory.";
 
     private final String eventType;
 
