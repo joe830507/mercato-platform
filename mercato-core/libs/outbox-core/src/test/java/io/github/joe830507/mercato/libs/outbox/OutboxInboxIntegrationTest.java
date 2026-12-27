@@ -1,0 +1,1198 @@
+package io.github.joe830507.mercato.libs.outbox;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.awaitility.Awaitility.await;
+
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
+import io.github.joe830507.mercato.libs.eventenvelope.EventEnvelope;
+import io.github.joe830507.mercato.libs.eventenvelope.EventTopics;
+import io.github.joe830507.mercato.libs.eventenvelope.UuidV7Generator;
+import io.github.joe830507.mercato.libs.testsupport.MercatoContainers;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import org.flywaydb.core.Flyway;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.postgresql.ds.PGSimpleDataSource;
+import org.slf4j.LoggerFactory;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.transaction.IllegalTransactionStateException;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionTemplate;
+import org.testcontainers.junit.jupiter.Container;
+import org.testcontainers.junit.jupiter.Testcontainers;
+import org.testcontainers.postgresql.PostgreSQLContainer;
+import tools.jackson.databind.ObjectMapper;
+
+/**
+ * Comprehensive PostgreSQL 16 Testcontainers integration suite for P0a Item 2
+ * (Transactional Outbox, Idempotent Inbox, partition_key ordering, multi-instance SKIP LOCKED,
+ * Scenario 9 crash recovery, exact retry/backoff/FAILED alerting, and manual replay).
+ */
+@Testcontainers
+class OutboxInboxIntegrationTest {
+
+    @Container
+    static final PostgreSQLContainer POSTGRES = MercatoContainers.newPostgresContainer();
+
+    private static PGSimpleDataSource dataSource;
+    private static JdbcTemplate jdbcTemplate;
+    private static NamedParameterJdbcTemplate namedJdbcTemplate;
+    private static PlatformTransactionManager txManager;
+    private static TransactionTemplate txTemplate;
+    private static TransactionTemplate requiresNewTx;
+    private static ObjectMapper objectMapper;
+
+    private MutableClock clock;
+    private UuidV7Generator uuidGenerator;
+    private OutboxProperties properties;
+    private SimpleMeterRegistry meterRegistry;
+    private OutboxWriter outboxWriter;
+    private InboxGuard inboxGuard;
+    private OutboxReplayService replayService;
+
+    @BeforeAll
+    static void initDatabase() {
+        dataSource = new PGSimpleDataSource();
+        dataSource.setUrl(POSTGRES.getJdbcUrl());
+        dataSource.setUser(POSTGRES.getUsername());
+        dataSource.setPassword(POSTGRES.getPassword());
+
+        Flyway.configure()
+                .dataSource(dataSource)
+                .schemas("mercato_outbox")
+                .defaultSchema("mercato_outbox")
+                .createSchemas(true)
+                .locations("classpath:db/migration/outbox")
+                .validateMigrationNaming(true)
+                .load()
+                .migrate();
+
+        jdbcTemplate = new JdbcTemplate(dataSource);
+        namedJdbcTemplate = new NamedParameterJdbcTemplate(dataSource);
+        txManager = new DataSourceTransactionManager(dataSource);
+        txTemplate = new TransactionTemplate(txManager);
+        requiresNewTx = new TransactionTemplate(txManager);
+        requiresNewTx.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+        objectMapper = new ObjectMapper();
+
+        // Auxiliary test tables to verify transactional atomicity & consumer side effects
+        jdbcTemplate.execute("""
+                CREATE TABLE IF NOT EXISTS mercato_outbox.test_business_records (
+                    id VARCHAR(64) PRIMARY KEY,
+                    note VARCHAR(255) NOT NULL
+                )
+                """);
+        jdbcTemplate.execute("""
+                CREATE TABLE IF NOT EXISTS mercato_outbox.test_consumer_effects (
+                    id BIGSERIAL PRIMARY KEY,
+                    event_id UUID NOT NULL,
+                    consumer_group VARCHAR(128) NOT NULL
+                )
+                """);
+    }
+
+    @BeforeEach
+    void setUp() {
+        jdbcTemplate.execute("TRUNCATE TABLE mercato_outbox.outbox_events RESTART IDENTITY");
+        jdbcTemplate.execute("TRUNCATE TABLE mercato_outbox.processed_events");
+        jdbcTemplate.execute("TRUNCATE TABLE mercato_outbox.test_business_records");
+        jdbcTemplate.execute("TRUNCATE TABLE mercato_outbox.test_consumer_effects RESTART IDENTITY");
+
+        clock = new MutableClock(Instant.parse("2026-12-27T10:00:00Z"));
+        uuidGenerator = new UuidV7Generator(clock);
+        properties = new OutboxProperties();
+        properties.setMaxAutoRetries(5);
+        properties.setInitialBackoff(Duration.ofSeconds(10));
+        properties.setMaxBackoff(Duration.ofMinutes(5));
+        properties.setBackoffMultiplier(2.0);
+        meterRegistry = new SimpleMeterRegistry();
+
+        outboxWriter = new OutboxWriter(namedJdbcTemplate, objectMapper, clock, properties);
+        inboxGuard = new InboxGuard(namedJdbcTemplate, clock, properties);
+        replayService = new OutboxReplayService(namedJdbcTemplate, txManager, clock, properties);
+    }
+
+    @Test
+    void outboxWriteCommitsAndRollsBackAtomicallyWithBusinessWrite() {
+        EventEnvelope<Map<String, String>> rolledBackEvent = sampleEnvelope(
+                "order", "ord_rollback", "chk_rollback", 1L, "mercato.order.created"
+        );
+
+        assertThatThrownBy(() -> txTemplate.executeWithoutResult(status -> {
+            jdbcTemplate.update(
+                    "INSERT INTO mercato_outbox.test_business_records (id, note) VALUES (?, ?)",
+                    "ord_rollback", "should-rollback"
+            );
+            outboxWriter.write(EventTopics.ORDER_EVENTS_V1, rolledBackEvent);
+            throw new IllegalStateException("Simulated business failure before commit");
+        })).isInstanceOf(IllegalStateException.class);
+
+        assertThat(countBusinessRecords("ord_rollback")).isZero();
+        assertThat(countOutboxRows()).isZero();
+
+        EventEnvelope<Map<String, String>> committedEvent = sampleEnvelope(
+                "order", "ord_commit", "chk_commit", 1L, "mercato.order.created"
+        );
+        txTemplate.executeWithoutResult(status -> {
+            jdbcTemplate.update(
+                    "INSERT INTO mercato_outbox.test_business_records (id, note) VALUES (?, ?)",
+                    "ord_commit", "committed"
+            );
+            outboxWriter.write(EventTopics.ORDER_EVENTS_V1, committedEvent);
+        });
+
+        assertThat(countBusinessRecords("ord_commit")).isEqualTo(1);
+        assertThat(countOutboxRows()).isEqualTo(1);
+
+        // Guard: writing outside an active transaction fails loudly
+        assertThatThrownBy(() -> outboxWriter.write(EventTopics.ORDER_EVENTS_V1, rolledBackEvent))
+                .isInstanceOf(IllegalTransactionStateException.class);
+    }
+
+    @Test
+    void postPublishCrashRedeliversAndInboxEnsuresExactlyOnceSideEffect() {
+        EventEnvelope<Map<String, String>> envelope = sampleEnvelope(
+                "payment", "pay_001", "chk_crash", 1L, "mercato.payment.confirmed"
+        );
+        OutboxEvent stored = writeInTx(EventTopics.PAYMENT_EVENTS_V1, envelope);
+
+        AtomicBoolean crashOnFirstCommit = new AtomicBoolean(true);
+        AtomicInteger publishInvocations = new AtomicInteger(0);
+
+        InProcessEventPublisher publisher = new InProcessEventPublisher(txManager, namedJdbcTemplate);
+        publisher.subscribe(EventTopics.PAYMENT_EVENTS_V1, event -> {
+            publishInvocations.incrementAndGet();
+            // Consumer participates in the REQUIRES_NEW transaction opened by InProcessEventPublisher
+            inboxGuard.executeOnce("ordering-consumer", event, () ->
+                    recordConsumerEffect(event.eventId(), "ordering-consumer")
+            );
+        });
+
+        OutboxRelay crashableRelay = new OutboxRelay(
+                namedJdbcTemplate, txManager, publisher, clock, meterRegistry, properties
+        ) {
+            @Override
+            protected void beforeMarkPublished(OutboxEvent event) {
+                if (crashOnFirstCommit.compareAndSet(true, false)) {
+                    throw new IllegalStateException("Simulated crash after publish and before marking PUBLISHED");
+                }
+            }
+        };
+
+        // Attempt 1: publish succeeds and consumer commits, then relay crashes before committing PUBLISHED
+        assertThatThrownBy(crashableRelay::pollOnce)
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("Simulated crash");
+
+        OutboxEvent afterCrash = loadEvent(stored.eventId());
+        assertThat(afterCrash.status()).isEqualTo(OutboxStatus.PENDING);
+        assertThat(afterCrash.retryCount()).isZero();
+        assertThat(countConsumerEffects(stored.eventId(), "ordering-consumer")).isEqualTo(1);
+
+        // Attempt 2: relay restarts and redelivers; InboxGuard skips duplicate side effect
+        int processed = crashableRelay.pollOnce();
+        assertThat(processed).isEqualTo(1);
+        assertThat(publishInvocations.get()).isEqualTo(2);
+
+        OutboxEvent converged = loadEvent(stored.eventId());
+        assertThat(converged.status()).isEqualTo(OutboxStatus.PUBLISHED);
+        assertThat(converged.publishedAt()).isEqualTo(clock.instant());
+        assertThat(countConsumerEffects(stored.eventId(), "ordering-consumer")).isEqualTo(1);
+    }
+
+    @Test
+    void inboxGuardIsIdempotentSequentiallyConcurrentlyAndRollsBackOnFailure() throws Exception {
+        UUID eventId = uuidGenerator.generate();
+
+        // Guard: calling outside active tx fails loudly
+        assertThatThrownBy(() -> inboxGuard.executeOnce("inventory-consumer", eventId, "mercato.order.created", () -> {}))
+                .isInstanceOf(IllegalTransactionStateException.class);
+
+        // 1. Consumer failure rolls back both side effect and processed_events marker
+        assertThatThrownBy(() -> txTemplate.executeWithoutResult(status ->
+                inboxGuard.executeOnce("inventory-consumer", eventId, "mercato.order.created", () -> {
+                    recordConsumerEffect(eventId, "inventory-consumer");
+                    throw new RuntimeException("Consumer DB failure before commit");
+                })
+        )).isInstanceOf(RuntimeException.class);
+
+        assertThat(countConsumerEffects(eventId, "inventory-consumer")).isZero();
+        assertThat(countProcessedEvents("inventory-consumer", eventId)).isZero();
+
+        // 2. Concurrent duplicate deliveries across 8 threads execute side effect exactly once
+        int threads = 8;
+        CountDownLatch ready = new CountDownLatch(threads);
+        CountDownLatch start = new CountDownLatch(1);
+        AtomicInteger executedCount = new AtomicInteger(0);
+
+        try (ExecutorService pool = Executors.newFixedThreadPool(threads)) {
+            List<Future<Boolean>> futures = new ArrayList<>();
+            for (int i = 0; i < threads; i++) {
+                futures.add(pool.submit(() -> {
+                    ready.countDown();
+                    assertThat(start.await(5, TimeUnit.SECONDS)).isTrue();
+                    return Boolean.TRUE.equals(txTemplate.execute(status ->
+                            inboxGuard.executeOnce("inventory-consumer", eventId, "mercato.order.created", () -> {
+                                executedCount.incrementAndGet();
+                                recordConsumerEffect(eventId, "inventory-consumer");
+                            })
+                    ));
+                }));
+            }
+            assertThat(ready.await(5, TimeUnit.SECONDS)).isTrue();
+            start.countDown();
+
+            long trueReturns = 0;
+            for (Future<Boolean> f : futures) {
+                if (f.get(10, TimeUnit.SECONDS)) {
+                    trueReturns++;
+                }
+            }
+            assertThat(trueReturns).isEqualTo(1);
+        }
+
+        assertThat(executedCount.get()).isEqualTo(1);
+        assertThat(countConsumerEffects(eventId, "inventory-consumer")).isEqualTo(1);
+
+        // 3. Sequential redelivery is a no-op
+        Boolean reExecuted = txTemplate.execute(status ->
+                inboxGuard.executeOnce("inventory-consumer", eventId, "mercato.order.created", () ->
+                        recordConsumerEffect(eventId, "inventory-consumer")
+                )
+        );
+        assertThat(reExecuted).isFalse();
+        assertThat(countConsumerEffects(eventId, "inventory-consumer")).isEqualTo(1);
+
+        // 4. Independent consumer group can still process the same event_id
+        Boolean otherGroupExecuted = txTemplate.execute(status ->
+                inboxGuard.executeOnce("analytics-consumer", eventId, "mercato.order.created", () ->
+                        recordConsumerEffect(eventId, "analytics-consumer")
+                )
+        );
+        assertThat(otherGroupExecuted).isTrue();
+        assertThat(countConsumerEffects(eventId, "analytics-consumer")).isEqualTo(1);
+    }
+
+    @Test
+    void synchronousRequiredConsumerRollbackDoesNotPoisonOutboxRelayTransaction() {
+        EventEnvelope<Map<String, String>> envelope = sampleEnvelope(
+                "order", "ord_req_tx", "chk_req_tx", 1L, "mercato.order.created"
+        );
+        OutboxEvent stored = writeInTx(EventTopics.ORDER_EVENTS_V1, envelope);
+
+        AtomicBoolean shouldFailConsumer = new AtomicBoolean(true);
+        AtomicInteger consumerInvocations = new AtomicInteger(0);
+
+        // Explicit PROPAGATION_REQUIRED template simulating a standard @Transactional consumer bean
+        TransactionTemplate requiredTx = new TransactionTemplate(txManager);
+        requiredTx.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRED);
+
+        InProcessEventPublisher publisher = new InProcessEventPublisher(txManager, namedJdbcTemplate);
+        publisher.subscribe(EventTopics.ORDER_EVENTS_V1, event -> requiredTx.executeWithoutResult(status -> {
+            consumerInvocations.incrementAndGet();
+            inboxGuard.executeOnce("required-tx-consumer", event, () -> {
+                jdbcTemplate.update(
+                        "INSERT INTO mercato_outbox.test_business_records (id, note) VALUES (?, ?)",
+                        "ord_req_tx", "applied-by-consumer"
+                );
+                if (shouldFailConsumer.get()) {
+                    throw new RuntimeException("Consumer business validation boom");
+                }
+            });
+        }));
+
+        OutboxRelay relay = new OutboxRelay(
+                namedJdbcTemplate, txManager, publisher, clock, meterRegistry, properties
+        );
+
+        // 1 initial attempt + 5 auto-retries = 6 total failures.
+        // Relay must NOT throw UnexpectedRollbackException and must cleanly commit retry/FAILED state.
+        for (int attempt = 1; attempt <= 6; attempt++) {
+            assertThat(relay.pollOnce()).isEqualTo(1);
+            assertThat(countBusinessRecords("ord_req_tx")).isZero();
+            assertThat(countProcessedEvents("required-tx-consumer", stored.eventId())).isZero();
+
+            OutboxEvent row = loadEvent(stored.eventId());
+            if (attempt < 6) {
+                assertThat(row.status()).isEqualTo(OutboxStatus.PENDING);
+                assertThat(row.retryCount()).isEqualTo(attempt);
+                assertThat(row.lastError()).contains("Consumer business validation boom");
+                clock.set(row.nextRetryAt());
+            } else {
+                assertThat(row.status()).isEqualTo(OutboxStatus.FAILED);
+                assertThat(row.retryCount()).isEqualTo(5);
+                assertThat(row.lastError()).contains("Consumer business validation boom");
+            }
+        }
+
+        assertThat(consumerInvocations.get()).isEqualTo(6);
+        assertThat(meterRegistry.get(OutboxRelay.FAILED_METRIC_NAME).counter().count()).isEqualTo(1.0);
+        // No infinite retry loop once FAILED
+        assertThat(relay.pollOnce()).isZero();
+
+        // Consumer recovers; manual replay + relay commits business row, inbox marker, and PUBLISHED status
+        shouldFailConsumer.set(false);
+        clock.advance(Duration.ofMinutes(1));
+        replayService.replay(stored.eventId(), "ops-hank", "consumer bug fixed");
+
+        assertThat(relay.pollOnce()).isEqualTo(1);
+        assertThat(loadEvent(stored.eventId()).status()).isEqualTo(OutboxStatus.PUBLISHED);
+        assertThat(countBusinessRecords("ord_req_tx")).isEqualTo(1);
+        assertThat(countProcessedEvents("required-tx-consumer", stored.eventId())).isEqualTo(1);
+    }
+
+    @Test
+    void sameTopicPartitionKeyOrderingIsPreservedWithoutBlockingUnrelatedPartitions() {
+        // Two events on the same (topic, partition_key) with identical Clock.instant()
+        OutboxEvent orderCreated = writeInTx(
+                EventTopics.ORDER_EVENTS_V1,
+                sampleEnvelope("order", "ord_1", "chk_1", 1L, "mercato.order.created")
+        );
+        OutboxEvent orderPaid = writeInTx(
+                EventTopics.ORDER_EVENTS_V1,
+                sampleEnvelope("order", "ord_1", "chk_1", 2L, "mercato.order.paid")
+        );
+        OutboxEvent unrelatedEvent = writeInTx(
+                EventTopics.ORDER_EVENTS_V1,
+                sampleEnvelope("order", "ord_2", "chk_2", 1L, "mercato.order.created")
+        );
+
+        AtomicBoolean failOrderEventOnce = new AtomicBoolean(true);
+        List<UUID> deliveredOrder = new ArrayList<>();
+
+        EventPublisher publisher = event -> {
+            if (event.eventId().equals(orderCreated.eventId()) && failOrderEventOnce.compareAndSet(true, false)) {
+                throw new RuntimeException("Transient downstream error on ord_1");
+            }
+            deliveredOrder.add(event.eventId());
+        };
+
+        OutboxRelay relay = new OutboxRelay(
+                namedJdbcTemplate, txManager, publisher, clock, meterRegistry, properties
+        );
+
+        // Poll 1: orderCreated fails (next_retry_at = T + 10s), orderPaid stays blocked by orderCreated,
+        // while unrelated chk_2 (ord_2) publishes immediately!
+        int processed = relay.pollOnce();
+        assertThat(processed).isEqualTo(2); // orderCreated (retry scheduled) + ord_2 (published)
+        assertThat(deliveredOrder).containsExactly(unrelatedEvent.eventId());
+        assertThat(loadEvent(orderCreated.eventId()).status()).isEqualTo(OutboxStatus.PENDING);
+        assertThat(loadEvent(orderCreated.eventId()).retryCount()).isEqualTo(1);
+        assertThat(loadEvent(orderCreated.eventId()).nextRetryAt()).isEqualTo(clock.instant().plusSeconds(10));
+        assertThat(loadEvent(orderPaid.eventId()).status()).isEqualTo(OutboxStatus.PENDING);
+        assertThat(loadEvent(unrelatedEvent.eventId()).status()).isEqualTo(OutboxStatus.PUBLISHED);
+
+        // Poll before backoff expires: nothing eligible (orderPaid is STILL blocked by orderCreated)
+        clock.advance(Duration.ofSeconds(9));
+        assertThat(relay.pollOnce()).isZero();
+        assertThat(deliveredOrder).containsExactly(unrelatedEvent.eventId());
+
+        // Advance clock to backoff boundary (T + 10s): orderCreated succeeds, then orderPaid immediately unblocks
+        clock.advance(Duration.ofSeconds(1));
+        assertThat(relay.pollOnce()).isEqualTo(2);
+        assertThat(deliveredOrder).containsExactly(
+                unrelatedEvent.eventId(),
+                orderCreated.eventId(),
+                orderPaid.eventId()
+        );
+        assertThat(loadEvent(orderCreated.eventId()).status()).isEqualTo(OutboxStatus.PUBLISHED);
+        assertThat(loadEvent(orderPaid.eventId()).status()).isEqualTo(OutboxStatus.PUBLISHED);
+    }
+
+    @Test
+    void failedEventOnOneTopicDoesNotBlockSamePartitionKeyOnDifferentTopic() {
+        // Payment topic event fails and exhausts retries on partition_key = chk_cross
+        OutboxEvent paymentEvent = writeInTx(
+                EventTopics.PAYMENT_EVENTS_V1,
+                sampleEnvelope("payment", "pay_cross", "chk_cross", 1L, "mercato.payment.confirmed")
+        );
+        // Order topic event shares the exact same partition_key = chk_cross
+        OutboxEvent orderEvent = writeInTx(
+                EventTopics.ORDER_EVENTS_V1,
+                sampleEnvelope("order", "ord_cross", "chk_cross", 1L, "mercato.order.created")
+        );
+
+        List<UUID> delivered = new ArrayList<>();
+        EventPublisher publisher = event -> {
+            if (event.topic().equals(EventTopics.PAYMENT_EVENTS_V1)) {
+                throw new RuntimeException("Payment topic downstream unavailable");
+            }
+            delivered.add(event.eventId());
+        };
+
+        OutboxRelay relay = new OutboxRelay(
+                namedJdbcTemplate, txManager, publisher, clock, meterRegistry, properties
+        );
+
+        // First poll: paymentEvent fails (retry 1), orderEvent on different topic publishes immediately!
+        assertThat(relay.pollOnce()).isEqualTo(2);
+        assertThat(delivered).containsExactly(orderEvent.eventId());
+        assertThat(loadEvent(orderEvent.eventId()).status()).isEqualTo(OutboxStatus.PUBLISHED);
+        assertThat(loadEvent(paymentEvent.eventId()).status()).isEqualTo(OutboxStatus.PENDING);
+
+        // Drive paymentEvent to FAILED
+        for (int attempt = 2; attempt <= 6; attempt++) {
+            clock.set(loadEvent(paymentEvent.eventId()).nextRetryAt());
+            assertThat(relay.pollOnce()).isEqualTo(1);
+        }
+        assertThat(loadEvent(paymentEvent.eventId()).status()).isEqualTo(OutboxStatus.FAILED);
+
+        // A newly written order event with the same partition_key = chk_cross still publishes freely!
+        OutboxEvent secondOrderEvent = writeInTx(
+                EventTopics.ORDER_EVENTS_V1,
+                sampleEnvelope("order", "ord_cross", "chk_cross", 2L, "mercato.order.updated")
+        );
+        assertThat(relay.pollOnce()).isEqualTo(1);
+        assertThat(loadEvent(secondOrderEvent.eventId()).status()).isEqualTo(OutboxStatus.PUBLISHED);
+        assertThat(delivered).containsExactly(orderEvent.eventId(), secondOrderEvent.eventId());
+    }
+
+    @Test
+    void twoConcurrentRelayInstancesPreservePartitionOrderingAndSkipLockedWithoutDuplication() throws Exception {
+        // Part A: Explicit lock-hold barrier proving Relay 2 skips locked chk_1 event 1,
+        // does NOT leapfrog to chk_1 event 2, and immediately claims chk_2 event 1.
+        OutboxEvent chk1First = writeInTx(
+                EventTopics.ORDER_EVENTS_V1,
+                sampleEnvelope("order", "ord_lock_1", "chk_lock_1", 1L, "mercato.order.created")
+        );
+        OutboxEvent chk1Second = writeInTx(
+                EventTopics.ORDER_EVENTS_V1,
+                sampleEnvelope("order", "ord_lock_1", "chk_lock_1", 2L, "mercato.order.paid")
+        );
+        OutboxEvent chk2First = writeInTx(
+                EventTopics.ORDER_EVENTS_V1,
+                sampleEnvelope("order", "ord_lock_2", "chk_lock_2", 1L, "mercato.order.created")
+        );
+
+        CountDownLatch relay1EnteredPublish = new CountDownLatch(1);
+        CountDownLatch releaseRelay1 = new CountDownLatch(1);
+        List<UUID> barrierDelivered = new CopyOnWriteArrayList<>();
+
+        EventPublisher relay1Publisher = event -> {
+            barrierDelivered.add(event.eventId());
+            if (event.eventId().equals(chk1First.eventId())) {
+                relay1EnteredPublish.countDown();
+                try {
+                    assertThat(releaseRelay1.await(5, TimeUnit.SECONDS)).isTrue();
+                } catch (InterruptedException ex) {
+                    Thread.currentThread().interrupt();
+                    throw new RuntimeException(ex);
+                }
+            }
+        };
+        EventPublisher relay2Publisher = event -> barrierDelivered.add(event.eventId());
+
+        OutboxRelay relay1 = new OutboxRelay(namedJdbcTemplate, txManager, relay1Publisher, clock, meterRegistry, properties);
+        OutboxRelay relay2 = new OutboxRelay(namedJdbcTemplate, txManager, relay2Publisher, clock, meterRegistry, properties);
+
+        try (ExecutorService pool = Executors.newFixedThreadPool(2)) {
+            Future<Boolean> f1 = pool.submit(relay1::pollSingle);
+            assertThat(relay1EnteredPublish.await(5, TimeUnit.SECONDS)).isTrue();
+
+            // While Relay 1 holds FOR UPDATE lock on chk1First, Relay 2 polls once:
+            // Must claim chk2First ONLY (not chk1First and not chk1Second!).
+            int relay2Processed = relay2.pollOnce();
+            assertThat(relay2Processed).isEqualTo(1);
+            assertThat(barrierDelivered).containsExactly(chk1First.eventId(), chk2First.eventId());
+
+            releaseRelay1.countDown();
+            assertThat(f1.get(5, TimeUnit.SECONDS)).isTrue();
+
+            // Now chk1Second is unblocked
+            assertThat(relay2.pollOnce()).isEqualTo(1);
+            assertThat(barrierDelivered).containsExactly(
+                    chk1First.eventId(), chk2First.eventId(), chk1Second.eventId()
+            );
+        }
+
+        // Part B: Stress test with 2 independent relay instances racing across 5 partitions x 4 events = 20 events
+        jdbcTemplate.execute("TRUNCATE TABLE mercato_outbox.outbox_events RESTART IDENTITY");
+
+        int partitions = 5;
+        int eventsPerPartition = 4;
+        for (int seq = 1; seq <= eventsPerPartition; seq++) {
+            for (int p = 1; p <= partitions; p++) {
+                writeInTx(
+                        EventTopics.ORDER_EVENTS_V1,
+                        sampleEnvelope("order", "ord_p" + p + "_v" + seq, "chk_race_" + p, seq, "mercato.order.step")
+                );
+            }
+        }
+
+        Map<String, List<Long>> deliveredVersionsByPartition = new ConcurrentHashMap<>();
+        List<UUID> allDeliveredIds = new CopyOnWriteArrayList<>();
+
+        EventPublisher sharedRacePublisher = event -> {
+            allDeliveredIds.add(event.eventId());
+            deliveredVersionsByPartition
+                    .computeIfAbsent(event.partitionKey(), ignored -> new CopyOnWriteArrayList<>())
+                    .add(event.aggregateVersion());
+        };
+
+        OutboxRelay instanceA = new OutboxRelay(namedJdbcTemplate, txManager, sharedRacePublisher, clock, meterRegistry, properties);
+        OutboxRelay instanceB = new OutboxRelay(namedJdbcTemplate, txManager, sharedRacePublisher, clock, meterRegistry, properties);
+
+        CountDownLatch startRace = new CountDownLatch(1);
+        try (ExecutorService pool = Executors.newFixedThreadPool(2)) {
+            Future<?> workerA = pool.submit(() -> {
+                awaitLatch(startRace);
+                while (instanceA.pollSingle()) {
+                    // keep draining concurrently
+                }
+            });
+            Future<?> workerB = pool.submit(() -> {
+                awaitLatch(startRace);
+                while (instanceB.pollSingle()) {
+                    // keep draining concurrently
+                }
+            });
+            startRace.countDown();
+            workerA.get(15, TimeUnit.SECONDS);
+            workerB.get(15, TimeUnit.SECONDS);
+        }
+
+        int totalExpected = partitions * eventsPerPartition;
+        assertThat(allDeliveredIds).hasSize(totalExpected);
+        assertThat(allDeliveredIds).doesNotHaveDuplicates();
+
+        for (int p = 1; p <= partitions; p++) {
+            assertThat(deliveredVersionsByPartition.get("chk_race_" + p))
+                    .containsExactly(1L, 2L, 3L, 4L);
+        }
+        assertThat(countPendingOrFailedRows()).isZero();
+    }
+
+    @Test
+    void fiveTransientFailuresSucceedOnSixthAttempt() {
+        OutboxEvent stored = writeInTx(
+                EventTopics.ORDER_EVENTS_V1,
+                sampleEnvelope("order", "ord_flaky", "chk_flaky", 1L, "mercato.order.created")
+        );
+
+        AtomicInteger attempts = new AtomicInteger(0);
+        EventPublisher flakyPublisher = event -> {
+            int attempt = attempts.incrementAndGet();
+            if (attempt <= 5) {
+                throw new RuntimeException("Transient failure #" + attempt);
+            }
+        };
+
+        OutboxRelay relay = new OutboxRelay(
+                namedJdbcTemplate, txManager, flakyPublisher, clock, meterRegistry, properties
+        );
+
+        // Initial attempt (1) + 4 retries (2..5) all fail
+        for (int failure = 1; failure <= 5; failure++) {
+            assertThat(relay.pollOnce()).isEqualTo(1);
+            OutboxEvent row = loadEvent(stored.eventId());
+            assertThat(row.status()).isEqualTo(OutboxStatus.PENDING);
+            assertThat(row.retryCount()).isEqualTo(failure);
+            assertThat(row.nextRetryAt()).isAfter(clock.instant());
+            // Advance clock directly to next_retry_at (no Thread.sleep)
+            clock.set(row.nextRetryAt());
+        }
+
+        // 6th attempt (retry #5) succeeds!
+        assertThat(relay.pollOnce()).isEqualTo(1);
+        assertThat(attempts.get()).isEqualTo(6);
+
+        OutboxEvent published = loadEvent(stored.eventId());
+        assertThat(published.status()).isEqualTo(OutboxStatus.PUBLISHED);
+        assertThat(published.retryCount()).isEqualTo(5);
+        assertThat(published.lastError()).isNull();
+        assertThat(meterRegistry.get(OutboxRelay.FAILED_METRIC_NAME).counter().count()).isZero();
+    }
+
+    @Test
+    void sixFailuresTransitionToFailedEmitAlertBlockPartitionAndReplayUnblocksChain() {
+        OutboxEvent firstEvent = writeInTx(
+                EventTopics.ORDER_EVENTS_V1,
+                sampleEnvelope("order", "ord_fail_1", "chk_chain", 1L, "mercato.order.created")
+        );
+        OutboxEvent secondEvent = writeInTx(
+                EventTopics.ORDER_EVENTS_V1,
+                sampleEnvelope("order", "ord_fail_1", "chk_chain", 2L, "mercato.order.paid")
+        );
+
+        Logger relayLogger = (Logger) LoggerFactory.getLogger(OutboxRelay.class);
+        ListAppender<ILoggingEvent> logAppender = new ListAppender<>();
+        logAppender.start();
+        relayLogger.addAppender(logAppender);
+
+        try {
+            AtomicBoolean shouldFailFirst = new AtomicBoolean(true);
+            List<UUID> deliveredOrder = new ArrayList<>();
+            AtomicInteger attemptsOnFirst = new AtomicInteger(0);
+
+            EventPublisher publisher = event -> {
+                if (event.eventId().equals(firstEvent.eventId())) {
+                    attemptsOnFirst.incrementAndGet();
+                    if (shouldFailFirst.get()) {
+                        throw new RuntimeException("Permanent downstream failure");
+                    }
+                }
+                requiresNewTx.executeWithoutResult(status ->
+                        inboxGuard.executeOnce("chain-consumer", event, () -> {
+                            deliveredOrder.add(event.eventId());
+                            recordConsumerEffect(event.eventId(), "chain-consumer");
+                        })
+                );
+            };
+
+            OutboxRelay relay = new OutboxRelay(
+                    namedJdbcTemplate, txManager, publisher, clock, meterRegistry, properties
+            );
+
+            // 1 initial attempt + 5 auto-retries = 6 total attempts
+            for (int attempt = 1; attempt <= 6; attempt++) {
+                assertThat(relay.pollOnce()).isEqualTo(1);
+                OutboxEvent current = loadEvent(firstEvent.eventId());
+                if (attempt < 6) {
+                    assertThat(current.status()).isEqualTo(OutboxStatus.PENDING);
+                    assertThat(current.retryCount()).isEqualTo(attempt);
+                    clock.set(current.nextRetryAt());
+                }
+            }
+
+            assertThat(attemptsOnFirst.get()).isEqualTo(6);
+
+            OutboxEvent failedRow = loadEvent(firstEvent.eventId());
+            assertThat(failedRow.status()).isEqualTo(OutboxStatus.FAILED);
+            assertThat(failedRow.retryCount()).isEqualTo(5);
+            assertThat(failedRow.lastError()).contains("Permanent downstream failure");
+
+            // Metric incremented by 1
+            assertThat(meterRegistry.get(OutboxRelay.FAILED_METRIC_NAME).counter().count()).isEqualTo(1.0);
+
+            // Structured ERROR log emitted with event_id, partition_key, aggregate_id, last_error
+            assertThat(logAppender.list)
+                    .anySatisfy(event -> {
+                        assertThat(event.getLevel()).isEqualTo(Level.ERROR);
+                        String formatted = event.getFormattedMessage();
+                        assertThat(formatted)
+                                .contains("event_id=" + firstEvent.eventId())
+                                .contains("partition_key=chk_chain")
+                                .contains("aggregate_id=ord_fail_1")
+                                .contains("last_error=")
+                                .contains("Permanent downstream failure");
+                    });
+
+            // Second event in the same partition_key MUST stay blocked!
+            assertThat(relay.pollOnce()).isZero();
+            assertThat(loadEvent(secondEvent.eventId()).status()).isEqualTo(OutboxStatus.PENDING);
+            assertThat(deliveredOrder).isEmpty();
+
+            // Replay rejects non-FAILED events and unknown IDs loudly
+            assertThatThrownBy(() -> replayService.replay(secondEvent.eventId()))
+                    .isInstanceOf(OutboxReplayNotAllowedException.class)
+                    .hasMessageContaining("PENDING");
+            assertThatThrownBy(() -> replayService.replay(UUID.randomUUID()))
+                    .isInstanceOf(OutboxEventNotFoundException.class);
+
+            // Replay FAILED event -> resets to PENDING, retry_count = 0, next_retry_at = clock.instant()
+            clock.advance(Duration.ofMinutes(2));
+            Instant replayTime = clock.instant();
+            OutboxEvent replayed = replayService.replay(firstEvent.eventId(), "ops-hank", "downstream recovered");
+            assertThat(replayed.status()).isEqualTo(OutboxStatus.PENDING);
+            assertThat(replayed.retryCount()).isZero();
+            assertThat(replayed.nextRetryAt()).isEqualTo(replayTime);
+            assertThat(replayed.lastError()).isNull();
+
+            // Downstream recovers; relay publishes firstEvent then unblocked secondEvent in strict order
+            shouldFailFirst.set(false);
+            assertThat(relay.pollOnce()).isEqualTo(2);
+            assertThat(deliveredOrder).containsExactly(firstEvent.eventId(), secondEvent.eventId());
+            assertThat(loadEvent(firstEvent.eventId()).status()).isEqualTo(OutboxStatus.PUBLISHED);
+            assertThat(loadEvent(secondEvent.eventId()).status()).isEqualTo(OutboxStatus.PUBLISHED);
+            assertThat(countPendingOrFailedRows()).isZero();
+
+            // Replay rejects PUBLISHED events too
+            assertThatThrownBy(() -> replayService.replay(firstEvent.eventId()))
+                    .isInstanceOf(OutboxReplayNotAllowedException.class)
+                    .hasMessageContaining("PUBLISHED");
+        } finally {
+            relayLogger.detachAppender(logAppender);
+        }
+    }
+
+    @Test
+    void nonFatalErrorAndNulByteErrorMessageTransitionToFailedWithoutBlockingOtherTopics() {
+        OutboxEvent errorEvent = writeInTx(
+                EventTopics.ORDER_EVENTS_V1,
+                sampleEnvelope("order", "ord_err", "chk_err", 1L, "mercato.order.created")
+        );
+        OutboxEvent nulEvent = writeInTx(
+                EventTopics.PAYMENT_EVENTS_V1,
+                sampleEnvelope("payment", "pay_nul", "chk_nul", 1L, "mercato.payment.confirmed")
+        );
+        OutboxEvent healthyEvent = writeInTx(
+                EventTopics.CATALOG_EVENTS_V1,
+                sampleEnvelope("product", "prd_ok", "prd_ok", 1L, "mercato.catalog.updated")
+        );
+
+        List<UUID> delivered = new ArrayList<>();
+        EventPublisher publisher = event -> {
+            if (event.eventId().equals(errorEvent.eventId())) {
+                throw new AssertionError("Non-fatal consumer assertion failure");
+            }
+            if (event.eventId().equals(nulEvent.eventId())) {
+                throw new RuntimeException("bad\u0000error\u0000payload");
+            }
+            delivered.add(event.eventId());
+        };
+
+        OutboxRelay relay = new OutboxRelay(
+                namedJdbcTemplate, txManager, publisher, clock, meterRegistry, properties
+        );
+
+        // Poll 1: errorEvent + nulEvent schedule retry #1, healthyEvent publishes cleanly
+        assertThat(relay.pollOnce()).isEqualTo(3);
+        assertThat(delivered).containsExactly(healthyEvent.eventId());
+        assertThat(loadEvent(healthyEvent.eventId()).status()).isEqualTo(OutboxStatus.PUBLISHED);
+        assertThat(loadEvent(errorEvent.eventId()).retryCount()).isEqualTo(1);
+        assertThat(loadEvent(nulEvent.eventId()).retryCount()).isEqualTo(1);
+        assertThat(loadEvent(nulEvent.eventId()).lastError())
+                .isEqualTo("RuntimeException: baderrorpayload")
+                .doesNotContain("\u0000");
+
+        // Drive both failing events through remaining 5 attempts -> FAILED
+        for (int attempt = 2; attempt <= 6; attempt++) {
+            clock.set(loadEvent(errorEvent.eventId()).nextRetryAt());
+            assertThat(relay.pollOnce()).isEqualTo(2);
+        }
+
+        assertThat(loadEvent(errorEvent.eventId()).status()).isEqualTo(OutboxStatus.FAILED);
+        assertThat(loadEvent(errorEvent.eventId()).lastError()).contains("Non-fatal consumer assertion failure");
+        assertThat(loadEvent(nulEvent.eventId()).status()).isEqualTo(OutboxStatus.FAILED);
+        assertThat(loadEvent(nulEvent.eventId()).lastError())
+                .isEqualTo("RuntimeException: baderrorpayload")
+                .doesNotContain("\u0000");
+        assertThat(meterRegistry.get(OutboxRelay.FAILED_METRIC_NAME).counter().count()).isEqualTo(2.0);
+    }
+
+    @Test
+    void stackOverflowErrorIsHandledAsNonFatalFailureWithoutBlockingOtherTopics() {
+        OutboxEvent soeEvent = writeInTx(
+                EventTopics.ORDER_EVENTS_V1,
+                sampleEnvelope("order", "ord_soe", "chk_soe", 1L, "mercato.order.created")
+        );
+        OutboxEvent healthyEvent = writeInTx(
+                EventTopics.CATALOG_EVENTS_V1,
+                sampleEnvelope("product", "prd_soe_ok", "prd_soe_ok", 1L, "mercato.catalog.updated")
+        );
+
+        List<UUID> delivered = new ArrayList<>();
+        EventPublisher publisher = event -> {
+            if (event.eventId().equals(soeEvent.eventId())) {
+                throw new StackOverflowError("Simulated consumer infinite recursion");
+            }
+            delivered.add(event.eventId());
+        };
+        OutboxRelay relay = new OutboxRelay(
+                namedJdbcTemplate, txManager, publisher, clock, meterRegistry, properties
+        );
+
+        // Poll 1: soeEvent records retry #1 (no rethrow), healthyEvent publishes cleanly
+        assertThat(relay.pollOnce()).isEqualTo(2);
+        assertThat(delivered).containsExactly(healthyEvent.eventId());
+        assertThat(loadEvent(healthyEvent.eventId()).status()).isEqualTo(OutboxStatus.PUBLISHED);
+        assertThat(loadEvent(soeEvent.eventId()).status()).isEqualTo(OutboxStatus.PENDING);
+        assertThat(loadEvent(soeEvent.eventId()).retryCount()).isEqualTo(1);
+
+        // Drive through remaining 5 retries -> FAILED + mercato_outbox_failed_total incremented
+        for (int attempt = 2; attempt <= 6; attempt++) {
+            clock.set(loadEvent(soeEvent.eventId()).nextRetryAt());
+            assertThat(relay.pollOnce()).isEqualTo(1);
+        }
+        OutboxEvent failedRow = loadEvent(soeEvent.eventId());
+        assertThat(failedRow.status()).isEqualTo(OutboxStatus.FAILED);
+        assertThat(failedRow.retryCount()).isEqualTo(5);
+        assertThat(failedRow.lastError()).contains("Simulated consumer infinite recursion");
+        assertThat(meterRegistry.get(OutboxRelay.FAILED_METRIC_NAME).counter().count()).isEqualTo(1.0);
+    }
+
+    @Test
+    void outOfMemoryErrorRecordsRetryAndFailedProgressBeforeRethrowing() {
+        OutboxEvent stored = writeInTx(
+                EventTopics.ORDER_EVENTS_V1,
+                sampleEnvelope("order", "ord_oom", "chk_oom", 1L, "mercato.order.created")
+        );
+
+        EventPublisher oomPublisher = event -> {
+            throw new OutOfMemoryError("Simulated fatal JVM OOM");
+        };
+        OutboxRelay relay = new OutboxRelay(
+                namedJdbcTemplate, txManager, oomPublisher, clock, meterRegistry, properties
+        );
+
+        // 1 initial + 5 retries: each attempt commits retry/FAILED progress AND still rethrows OutOfMemoryError
+        for (int attempt = 1; attempt <= 6; attempt++) {
+            assertThatThrownBy(relay::pollOnce)
+                    .isInstanceOf(OutOfMemoryError.class)
+                    .hasMessageContaining("Simulated fatal JVM OOM");
+
+            OutboxEvent row = loadEvent(stored.eventId());
+            if (attempt < 6) {
+                assertThat(row.status()).isEqualTo(OutboxStatus.PENDING);
+                assertThat(row.retryCount()).isEqualTo(attempt);
+                assertThat(row.lastError()).contains("Simulated fatal JVM OOM");
+                clock.set(row.nextRetryAt());
+            } else {
+                assertThat(row.status()).isEqualTo(OutboxStatus.FAILED);
+                assertThat(row.retryCount()).isEqualTo(5);
+                assertThat(row.lastError()).contains("Simulated fatal JVM OOM");
+            }
+        }
+
+        assertThat(meterRegistry.get(OutboxRelay.FAILED_METRIC_NAME).counter().count()).isEqualTo(1.0);
+    }
+
+    @Test
+    void pendingSequencePartialIndexExistsForHighVolumeClaimQueries() {
+        Integer indexCount = jdbcTemplate.queryForObject(
+                """
+                SELECT COUNT(*)
+                FROM pg_indexes
+                WHERE schemaname = 'mercato_outbox'
+                  AND tablename = 'outbox_events'
+                  AND indexname = 'idx_outbox_pending_sequence'
+                """,
+                Integer.class
+        );
+        assertThat(indexCount).isEqualTo(1);
+    }
+
+    @Test
+    void advisoryLockSerializesConcurrentWritesForSameTopicAndPartitionKey() throws Exception {
+        EventEnvelope<Map<String, String>> e1 = sampleEnvelope(
+                "order", "ord_adv_1", "chk_adv", 1L, "mercato.order.created"
+        );
+        EventEnvelope<Map<String, String>> e2 = sampleEnvelope(
+                "order", "ord_adv_2", "chk_adv", 2L, "mercato.order.paid"
+        );
+
+        CountDownLatch tx1Inserted = new CountDownLatch(1);
+        CountDownLatch allowTx1Commit = new CountDownLatch(1);
+        CountDownLatch tx2Started = new CountDownLatch(1);
+
+        try (ExecutorService pool = Executors.newFixedThreadPool(2)) {
+            Future<OutboxEvent> tx1Future = pool.submit(() -> txTemplate.execute(status -> {
+                OutboxEvent written = outboxWriter.write(EventTopics.ORDER_EVENTS_V1, e1);
+                tx1Inserted.countDown();
+                awaitLatch(allowTx1Commit);
+                return written;
+            }));
+
+            assertThat(tx1Inserted.await(5, TimeUnit.SECONDS)).isTrue();
+
+            Future<OutboxEvent> tx2Future = pool.submit(() -> {
+                tx2Started.countDown();
+                return txTemplate.execute(status -> outboxWriter.write(EventTopics.ORDER_EVENTS_V1, e2));
+            });
+
+            assertThat(tx2Started.await(5, TimeUnit.SECONDS)).isTrue();
+
+            // Prove Tx2 is genuinely blocked waiting on PostgreSQL advisory lock held by Tx1
+            await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> {
+                Integer waitingAdvisoryLocks = jdbcTemplate.queryForObject(
+                        "SELECT COUNT(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted",
+                        Integer.class
+                );
+                assertThat(waitingAdvisoryLocks).isGreaterThanOrEqualTo(1);
+            });
+            assertThat(tx2Future.isDone()).isFalse();
+
+            // Release Tx1 -> Tx1 commits first, then Tx2 unblocks, allocates higher sequence_id, and commits
+            allowTx1Commit.countDown();
+            OutboxEvent written1 = tx1Future.get(10, TimeUnit.SECONDS);
+            OutboxEvent written2 = tx2Future.get(10, TimeUnit.SECONDS);
+
+            assertThat(written2.sequenceId()).isGreaterThan(written1.sequenceId());
+
+            List<UUID> delivered = new ArrayList<>();
+            OutboxRelay relay = new OutboxRelay(
+                    namedJdbcTemplate, txManager, event -> delivered.add(event.eventId()), clock, meterRegistry, properties
+            );
+            assertThat(relay.pollOnce()).isEqualTo(2);
+            assertThat(delivered).containsExactly(written1.eventId(), written2.eventId());
+        }
+    }
+
+    @Test
+    void clockSkewBetweenWritersStillPublishesStrictlyInSequenceIdOrder() {
+        Instant baseTime = clock.instant();
+
+        // Instance A has a fast clock (+10s) and writes E1 first
+        MutableClock fastClock = new MutableClock(baseTime.plusSeconds(10));
+        OutboxWriter fastWriter = new OutboxWriter(namedJdbcTemplate, objectMapper, fastClock, properties);
+        EventEnvelope<Map<String, String>> e1Envelope = EventEnvelope.<Map<String, String>>builder()
+                .eventId(new UuidV7Generator(fastClock).generate())
+                .eventType("mercato.order.created")
+                .schemaVersion(1)
+                .source("mercato/ordering")
+                .occurredAt(fastClock.instant())
+                .aggregateType("order")
+                .aggregateId("ord_skew_1")
+                .aggregateVersion(1L)
+                .partitionKey("chk_skew")
+                .checkoutId("chk_skew")
+                .sellerId("sel_self_operated")
+                .idempotencyKey("ord_skew_1:v1")
+                .correlationId("req_skew_1")
+                .data(Map.of("step", "1"))
+                .build();
+        OutboxEvent e1 = txTemplate.execute(status -> fastWriter.write(EventTopics.ORDER_EVENTS_V1, e1Envelope));
+
+        // Instance B has a slow clock (-10s) and writes E2 second (earlier occurred_at, higher sequence_id!)
+        MutableClock slowClock = new MutableClock(baseTime.minusSeconds(10));
+        OutboxWriter slowWriter = new OutboxWriter(namedJdbcTemplate, objectMapper, slowClock, properties);
+        EventEnvelope<Map<String, String>> e2Envelope = EventEnvelope.<Map<String, String>>builder()
+                .eventId(new UuidV7Generator(slowClock).generate())
+                .eventType("mercato.order.paid")
+                .schemaVersion(1)
+                .source("mercato/ordering")
+                .occurredAt(slowClock.instant())
+                .aggregateType("order")
+                .aggregateId("ord_skew_1")
+                .aggregateVersion(2L)
+                .partitionKey("chk_skew")
+                .checkoutId("chk_skew")
+                .sellerId("sel_self_operated")
+                .idempotencyKey("ord_skew_1:v2")
+                .correlationId("req_skew_2")
+                .data(Map.of("step", "2"))
+                .build();
+        OutboxEvent e2 = txTemplate.execute(status -> slowWriter.write(EventTopics.ORDER_EVENTS_V1, e2Envelope));
+
+        assertThat(e2.occurredAt()).isBefore(e1.occurredAt());
+        assertThat(e2.sequenceId()).isGreaterThan(e1.sequenceId());
+
+        // Relay clock at baseTime + 10s makes both eligible; must publish strictly [E1, E2] by sequence_id
+        clock.set(baseTime.plusSeconds(10));
+        List<UUID> delivered = new ArrayList<>();
+        OutboxRelay relay = new OutboxRelay(
+                namedJdbcTemplate, txManager, event -> delivered.add(event.eventId()), clock, meterRegistry, properties
+        );
+        assertThat(relay.pollOnce()).isEqualTo(2);
+        assertThat(delivered).containsExactly(e1.eventId(), e2.eventId());
+    }
+
+    @Test
+    void unsubscribedTopicFailsLoudlyWithAlertAndSchedulerWaitsForApplicationReady() {
+        OutboxEvent unsubscribedEvent = writeInTx(
+                EventTopics.PAYMENT_EVENTS_V1,
+                sampleEnvelope("payment", "pay_nosub", "chk_nosub", 1L, "mercato.payment.confirmed")
+        );
+        OutboxEvent subscribedEvent = writeInTx(
+                EventTopics.ORDER_EVENTS_V1,
+                sampleEnvelope("order", "ord_sub", "chk_sub", 1L, "mercato.order.created")
+        );
+
+        List<UUID> delivered = new ArrayList<>();
+        InProcessEventPublisher publisher = new InProcessEventPublisher(txManager, namedJdbcTemplate);
+        publisher.subscribe(EventTopics.ORDER_EVENTS_V1, event -> delivered.add(event.eventId()));
+
+        OutboxRelay relay = new OutboxRelay(
+                namedJdbcTemplate, txManager, publisher, clock, meterRegistry, properties
+        );
+
+        // Layer 2: OutboxRelayScheduler must NOT poll before ApplicationReadyEvent fires
+        OutboxRelayScheduler scheduler = new OutboxRelayScheduler(relay);
+        scheduler.poll();
+        assertThat(delivered).isEmpty();
+        assertThat(loadEvent(subscribedEvent.eventId()).status()).isEqualTo(OutboxStatus.PENDING);
+        assertThat(loadEvent(unsubscribedEvent.eventId()).status()).isEqualTo(OutboxStatus.PENDING);
+        assertThat(loadEvent(unsubscribedEvent.eventId()).retryCount()).isZero();
+
+        // Once ApplicationReadyEvent fires, scheduler polls:
+        // - unsubscribedEvent fails with NoEventSubscribersException (NOT silently PUBLISHED!)
+        // - subscribedEvent is delivered cleanly
+        scheduler.onApplicationReady();
+        scheduler.poll();
+        assertThat(delivered).containsExactly(subscribedEvent.eventId());
+        assertThat(loadEvent(subscribedEvent.eventId()).status()).isEqualTo(OutboxStatus.PUBLISHED);
+        assertThat(loadEvent(unsubscribedEvent.eventId()).status()).isEqualTo(OutboxStatus.PENDING);
+        assertThat(loadEvent(unsubscribedEvent.eventId()).retryCount()).isEqualTo(1);
+        assertThat(loadEvent(unsubscribedEvent.eventId()).lastError()).contains("NoEventSubscribersException");
+
+        // Remaining 5 retries exhaust -> FAILED + mercato_outbox_failed_total alert
+        for (int attempt = 2; attempt <= 6; attempt++) {
+            clock.set(loadEvent(unsubscribedEvent.eventId()).nextRetryAt());
+            assertThat(relay.pollOnce()).isEqualTo(1);
+        }
+        assertThat(loadEvent(unsubscribedEvent.eventId()).status()).isEqualTo(OutboxStatus.FAILED);
+        assertThat(meterRegistry.get(OutboxRelay.FAILED_METRIC_NAME).counter().count()).isEqualTo(1.0);
+    }
+
+    @Test
+    void consumerSwallowingSqlErrorTriggersAbortedTxProbeAndRollsBack() {
+        OutboxEvent stored = writeInTx(
+                EventTopics.ORDER_EVENTS_V1,
+                sampleEnvelope("order", "ord_swallow", "chk_swallow", 1L, "mercato.order.created")
+        );
+
+        InProcessEventPublisher publisher = new InProcessEventPublisher(txManager, namedJdbcTemplate);
+        publisher.subscribe(EventTopics.ORDER_EVENTS_V1, event ->
+                inboxGuard.executeOnce("swallow-consumer", event, () -> {
+                    jdbcTemplate.update(
+                            "INSERT INTO mercato_outbox.test_business_records (id, note) VALUES (?, ?)",
+                            "ord_swallow", "should-rollback-on-aborted-tx"
+                    );
+                    try {
+                        // Triggers PostgreSQL division-by-zero error, moving tx into 25P02 aborted state
+                        jdbcTemplate.queryForObject("SELECT 1 / 0", Integer.class);
+                    } catch (RuntimeException swallowed) {
+                        // Intentionally swallow SQL error and return normally!
+                    }
+                })
+        );
+
+        OutboxRelay relay = new OutboxRelay(
+                namedJdbcTemplate, txManager, publisher, clock, meterRegistry, properties
+        );
+
+        // SELECT 1 probe catches 25P02 aborted tx -> rolls back consumer tx and schedules retry (NOT PUBLISHED!)
+        assertThat(relay.pollOnce()).isEqualTo(1);
+
+        OutboxEvent row = loadEvent(stored.eventId());
+        assertThat(row.status()).isEqualTo(OutboxStatus.PENDING);
+        assertThat(row.retryCount()).isEqualTo(1);
+        assertThat(row.lastError()).contains("25P02");
+        assertThat(countBusinessRecords("ord_swallow")).isZero();
+        assertThat(countProcessedEvents("swallow-consumer", stored.eventId())).isZero();
+    }
+
+    private OutboxEvent writeInTx(String topic, EventEnvelope<Map<String, String>> envelope) {
+        return txTemplate.execute(status -> outboxWriter.write(topic, envelope));
+    }
+
+    private EventEnvelope<Map<String, String>> sampleEnvelope(
+            String aggregateType,
+            String aggregateId,
+            String partitionKey,
+            long aggregateVersion,
+            String eventType
+    ) {
+        UUID eventId = uuidGenerator.generate();
+        return EventEnvelope.<Map<String, String>>builder()
+                .eventId(eventId)
+                .eventType(eventType)
+                .schemaVersion(1)
+                .source("mercato/" + aggregateType)
+                .occurredAt(clock.instant())
+                .aggregateType(aggregateType)
+                .aggregateId(aggregateId)
+                .aggregateVersion(aggregateVersion)
+                .partitionKey(partitionKey)
+                .checkoutId(partitionKey)
+                .sellerId("sel_self_operated")
+                .idempotencyKey(aggregateId + ":v" + aggregateVersion + ":" + eventType)
+                .correlationId("req_" + aggregateId)
+                .traceparent("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01")
+                .data(Map.of("aggregateId", aggregateId, "partitionKey", partitionKey))
+                .build();
+    }
+
+    private OutboxEvent loadEvent(UUID eventId) {
+        return jdbcTemplate.queryForObject(
+                """
+                SELECT
+                    sequence_id, event_id, aggregate_type, aggregate_id, partition_key,
+                    aggregate_version, event_type, schema_version, topic, idempotency_key,
+                    correlation_id, causation_id, traceparent, payload::text AS payload,
+                    status, retry_count, next_retry_at, last_error, occurred_at, published_at, created_at
+                FROM mercato_outbox.outbox_events
+                WHERE event_id = ?
+                """,
+                OutboxEventRowMapper.INSTANCE,
+                eventId
+        );
+    }
+
+    private void recordConsumerEffect(UUID eventId, String consumerGroup) {
+        jdbcTemplate.update(
+                "INSERT INTO mercato_outbox.test_consumer_effects (event_id, consumer_group) VALUES (?, ?)",
+                eventId,
+                consumerGroup
+        );
+    }
+
+    private int countConsumerEffects(UUID eventId, String consumerGroup) {
+        Integer count = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM mercato_outbox.test_consumer_effects WHERE event_id = ? AND consumer_group = ?",
+                Integer.class,
+                eventId,
+                consumerGroup
+        );
+        return count != null ? count : 0;
+    }
+
+    private int countProcessedEvents(String consumerGroup, UUID eventId) {
+        Integer count = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM mercato_outbox.processed_events WHERE consumer_group = ? AND event_id = ?",
+                Integer.class,
+                consumerGroup,
+                eventId
+        );
+        return count != null ? count : 0;
+    }
+
+    private int countBusinessRecords(String id) {
+        Integer count = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM mercato_outbox.test_business_records WHERE id = ?",
+                Integer.class,
+                id
+        );
+        return count != null ? count : 0;
+    }
+
+    private int countOutboxRows() {
+        Integer count = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM mercato_outbox.outbox_events",
+                Integer.class
+        );
+        return count != null ? count : 0;
+    }
+
+    private int countPendingOrFailedRows() {
+        Integer count = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM mercato_outbox.outbox_events WHERE status IN ('PENDING', 'FAILED')",
+                Integer.class
+        );
+        return count != null ? count : 0;
+    }
+
+    private static void awaitLatch(CountDownLatch latch) {
+        try {
+            if (!latch.await(5, TimeUnit.SECONDS)) {
+                throw new AssertionError("Timed out waiting for race barrier");
+            }
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            throw new RuntimeException(ex);
+        }
+    }
+}
