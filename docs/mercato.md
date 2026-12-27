@@ -222,7 +222,7 @@ mercato-core/
 
 ### API 錯誤語意
 
-錯誤一律使用 RFC 9457 `application/problem+json`，並附上 `code` 與 `correlationId`。
+錯誤一律使用 RFC 9457 `application/problem+json`，並附上 `code` 與 `correlationId`。外部傳入的 `correlationId` 不合格式時，改用自動產生的值。
 
 | 情況 | 回應 |
 | ----- | ----- |
@@ -230,12 +230,16 @@ mercato-core/
 | 沒登入或 token 無效 | `401 UNAUTHENTICATED` |
 | 權限不足 | `403 FORBIDDEN` |
 | 資源不存在，或屬於別人 | `404 NOT_FOUND` |
+| 重送的事件不是 `FAILED` | `409 EVENT_NOT_FAILED` |
+| 購物車累加後超過上限 | `409 CART_LIMIT_EXCEEDED` |
 | 被限流 | `429 RATE_LIMITED`（請稍後再試） |
 | 商品無法購買（下架、草稿或不存在） | `409 ITEM_UNAVAILABLE`，列出全部無法購買的商品 |
 | 價格已變 | `409 PRICE_CHANGED`，列出全部變價商品與最新價格 |
 | 庫存不足 | `409 OUT_OF_STOCK`，列出這次結帳的全部缺貨商品 |
 | 同一個 `Idempotency-Key` 還在處理中 | `409 CHECKOUT_IN_PROGRESS`，稍後用同一個 key 重試 |
 | 同一個 `Idempotency-Key` 搭配不同內容 | `422 IDEMPOTENCY_KEY_REUSED_WITH_DIFFERENT_PAYLOAD` |
+| 未預期的錯誤 | `500 INTERNAL_ERROR`，不透露內部細節 |
+| 沒有金鑰可驗證 token | `503 SERVICE_UNAVAILABLE` |
 
 結帳 API 必須帶 `Idempotency-Key`，以及每項商品的 `expectedPriceMinor`。
 
@@ -330,7 +334,7 @@ P0 採用 **Polling Relay**（搭配 `FOR UPDATE SKIP LOCKED` 支援多實例併
 * **順序保證的範圍**：只保證**同一個 `topic`、同一個 `partition_key`** 的事件有序，與 P2 的 Kafka 一致。不同 `topic`（例如訂單與付款事件）不保證順序，也不會互相阻塞。跨模組的正確性一律由訂單狀態 CAS、冪等處理和庫存單向收斂保證，不可依賴到達順序。
 * **投遞失敗**：首次投遞加 5 次自動重試（可設定）仍失敗，事件轉為 `FAILED`，並遞增 `mercato_outbox_failed_total`、寫入 `ERROR` 日誌觸發告警。同一個 `topic`、同一個 `partition_key` 的後續事件繼續等待，以維持順序；其他事件不受影響。
 * **沒有訂閱者**：視為投遞失敗，照常重試並告警，不可標為已發布。應用程式啟動完成後才開始輪詢。
-* **告警的定義（P0a）**：該筆 `ERROR` 日誌在 Loki 查得到，且 Grafana 有依指標或 `FAILED` 筆數觸發的規則。
+* **告警的定義（P0a）**：該筆 `ERROR` 日誌在 Loki 查得到，且 Grafana 有依指標或 `FAILED` 筆數觸發的規則。需要告警的有三種，各有一條規則：事件轉 `FAILED`、庫存指令被拒絕（`mercato_inventory_command_rejected_total`）、審計寫入失敗（`mercato_audit_write_failed_total`）。
 * **不可重試的錯誤**：消費者明確回報重試也不會成功時（例如內容不合規格），直接轉 `FAILED` 並告警，不再重試。
 * **人工重送**：只能把 `FAILED` 重設為 `PENDING`，並將 `retry_count` 歸零；重複投遞由 Inbox 去重。重送功能屬於 P0a 第 2 項；對外的 `POST /api/v1/admin/outbox/{eventId}/replay` 需要員工權限與審計紀錄，因此在第 4 項完成後才開放。
 
@@ -460,14 +464,14 @@ CREATE TABLE mercato_outbox.processed_events (
 
 * 買家與員工使用 Keycloak 的兩個獨立 realm。沒登入或 token 無效回 `401`；用另一個 realm 的有效 token 或角色不足回 `403`。
 * 不需登入的路徑只有 `GET /api/v1/products/**`、`GET /api/v1/search/**` 與 `/actuator/health/**`；API 文件只在本機公開。未設定規則的路徑預設拒絕。
-* 要檢查 token 的簽發者與 `audience`。Access token 有效 5 分鐘，停用帳號或收回角色後最慢於到期時生效。沒有金鑰可驗證時一律拒絕，不可放行。
+* 要檢查 token 的簽發者與 `audience`。Access token 有效 5 分鐘，停用帳號或收回角色後最慢於到期時生效。容許 30 秒的時鐘誤差。沒有金鑰可驗證時回 `503`，不可放行。
 * 買家只能存取自己的資料；存取別人的資源回 `404`，不透露是否存在。本項先用測試用路徑驗證，第 7 項再用訂單查詢 API 驗證。
 * 員工分兩種角色：`ADMIN`（全部後台功能）與 `OPERATOR`（日常營運，不能重送事件）。`OPERATOR` 的其他權限在第 11 項驗收。
 * 後台寫入成功就一定有審計紀錄，寫入回滾則不留「成功」紀錄。內容包含操作者、時間、動作、對象、異動前後與 `correlationId`。
 * 已登入者被拒絕的後台操作（`403`、`404`、`409`）用獨立交易寫審計；`401` 只寫日誌與指標。審計寫入失敗時仍維持拒絕並告警。
 * 審計紀錄只能新增，以資料庫 trigger 擋下 `UPDATE`、`DELETE`、`TRUNCATE`；不防範資料庫管理者。
-* `GET /api/v1/admin/outbox/events?status=FAILED`：查詢失敗的事件，兩種角色都可用。
-* `POST /api/v1/admin/outbox/{eventId}/replay`：限 `ADMIN`。只接受 `FAILED`，其他狀態回 `409`，不存在回 `404`。
+* `GET /api/v1/admin/outbox/events?status=FAILED`：查詢失敗的事件，兩種角色都可用。由新到舊排序，分頁規則同第 5 項；不回傳 `payload`。本批 `status` 只接受 `FAILED`，其他值回 `400`。
+* `POST /api/v1/admin/outbox/{eventId}/replay`：限 `ADMIN`。只接受 `FAILED`，其他狀態回 `409 EVENT_NOT_FAILED`，不存在回 `404`。
 
 **第 5 項：商品與基本搜尋**
 
@@ -476,8 +480,8 @@ CREATE TABLE mercato_outbox.processed_events (
 * 下架後，商品詳情與結帳立即生效；搜尋允許延遲，正常情況 5 秒內。
 * 搜尋以商品為單位，可組合關鍵字、分類（含子分類）與價格區間。任一上架規格的價格落在區間（含上下限）即符合。
 * 關鍵字比對商品名稱與規格名稱；以空白分詞、全部符合、不分大小寫、不轉換繁簡。單字與兩個字的詞（例如「耳機」）也要找得到。
-* 排序支援相關度（預設）、價格由低到高、由高到低、最新上架。價格排序用上架規格的最低價，同值以商品 ID 排序。
-* 使用游標分頁，每頁預設 20 筆、最多 100 筆。資料沒有變動時，翻頁不重複、不遺漏。
+* 排序支援相關度（預設）、價格由低到高、由高到低、最新上架。價格排序用上架規格的最低價，同值以商品 ID 排序。相關度依序為名稱完全相同、商品名稱符合、規格名稱符合；最新上架以最近一次上架的時間為準。
+* 使用游標分頁，每頁預設 20 筆、最多 100 筆，超過回 `400`。資料沒有變動時，翻頁不重複、不遺漏。
 * `search` 有自己的索引資料，由商品事件更新，不可直接查 `catalog` 的資料表。事件重複或亂序時，不可用舊資料覆蓋新資料。
 * 索引可由內部指令全部重建：透過 `catalog` 公開 API 分批讀取，重建期間仍可查詢，完成後與 `catalog` 一致。
 * 本項提供模組 API、買家查詢 API 與範例資料；後台的商品管理 API 屬第 11 項。
@@ -485,8 +489,9 @@ CREATE TABLE mercato_outbox.processed_events (
 **第 6 項：購物車**
 
 * 需要登入；一位買家一個購物車。訪客購物車延到 P1。
+* API：`GET /api/v1/cart` 查看、`POST /api/v1/cart/items` 加入、`PUT /api/v1/cart/items/{skuId}` 改數量、`DELETE /api/v1/cart/items/{skuId}` 移除。
 * 可加入、改數量、移除。「加入」逐次累加，重送也會累加；「改數量」以最後一次為準。併發操作不遺失更新。
-* 預設每種規格 1 至 99 件、最多 50 種規格，可設定。超過時拒絕，購物車不變；數量 0 回 `400`。調低上限後，舊購物車保留，但不能再增加。
+* 預設每種規格 1 至 99 件、最多 50 種規格，可設定。單次輸入的數量為 0 或超過上限回 `400 INVALID_REQUEST`；累加後超過件數或種類上限回 `409 CART_LIMIT_EXCEEDED`。兩者都不改變購物車。調低上限後，舊購物車保留，但不能再增加。
 * 無法購買的商品不可加入；缺貨商品可加入並標示。
 * 查看購物車時顯示目前價格，並標示變價、庫存不足、已下架的商品。變價以最近一次加入時的價格為準，改數量與查看都不更新。不自動移除商品，也不自動改數量。
 * 購物車不鎖定價格，也不預留庫存。
@@ -504,6 +509,7 @@ CREATE TABLE mercato_outbox.processed_events (
 冪等：
 
 * `Idempotency-Key` 以買家為範圍。內容依 SKU 排序後，比對商品、數量與 `expectedPriceMinor`。
+* 請求通過輸入檢查與限流後，key 就綁定內容；不論上次結果為何，換內容一律回 `422`。P0a 不刪除 key。
 * 只固定保存建單成功，以及 `ITEM_UNAVAILABLE`、`PRICE_CHANGED`、`OUT_OF_STOCK` 三種結果；買家重新確認後要換新的 key。其他錯誤可用同一個 key 重試。
 * 同一個 key 正在處理時，重複的請求最多等 5 秒，仍未完成回 `409 CHECKOUT_IN_PROGRESS`。
 * 處理中當機，30 秒後可由重送的請求接手：已有預留就沿用，並以保存的價格建單；沒有預留則重新檢查。
@@ -513,11 +519,11 @@ CREATE TABLE mercato_outbox.processed_events (
 訂單與其他：
 
 * 訂單狀態只能依第六節的表轉換，以 CAS 更新。建單與每次成功轉換都寫入狀態歷程。
-* 不合法的轉換一律拒絕，並用獨立交易留下紀錄。要求轉到目前的狀態視為重複，不算違規；CAS 搶輸時重新讀取狀態，再依表判斷。
+* 不合法的轉換一律拒絕，並用獨立交易留下紀錄。要求轉到目前的狀態視為重複，不算違規；CAS 搶輸時重新讀取狀態，再依表判斷，並重新檢查該轉換的全部條件。例如付款搶輸給逾時後，必須先重新保留庫存成功，才能由已逾時轉已付款，不可直接再轉一次。
 * 狀態轉換在同一交易寫出對應的庫存指令。
-* 結帳 API 為 `POST /api/v1/checkouts`；買家用 `GET /api/v1/orders` 與 `GET /api/v1/orders/{orderId}` 查詢自己的訂單。
-* 建單成功後，由訂單事件從購物車扣除已結帳的數量，最多扣到 0，只扣一次；結帳期間新加入的商品要保留。扣除失敗不影響訂單與庫存。
-* 限流：每位買家每分鐘 10 次結帳，可設定、可關閉；已有結果的重送不計次。Redis 逾時上限 100 毫秒，逾時或中斷時放行。
+* 結帳 API 為 `POST /api/v1/checkouts`；買家用 `GET /api/v1/orders` 與 `GET /api/v1/orders/{orderId}` 查詢自己的訂單；清單由新到舊排序，分頁規則同第 5 項。
+* 建單成功後，由訂單事件從購物車扣除已結帳的數量，最多扣到 0，只扣一次；結帳期間多加的數量要保留。扣除只看數量，不分辨是哪一次加入；扣除前買家移除後又重新加入同一商品時，仍會被扣。扣除失敗不影響訂單與庫存。
+* 限流：每位買家每分鐘 10 次結帳，可設定、可關閉；同一個 key 只在第一次計次。Redis 逾時上限 100 毫秒，逾時或中斷時放行。
 * 透過 API 補驗情境 1：關閉限流，1,000 人搶 1 件，恰好 1 筆成功、999 筆 `409 OUT_OF_STOCK`、沒有 5xx。
 * Redis 售罄短快取本批不做，等 P0b 壓測後決定。
 * 付款、逾時、取消的 API 與排程分別屬第 8、9、10 項；本項先完成狀態轉換規則。
