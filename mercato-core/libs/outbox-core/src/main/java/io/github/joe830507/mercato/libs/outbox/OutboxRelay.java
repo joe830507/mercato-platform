@@ -204,7 +204,12 @@ public class OutboxRelay {
         try {
             eventPublisher.publish(event);
         } catch (Throwable ex) {
-            if (ex instanceof VirtualMachineError vmError && !(ex instanceof StackOverflowError)) {
+            // Both top-level and cause-chain non-StackOverflowError VirtualMachineError (e.g., a
+            // transient OOM wrapped inside NonRetryableEventException) follow normal retry
+            // progression, commit retry/FAILED state, and rethrow the VirtualMachineError
+            // post-commit instead of immediately fast-failing and blocking the partition.
+            VirtualMachineError vmError = findFatalVirtualMachineError(ex);
+            if (vmError != null) {
                 PollOutcome failureOutcome = PollOutcome.PROCESSED;
                 try {
                     failureOutcome = handlePublishFailure(event, now, vmError);
@@ -225,7 +230,7 @@ public class OutboxRelay {
                         event.partitionKey(),
                         event.aggregateId(),
                         event.eventType(),
-                        vmError
+                        ex
                 );
                 return new PollResult(failureOutcome, vmError);
             }
@@ -248,7 +253,12 @@ public class OutboxRelay {
     }
 
     private PollOutcome handlePublishFailure(OutboxEvent event, Instant now, Throwable ex) {
-        NonRetryableEventException nonRetryable = findNonRetryableCause(ex);
+        // A transient OOM (or other non-StackOverflowError VirtualMachineError) wrapped inside
+        // NonRetryableEventException must follow normal retry progression instead of immediately
+        // failing and blocking the partition.
+        NonRetryableEventException nonRetryable = findFatalVirtualMachineError(ex) != null
+                ? null
+                : findNonRetryableCause(ex);
         if (nonRetryable != null) {
             String errorMessage = formatError(nonRetryable);
             MapSqlParameterSource params = new MapSqlParameterSource()
@@ -331,6 +341,18 @@ public class OutboxRelay {
      */
     protected void beforeMarkPublished(OutboxEvent event) {
         // No-op in production
+    }
+
+    private static VirtualMachineError findFatalVirtualMachineError(Throwable ex) {
+        Set<Throwable> visited = Collections.newSetFromMap(new IdentityHashMap<>());
+        Throwable current = ex;
+        while (current != null && visited.add(current)) {
+            if (current instanceof VirtualMachineError vmError && !(current instanceof StackOverflowError)) {
+                return vmError;
+            }
+            current = current.getCause();
+        }
+        return null;
     }
 
     private static NonRetryableEventException findNonRetryableCause(Throwable ex) {
