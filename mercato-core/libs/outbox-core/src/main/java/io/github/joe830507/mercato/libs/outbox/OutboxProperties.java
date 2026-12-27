@@ -20,6 +20,7 @@ public class OutboxProperties {
     private double backoffMultiplier = 2.0;
     private boolean relaySchedulingEnabled = false;
     private Duration pollInterval = Duration.ofMillis(500);
+    private Duration leaseDuration = Duration.ofSeconds(30);
 
     public String getSchema() {
         return schema;
@@ -106,5 +107,16 @@ public class OutboxProperties {
             throw new IllegalArgumentException("pollInterval must be positive");
         }
         this.pollInterval = pollInterval;
+    }
+
+    public Duration getLeaseDuration() {
+        return leaseDuration;
+    }
+
+    public void setLeaseDuration(Duration leaseDuration) {
+        if (leaseDuration == null || leaseDuration.isNegative() || leaseDuration.isZero()) {
+            throw new IllegalArgumentException("leaseDuration must be positive");
+        }
+        this.leaseDuration = leaseDuration;
     }
 }

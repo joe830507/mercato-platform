@@ -15,9 +15,12 @@ import io.github.joe830507.mercato.libs.testsupport.MercatoContainers;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -28,6 +31,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -35,6 +39,7 @@ import org.junit.jupiter.api.Test;
 import org.postgresql.ds.PGSimpleDataSource;
 import org.slf4j.LoggerFactory;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.transaction.IllegalTransactionStateException;
@@ -117,6 +122,7 @@ class OutboxInboxIntegrationTest {
     @BeforeEach
     void setUp() {
         jdbcTemplate.execute("TRUNCATE TABLE mercato_outbox.outbox_events RESTART IDENTITY");
+        jdbcTemplate.execute("TRUNCATE TABLE mercato_outbox.outbox_partitions");
         jdbcTemplate.execute("TRUNCATE TABLE mercato_outbox.processed_events");
         jdbcTemplate.execute("TRUNCATE TABLE mercato_outbox.test_business_records");
         jdbcTemplate.execute("TRUNCATE TABLE mercato_outbox.test_consumer_effects RESTART IDENTITY");
@@ -212,7 +218,12 @@ class OutboxInboxIntegrationTest {
         assertThat(afterCrash.retryCount()).isZero();
         assertThat(countConsumerEffects(stored.eventId(), "ordering-consumer")).isEqualTo(1);
 
-        // Attempt 2: relay restarts and redelivers; InboxGuard skips duplicate side effect
+        // Before lease expires, relay does not re-claim the in-flight partition
+        assertThat(crashableRelay.pollOnce()).isZero();
+
+        // Advance clock past leaseDuration -> relay re-claims expired lease and redelivers;
+        // InboxGuard skips duplicate side effect
+        clock.advance(properties.getLeaseDuration().plusSeconds(1));
         int processed = crashableRelay.pollOnce();
         assertThat(processed).isEqualTo(1);
         assertThat(publishInvocations.get()).isEqualTo(2);
@@ -530,6 +541,7 @@ class OutboxInboxIntegrationTest {
 
         // Part B: Stress test with 2 independent relay instances racing across 5 partitions x 4 events = 20 events
         jdbcTemplate.execute("TRUNCATE TABLE mercato_outbox.outbox_events RESTART IDENTITY");
+        jdbcTemplate.execute("TRUNCATE TABLE mercato_outbox.outbox_partitions");
 
         int partitions = 5;
         int eventsPerPartition = 4;
@@ -883,6 +895,18 @@ class OutboxInboxIntegrationTest {
                 Integer.class
         );
         assertThat(indexCount).isEqualTo(1);
+
+        Integer activeHeadIndexCount = jdbcTemplate.queryForObject(
+                """
+                SELECT COUNT(*)
+                FROM pg_indexes
+                WHERE schemaname = 'mercato_outbox'
+                  AND tablename = 'outbox_partitions'
+                  AND indexname = 'idx_outbox_partitions_active_head'
+                """,
+                Integer.class
+        );
+        assertThat(activeHeadIndexCount).isEqualTo(1);
     }
 
     @Test
@@ -1247,6 +1271,498 @@ class OutboxInboxIntegrationTest {
         // No further retries occur
         assertThat(relay.pollOnce()).isZero();
         assertThat(consumerInvocations.get()).isEqualTo(1);
+    }
+
+    @Test
+    void sameKeyConsumerReentrantWriteCompletesWithoutDeadlock() {
+        OutboxEvent initial = writeInTx(
+                EventTopics.ORDER_EVENTS_V1,
+                sampleEnvelope("order", "ord_reentrant", "chk_reentrant", 1L, "mercato.order.created")
+        );
+
+        AtomicReference<OutboxEvent> followUpRef = new AtomicReference<>();
+        List<UUID> delivered = new ArrayList<>();
+
+        InProcessEventPublisher publisher = new InProcessEventPublisher(txManager, namedJdbcTemplate);
+        publisher.subscribe(EventTopics.ORDER_EVENTS_V1, event ->
+                inboxGuard.executeOnce("reentrant-consumer", event, () -> {
+                    delivered.add(event.eventId());
+                    if (event.eventId().equals(initial.eventId())) {
+                        // Consumer runs in InProcessEventPublisher's REQUIRES_NEW tx and writes a follow-up
+                        // event to the EXACT same (topic, partition_key) with zero deadlock!
+                        OutboxEvent followUp = outboxWriter.write(
+                                EventTopics.ORDER_EVENTS_V1,
+                                sampleEnvelope("order", "ord_reentrant", "chk_reentrant", 2L, "mercato.order.follow_up")
+                        );
+                        followUpRef.set(followUp);
+                    }
+                })
+        );
+
+        OutboxRelay relay = new OutboxRelay(
+                namedJdbcTemplate, txManager, publisher, clock, meterRegistry, properties
+        );
+
+        // Single poll processes initial event; Tx1b sees follow-up and advances partition (not IDLE)
+        assertThat(relay.pollSingle()).isTrue();
+        OutboxEvent followUp = followUpRef.get();
+        assertThat(followUp).isNotNull();
+        assertThat(loadEvent(initial.eventId()).status()).isEqualTo(OutboxStatus.PUBLISHED);
+        assertThat(loadEvent(followUp.eventId()).status()).isEqualTo(OutboxStatus.PENDING);
+
+        Map<String, Object> partitionAfterFirst = loadPartition(EventTopics.ORDER_EVENTS_V1, "chk_reentrant");
+        assertThat(partitionAfterFirst.get("status")).isEqualTo("ACTIVE");
+        assertThat(((Number) partitionAfterFirst.get("head_sequence_id")).longValue())
+                .isEqualTo(followUp.sequenceId());
+
+        // Next poll picks up and publishes the follow-up event cleanly, then transitions to IDLE
+        assertThat(relay.pollOnce()).isEqualTo(1);
+        assertThat(delivered).containsExactly(initial.eventId(), followUp.eventId());
+        assertThat(loadEvent(followUp.eventId()).status()).isEqualTo(OutboxStatus.PUBLISHED);
+        assertThat(loadPartition(EventTopics.ORDER_EVENTS_V1, "chk_reentrant").get("status")).isEqualTo("IDLE");
+    }
+
+    @Test
+    void slowConsumerDoesNotBlockConcurrentBusinessWriterOnSameKey() throws Exception {
+        OutboxEvent firstEvent = writeInTx(
+                EventTopics.ORDER_EVENTS_V1,
+                sampleEnvelope("order", "ord_slow_1", "chk_slow", 1L, "mercato.order.created")
+        );
+
+        CountDownLatch consumerPaused = new CountDownLatch(1);
+        CountDownLatch releaseConsumer = new CountDownLatch(1);
+        List<UUID> delivered = new CopyOnWriteArrayList<>();
+
+        InProcessEventPublisher publisher = new InProcessEventPublisher(txManager, namedJdbcTemplate);
+        publisher.subscribe(EventTopics.ORDER_EVENTS_V1, event -> {
+            if (event.eventId().equals(firstEvent.eventId())) {
+                consumerPaused.countDown();
+                awaitLatch(releaseConsumer);
+            }
+            delivered.add(event.eventId());
+        });
+
+        OutboxRelay relay = new OutboxRelay(
+                namedJdbcTemplate, txManager, publisher, clock, meterRegistry, properties
+        );
+
+        try (ExecutorService pool = Executors.newFixedThreadPool(2)) {
+            Future<Boolean> relayFuture = pool.submit(relay::pollSingle);
+            assertThat(consumerPaused.await(5, TimeUnit.SECONDS)).isTrue();
+
+            // While consumer is paused inside Tx2, a concurrent business writer inserts on the
+            // EXACT same (topic, partition_key) and must commit immediately (well under 2s)!
+            Future<OutboxEvent> writerFuture = pool.submit(() -> writeInTx(
+                    EventTopics.ORDER_EVENTS_V1,
+                    sampleEnvelope("order", "ord_slow_1", "chk_slow", 2L, "mercato.order.paid")
+            ));
+            OutboxEvent secondEvent = writerFuture.get(2, TimeUnit.SECONDS);
+            assertThat(secondEvent.sequenceId()).isGreaterThan(firstEvent.sequenceId());
+
+            // Release consumer -> first event commits PUBLISHED and partition advances to secondEvent (NOT IDLE!)
+            releaseConsumer.countDown();
+            assertThat(relayFuture.get(5, TimeUnit.SECONDS)).isTrue();
+
+            assertThat(loadEvent(firstEvent.eventId()).status()).isEqualTo(OutboxStatus.PUBLISHED);
+            assertThat(loadEvent(secondEvent.eventId()).status()).isEqualTo(OutboxStatus.PENDING);
+
+            Map<String, Object> partitionAfterFirst = loadPartition(EventTopics.ORDER_EVENTS_V1, "chk_slow");
+            assertThat(partitionAfterFirst.get("status")).isEqualTo("ACTIVE");
+            assertThat(((Number) partitionAfterFirst.get("head_sequence_id")).longValue())
+                    .isEqualTo(secondEvent.sequenceId());
+
+            // Next poll publishes secondEvent and transitions partition to IDLE
+            assertThat(relay.pollOnce()).isEqualTo(1);
+            assertThat(delivered).containsExactly(firstEvent.eventId(), secondEvent.eventId());
+            assertThat(loadEvent(secondEvent.eventId()).status()).isEqualTo(OutboxStatus.PUBLISHED);
+            assertThat(loadPartition(EventTopics.ORDER_EVENTS_V1, "chk_slow").get("status")).isEqualTo("IDLE");
+        }
+    }
+
+    @Test
+    void leaseExpiryTakeoverRejectsStaleWorkerFencingToken() throws Exception {
+        OutboxEvent event = writeInTx(
+                EventTopics.ORDER_EVENTS_V1,
+                sampleEnvelope("order", "ord_lease", "chk_lease", 1L, "mercato.order.created")
+        );
+
+        CountDownLatch workerAInTx2 = new CountDownLatch(1);
+        CountDownLatch releaseWorkerA = new CountDownLatch(1);
+        AtomicReference<String> workerAOwner = new AtomicReference<>();
+        AtomicReference<String> workerBOwner = new AtomicReference<>();
+
+        EventPublisher publisherA = e -> {
+            workerAOwner.set((String) loadPartition(EventTopics.ORDER_EVENTS_V1, "chk_lease").get("lease_owner"));
+            workerAInTx2.countDown();
+            awaitLatch(releaseWorkerA);
+        };
+        EventPublisher publisherB = e -> {
+            workerBOwner.set((String) loadPartition(EventTopics.ORDER_EVENTS_V1, "chk_lease").get("lease_owner"));
+            requiresNewTx.executeWithoutResult(status ->
+                    inboxGuard.executeOnce("lease-consumer", e, () ->
+                            recordConsumerEffect(e.eventId(), "lease-consumer")
+                    )
+            );
+        };
+
+        OutboxRelay workerA = new OutboxRelay(namedJdbcTemplate, txManager, publisherA, clock, meterRegistry, properties);
+        OutboxRelay workerB = new OutboxRelay(namedJdbcTemplate, txManager, publisherB, clock, meterRegistry, properties);
+
+        Logger relayLogger = (Logger) LoggerFactory.getLogger(OutboxRelay.class);
+        ListAppender<ILoggingEvent> logAppender = new ListAppender<>();
+        logAppender.start();
+        relayLogger.addAppender(logAppender);
+
+        try (ExecutorService pool = Executors.newFixedThreadPool(1)) {
+            Future<Boolean> futureA = pool.submit(workerA::pollSingle);
+            assertThat(workerAInTx2.await(5, TimeUnit.SECONDS)).isTrue();
+            assertThat(workerAOwner.get()).isNotBlank();
+
+            // Advance MutableClock past leaseDuration (30s -> +31s)
+            clock.advance(Duration.ofSeconds(31));
+
+            // Worker B takes over expired lease, publishes, and commits Tx1b (PUBLISHED -> IDLE)
+            assertThat(workerB.pollOnce()).isEqualTo(1);
+            assertThat(workerBOwner.get()).isNotBlank().isNotEqualTo(workerAOwner.get());
+            assertThat(loadEvent(event.eventId()).status()).isEqualTo(OutboxStatus.PUBLISHED);
+            assertThat(loadPartition(EventTopics.ORDER_EVENTS_V1, "chk_lease").get("status")).isEqualTo("IDLE");
+
+            // Release Worker A -> stale Tx1b fencing check rejects overwrite cleanly
+            releaseWorkerA.countDown();
+            assertThat(futureA.get(5, TimeUnit.SECONDS)).isFalse();
+
+            // Zero corruption: event stays PUBLISHED, partition stays IDLE, WARN logged
+            assertThat(loadEvent(event.eventId()).status()).isEqualTo(OutboxStatus.PUBLISHED);
+            Map<String, Object> partitionAfter = loadPartition(EventTopics.ORDER_EVENTS_V1, "chk_lease");
+            assertThat(partitionAfter.get("status")).isEqualTo("IDLE");
+            assertThat(partitionAfter.get("head_sequence_id")).isNull();
+            assertThat(partitionAfter.get("lease_owner")).isNull();
+            assertThat(countConsumerEffects(event.eventId(), "lease-consumer")).isEqualTo(1);
+            assertThat(logAppender.list)
+                    .anySatisfy(logEvent -> {
+                        assertThat(logEvent.getLevel()).isEqualTo(Level.WARN);
+                        assertThat(logEvent.getFormattedMessage()).contains("fencing rejected");
+                    });
+        } finally {
+            relayLogger.detachAppender(logAppender);
+        }
+    }
+
+    @Test
+    void concurrentWriterAndRelayIdleTransitionNeverLosesWakeup() throws Exception {
+        OutboxEvent firstEvent = writeInTx(
+                EventTopics.ORDER_EVENTS_V1,
+                sampleEnvelope("order", "ord_idle_race", "chk_idle_race", 1L, "mercato.order.created")
+        );
+
+        CountDownLatch relayBeforeTx1b = new CountDownLatch(1);
+        CountDownLatch releaseRelayToTx1b = new CountDownLatch(1);
+        CountDownLatch writerInsertedUncommitted = new CountDownLatch(1);
+        CountDownLatch allowWriterCommit = new CountDownLatch(1);
+
+        List<UUID> delivered = new CopyOnWriteArrayList<>();
+        OutboxRelay relay = new OutboxRelay(
+                namedJdbcTemplate, txManager, event -> delivered.add(event.eventId()), clock, meterRegistry, properties
+        ) {
+            @Override
+            protected void beforeMarkPublished(OutboxEvent event) {
+                if (event.eventId().equals(firstEvent.eventId())) {
+                    relayBeforeTx1b.countDown();
+                    awaitLatch(releaseRelayToTx1b);
+                }
+            }
+        };
+
+        try (ExecutorService pool = Executors.newFixedThreadPool(2)) {
+            Future<Boolean> relayFuture = pool.submit(relay::pollSingle);
+            assertThat(relayBeforeTx1b.await(5, TimeUnit.SECONDS)).isTrue();
+
+            // Writer starts tx, inserts E2 (sees ACTIVE in outbox_partitions), holds tx open
+            Future<OutboxEvent> writerFuture = pool.submit(() -> txTemplate.execute(status -> {
+                OutboxEvent second = outboxWriter.write(
+                        EventTopics.ORDER_EVENTS_V1,
+                        sampleEnvelope("order", "ord_idle_race", "chk_idle_race", 2L, "mercato.order.paid")
+                );
+                writerInsertedUncommitted.countDown();
+                awaitLatch(allowWriterCommit);
+                return second;
+            }));
+            assertThat(writerInsertedUncommitted.await(5, TimeUnit.SECONDS)).isTrue();
+
+            // Release relay into Tx1b while writer's E2 is STILL uncommitted;
+            // Tx1b waits on advisory lock until writer commits, then observes E2 and advances partition!
+            releaseRelayToTx1b.countDown();
+            await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> {
+                Integer waitingLocks = jdbcTemplate.queryForObject(
+                        "SELECT COUNT(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted",
+                        Integer.class
+                );
+                assertThat(waitingLocks).isGreaterThanOrEqualTo(1);
+            });
+
+            allowWriterCommit.countDown();
+            OutboxEvent secondEvent = writerFuture.get(5, TimeUnit.SECONDS);
+            assertThat(relayFuture.get(5, TimeUnit.SECONDS)).isTrue();
+
+            // Partition MUST be ACTIVE pointing at secondEvent (zero lost wakeup!)
+            Map<String, Object> partition = loadPartition(EventTopics.ORDER_EVENTS_V1, "chk_idle_race");
+            assertThat(partition.get("status")).isEqualTo("ACTIVE");
+            assertThat(((Number) partition.get("head_sequence_id")).longValue())
+                    .isEqualTo(secondEvent.sequenceId());
+
+            // Next poll delivers secondEvent cleanly
+            assertThat(relay.pollOnce()).isEqualTo(1);
+            assertThat(delivered).containsExactly(firstEvent.eventId(), secondEvent.eventId());
+            assertThat(loadEvent(secondEvent.eventId()).status()).isEqualTo(OutboxStatus.PUBLISHED);
+            assertThat(loadPartition(EventTopics.ORDER_EVENTS_V1, "chk_idle_race").get("status")).isEqualTo("IDLE");
+        }
+    }
+
+    @Test
+    void v2MigrationBackfillsActiveAndBlockedPartitionsAccurately() {
+        String dbName = "outbox_v2_backfill_" + UUID.randomUUID().toString().replace("-", "").substring(0, 8);
+        jdbcTemplate.execute("CREATE DATABASE " + dbName);
+        try {
+            PGSimpleDataSource isolatedDs = newDatabaseDataSource(dbName);
+            // Migrate V1 ONLY
+            Flyway.configure()
+                    .dataSource(isolatedDs)
+                    .schemas("mercato_outbox")
+                    .defaultSchema("mercato_outbox")
+                    .createSchemas(true)
+                    .locations("classpath:db/migration/outbox")
+                    .target("1")
+                    .validateMigrationNaming(true)
+                    .load()
+                    .migrate();
+
+            JdbcTemplate isolatedJdbc = new JdbcTemplate(isolatedDs);
+            OffsetDateTime t0 = OffsetDateTime.ofInstant(Instant.parse("2026-12-27T10:00:00Z"), ZoneOffset.UTC);
+
+            // Partition A: 1 PUBLISHED + 2 PENDING -> should backfill ACTIVE at first PENDING
+            insertRawV1Event(isolatedJdbc, EventTopics.ORDER_EVENTS_V1, "chk_part_a", "PUBLISHED", t0, t0);
+            long partAHeadSeq = insertRawV1Event(
+                    isolatedJdbc, EventTopics.ORDER_EVENTS_V1, "chk_part_a", "PENDING", t0.plusSeconds(10), t0
+            );
+            insertRawV1Event(isolatedJdbc, EventTopics.ORDER_EVENTS_V1, "chk_part_a", "PENDING", t0.plusSeconds(20), t0);
+
+            // Partition B: 1 FAILED + 2 PENDING -> should backfill BLOCKED at FAILED
+            long partBHeadSeq = insertRawV1Event(
+                    isolatedJdbc, EventTopics.ORDER_EVENTS_V1, "chk_part_b", "FAILED", t0.plusSeconds(5), t0
+            );
+            insertRawV1Event(isolatedJdbc, EventTopics.ORDER_EVENTS_V1, "chk_part_b", "PENDING", t0.plusSeconds(15), t0);
+
+            // Partition C: PUBLISHED only -> should NOT appear in outbox_partitions
+            insertRawV1Event(isolatedJdbc, EventTopics.ORDER_EVENTS_V1, "chk_part_c", "PUBLISHED", t0, t0);
+
+            // Now apply V2 migration
+            Flyway.configure()
+                    .dataSource(isolatedDs)
+                    .schemas("mercato_outbox")
+                    .defaultSchema("mercato_outbox")
+                    .locations("classpath:db/migration/outbox")
+                    .validateMigrationNaming(true)
+                    .load()
+                    .migrate();
+
+            List<Map<String, Object>> rows = isolatedJdbc.queryForList(
+                    "SELECT topic, partition_key, head_sequence_id, status, next_retry_at, lease_until, lease_owner, updated_at "
+                            + "FROM mercato_outbox.outbox_partitions ORDER BY partition_key"
+            );
+            assertThat(rows).hasSize(2);
+
+            Map<String, Object> partA = rows.get(0);
+            assertThat(partA.get("partition_key")).isEqualTo("chk_part_a");
+            assertThat(partA.get("status")).isEqualTo("ACTIVE");
+            assertThat(((Number) partA.get("head_sequence_id")).longValue()).isEqualTo(partAHeadSeq);
+            assertThat(partA.get("next_retry_at")).isNotNull();
+            assertThat(partA.get("lease_until")).isNull();
+            assertThat(partA.get("lease_owner")).isNull();
+            assertThat(partA.get("updated_at")).isNotNull();
+
+            Map<String, Object> partB = rows.get(1);
+            assertThat(partB.get("partition_key")).isEqualTo("chk_part_b");
+            assertThat(partB.get("status")).isEqualTo("BLOCKED");
+            assertThat(((Number) partB.get("head_sequence_id")).longValue()).isEqualTo(partBHeadSeq);
+            assertThat(partB.get("next_retry_at")).isNull();
+            assertThat(partB.get("lease_until")).isNull();
+            assertThat(partB.get("lease_owner")).isNull();
+            assertThat(partB.get("updated_at")).isNotNull();
+        } finally {
+            jdbcTemplate.execute("DROP DATABASE IF EXISTS " + dbName + " WITH (FORCE)");
+        }
+    }
+
+    @Test
+    void blockedPartitionWithFiveThousandEventsUnanalyzedUsesActiveHeadIndexWithoutStall() {
+        String dbName = "outbox_b1_5k_" + UUID.randomUUID().toString().replace("-", "").substring(0, 8);
+        jdbcTemplate.execute("CREATE DATABASE " + dbName);
+        try {
+            PGSimpleDataSource benchDs = newDatabaseDataSource(dbName);
+            Flyway.configure()
+                    .dataSource(benchDs)
+                    .schemas("mercato_outbox")
+                    .defaultSchema("mercato_outbox")
+                    .createSchemas(true)
+                    .locations("classpath:db/migration/outbox")
+                    .validateMigrationNaming(true)
+                    .load()
+                    .migrate();
+
+            JdbcTemplate benchJdbc = new JdbcTemplate(benchDs);
+            NamedParameterJdbcTemplate benchNamedJdbc = new NamedParameterJdbcTemplate(benchDs);
+            PlatformTransactionManager benchTxManager = new DataSourceTransactionManager(benchDs);
+            TransactionTemplate benchTx = new TransactionTemplate(benchTxManager);
+
+            // Seed WITHOUT running ANALYZE:
+            // 1 FAILED event + 5,000 PENDING events behind it on one blocked partition
+            OffsetDateTime baseTime = OffsetDateTime.ofInstant(clock.instant(), ZoneOffset.UTC);
+            long failedHeadSeq = insertRawV1Event(
+                    benchJdbc, EventTopics.ORDER_EVENTS_V1, "chk_blocked_5k", "FAILED", baseTime, baseTime
+            );
+            benchJdbc.update(
+                    """
+                    INSERT INTO mercato_outbox.outbox_partitions (
+                        topic, partition_key, head_sequence_id, status, next_retry_at, lease_until, lease_owner, updated_at
+                    ) VALUES (?, ?, ?, 'BLOCKED', NULL, NULL, NULL, ?)
+                    """,
+                    EventTopics.ORDER_EVENTS_V1, "chk_blocked_5k", failedHeadSeq, baseTime
+            );
+
+            // Bulk-insert 5,000 PENDING events behind the FAILED event on the blocked partition (zero ANALYZE!)
+            benchJdbc.update(
+                    """
+                    INSERT INTO mercato_outbox.outbox_events (
+                        event_id, aggregate_type, aggregate_id, partition_key, aggregate_version,
+                        event_type, schema_version, topic, idempotency_key, correlation_id,
+                        payload, status, retry_count, next_retry_at, occurred_at, created_at
+                    )
+                    SELECT
+                        gen_random_uuid(),
+                        'order',
+                        'ord_blk_' || g,
+                        'chk_blocked_5k',
+                        g + 1,
+                        'mercato.order.step',
+                        1,
+                        ?,
+                        'ord_blk_' || g || ':v' || (g + 1),
+                        'req_blk_' || g,
+                        '{"step":"blocked"}'::jsonb,
+                        'PENDING',
+                        0,
+                        ?,
+                        ?,
+                        ?
+                    FROM generate_series(1, 5000) AS g
+                    """,
+                    EventTopics.ORDER_EVENTS_V1, baseTime, baseTime, baseTime
+            );
+
+            // Insert 1 healthy PENDING event on another partition (ACTIVE)
+            OutboxWriter benchWriter = new OutboxWriter(benchNamedJdbc, objectMapper, clock, properties);
+            OutboxEvent healthyEvent = benchTx.execute(status -> benchWriter.write(
+                    EventTopics.ORDER_EVENTS_V1,
+                    sampleEnvelope("order", "ord_healthy_1", "chk_healthy_1", 1L, "mercato.order.created")
+            ));
+
+            // Capture real EXPLAIN (ANALYZE, BUFFERS) of the exact Tx1a claim query WITHOUT running ANALYZE
+            List<String> planLines = benchNamedJdbc.queryForList(
+                    """
+                    EXPLAIN (ANALYZE, BUFFERS)
+                    SELECT topic, partition_key, head_sequence_id
+                    FROM mercato_outbox.outbox_partitions
+                    WHERE status = 'ACTIVE'
+                      AND next_retry_at <= :now
+                      AND (lease_until IS NULL OR lease_until <= :now)
+                    ORDER BY head_sequence_id ASC
+                    LIMIT 1
+                    FOR UPDATE SKIP LOCKED
+                    """,
+                    new MapSqlParameterSource("now", baseTime),
+                    String.class
+            );
+            String explainOutput = String.join("\n", planLines);
+            System.out.println("=== B1 5,000-ROW UNANALYZED EXPLAIN (ANALYZE, BUFFERS) ===\n" + explainOutput);
+
+            assertThat(explainOutput).contains("Index Scan using idx_outbox_partitions_active_head");
+
+            // Measure wall-clock timing of OutboxRelay.pollOnce()
+            List<UUID> delivered = new ArrayList<>();
+            OutboxRelay benchRelay = new OutboxRelay(
+                    benchNamedJdbc, benchTxManager, event -> delivered.add(event.eventId()),
+                    clock, new SimpleMeterRegistry(), properties
+            );
+
+            long startNanos = System.nanoTime();
+            int processed = benchRelay.pollOnce();
+            long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos);
+            System.out.println("=== B1 5,000-ROW UNANALYZED pollOnce() WALL-CLOCK: " + elapsedMs + " ms ===");
+
+            assertThat(processed).isEqualTo(1);
+            assertThat(delivered).containsExactly(healthyEvent.eventId());
+            assertThat(elapsedMs).isLessThan(1000L);
+
+            Integer stillPendingOnBlocked = benchJdbc.queryForObject(
+                    "SELECT COUNT(*) FROM mercato_outbox.outbox_events WHERE partition_key = 'chk_blocked_5k' AND status = 'PENDING'",
+                    Integer.class
+            );
+            assertThat(stillPendingOnBlocked).isEqualTo(5000);
+        } finally {
+            jdbcTemplate.execute("DROP DATABASE IF EXISTS " + dbName + " WITH (FORCE)");
+        }
+    }
+
+    private Map<String, Object> loadPartition(String topic, String partitionKey) {
+        return jdbcTemplate.queryForMap(
+                """
+                SELECT topic, partition_key, head_sequence_id, status, next_retry_at, lease_until, lease_owner, updated_at
+                FROM mercato_outbox.outbox_partitions
+                WHERE topic = ? AND partition_key = ?
+                """,
+                topic,
+                partitionKey
+        );
+    }
+
+    private static PGSimpleDataSource newDatabaseDataSource(String dbName) {
+        PGSimpleDataSource ds = new PGSimpleDataSource();
+        ds.setServerNames(new String[]{POSTGRES.getHost()});
+        ds.setPortNumbers(new int[]{POSTGRES.getFirstMappedPort()});
+        ds.setDatabaseName(dbName);
+        ds.setUser(POSTGRES.getUsername());
+        ds.setPassword(POSTGRES.getPassword());
+        return ds;
+    }
+
+    private static long insertRawV1Event(
+            JdbcTemplate targetJdbc,
+            String topic,
+            String partitionKey,
+            String status,
+            OffsetDateTime nextRetryAt,
+            OffsetDateTime occurredAt
+    ) {
+        UUID eventId = UUID.randomUUID();
+        Long seq = targetJdbc.queryForObject(
+                """
+                INSERT INTO mercato_outbox.outbox_events (
+                    event_id, aggregate_type, aggregate_id, partition_key, aggregate_version,
+                    event_type, schema_version, topic, idempotency_key, correlation_id,
+                    payload, status, retry_count, next_retry_at, occurred_at, created_at
+                ) VALUES (
+                    ?, 'order', 'ord_' || ?, ?, 1,
+                    'mercato.order.created', 1, ?, 'idem_' || ?, 'corr_' || ?,
+                    '{"ok":true}'::jsonb, ?, 0, ?, ?, ?
+                )
+                RETURNING sequence_id
+                """,
+                Long.class,
+                eventId, eventId.toString().substring(0, 8), partitionKey,
+                topic, eventId.toString(), eventId.toString().substring(0, 8),
+                status, nextRetryAt, occurredAt, occurredAt
+        );
+        return Objects.requireNonNull(seq);
     }
 
     private OutboxEvent writeInTx(String topic, EventEnvelope<Map<String, String>> envelope) {

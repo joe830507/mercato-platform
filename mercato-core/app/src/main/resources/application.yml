@@ -22,6 +22,8 @@ mercato:
     batch-size: 50
     relay-scheduling-enabled: ${MERCATO_OUTBOX_RELAY_ENABLED:true}
     poll-interval: 500ms
+    # Partition claim lease duration (computed from injected Clock)
+    lease-duration: 30s
 
 management:
   endpoints:
