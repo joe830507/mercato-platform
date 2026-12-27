@@ -100,12 +100,16 @@ class InventoryCommandConsumer implements EventConsumer {
     }
 
     private String readCheckoutId(OutboxEvent event) {
-        String checkoutId;
+        EventEnvelope<InventoryCommand> envelope;
         try {
-            checkoutId = objectMapper.readValue(event.payload(), COMMAND_ENVELOPE).data().checkoutId();
+            envelope = objectMapper.readValue(event.payload(), COMMAND_ENVELOPE);
         } catch (JacksonException ex) {
             throw unprocessable(event, "malformed payload", ex);
         }
+        if (envelope == null) {
+            throw unprocessable(event, "malformed payload: JSON null", null);
+        }
+        String checkoutId = envelope.data().checkoutId();
         if (!checkoutId.equals(event.partitionKey())) {
             throw unprocessable(event, "partition key " + event.partitionKey() + " is not the checkout ID", null);
         }

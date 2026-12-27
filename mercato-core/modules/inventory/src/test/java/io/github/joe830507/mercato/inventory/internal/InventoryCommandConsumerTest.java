@@ -327,6 +327,10 @@ class InventoryCommandConsumerTest extends InventoryTestBase {
                 .correlationId("test")
                 .data(Map.of())
                 .build());
+        OutboxEvent jsonNull = write(envelope(COMMIT, checkoutId).partitionKey(newId("null")).build());
+        JDBC.sql("UPDATE mercato_outbox.outbox_events SET payload = 'null' WHERE event_id = ?")
+                .param(jsonNull.eventId())
+                .update();
 
         relay.pollOnce();
 
@@ -334,6 +338,7 @@ class InventoryCommandConsumerTest extends InventoryTestBase {
         assertFailed(newerSchema, "schema version 2");
         assertFailed(unknownType, "unknown command type");
         assertFailed(noCheckoutId, "malformed payload");
+        assertFailed(jsonNull, "malformed payload");
         assertThat(rejections()).isZero();
         assertState(checkoutId, ReservationStatus.HELD, sku, 3, 2);
     }
