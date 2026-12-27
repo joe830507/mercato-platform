@@ -2,7 +2,7 @@
 
 - **狀態**：Accepted
 - **日期**：2026-12-27
-- **對應版本 / 階段**：`mercato` v1.2 / P0a（起步架構）與 P2（首次拆分）
+- **對應版本 / 階段**：`mercato` v1.3 / P0a（起步架構）與 P2（首次拆分）
 - **相關文件**：
   - [mercato.md](../mercato.md)（第二、三、六、九、十節）
   - [p0a-test-plan.md](../p0a-test-plan.md)（第六節）
@@ -39,11 +39,11 @@
   1. `mercato-core/pom.xml` 的 `maven-enforcer-plugin` 明確禁止 `com.fasterxml.jackson.core:jackson-databind` 與 `com.fasterxml.jackson.core:jackson-core`（註：`com.fasterxml.jackson.core:jackson-annotations` 為 Jackson 3 官方沿用套件，明確豁免）。
   2. `.github/workflows/ci.yml` 在每次 CI 執行 `./mvnw -B verify dependency:tree` 並以 `grep` 檢查依賴樹，雙重確保沒有任何傳遞依賴偷渡 Jackson 2 核心套件。
 
-### 3. P2 拆分第一個獨立服務的量化觸發條件
+### 3. P2 拆分第一個獨立服務的量化觸發條件（初始假設，待 P0b 壓測數據校準）
 
-服務拆分不憑直覺，必須由 P0b 壓測數據或明確的系統瓶頸驅動。當下列任一量化條件成立時，於 P2 優先將瓶頸模組（預期首選為 `inventory` 或 `search`）拆出為獨立服務（命名加上 `-service` 後綴，例如 `inventory-service`、`search-service`）：
+服務拆分不憑直覺，必須由 P0b 壓測數據或明確的系統瓶頸驅動。下表各項量化數值皆為**初始假設，待 P0b 壓測數據校準**；當校準後的任一門檻成立時，於 P2 優先將瓶頸模組（預期首選為 `inventory` 或 `search`）拆出為獨立服務（命名加上 `-service` 後綴，例如 `inventory-service`、`search-service`）：
 
-| 維度 | 量化觸發門檻 | 典型候選模組 |
+| 維度 | 量化觸發門檻（初始假設，待 P0b 壓測數據校準） | 典型候選模組 |
 | :--- | :--- | :--- |
 | **熱點資源隔離（Noisy Neighbor）** | 單一熱點搶購（1,000 併發搶單一 SKU）壓測時，造成非搶購商品結帳 p95 延遲劣化超過 **25%**，或一般結帳 p95 突破 **800 ms** 目標 | `inventory` |
 | **資料庫連線池與鎖競爭** | 目標模組在尖峰壓測期間長期佔用共用 DB 連線池超過 **50%**，或鎖等待時間佔該模組交易延遲超過 **30%**，導致其他領域查詢出現連線池排隊 | `inventory`、`ordering` |

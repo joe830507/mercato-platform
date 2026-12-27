@@ -2,7 +2,7 @@
 
 - **狀態**：Accepted
 - **日期**：2026-12-27
-- **對應版本 / 階段**：`mercato` v1.2 / P0a（批次一第 2 項：Outbox/Inbox、批次二第 4 項：重送 API）與 P2（Kafka 切換）
+- **對應版本 / 階段**：`mercato` v1.3 / P0a（批次一第 2 項：Outbox/Inbox、批次二第 4 項：重送 API）與 P2（Kafka 切換）
 - **相關文件**：
   - [mercato.md](../mercato.md)（第三、六、七、八、十、十一節）
   - [p0a-test-plan.md](../p0a-test-plan.md)（第二節共通規則、第三節不變量 I7、第四節情境 9、第六節第 2 項驗收）
@@ -46,10 +46,10 @@
 - **金額與時間規範**：金額一律使用整數最小貨幣單位（`*AmountMinor`，例如 TWD 以分為單位或依幣別最小單位）搭配明確 `currency` 欄位，避免 JavaScript／Python 浮點數精度誤差；時間一律採用 UTC ISO-8601（尾綴 `Z`）。
 - **版本與關聯追蹤**：攜帶 `schemaVersion`、`aggregateVersion`（防舊事件覆蓋新狀態）、`idempotencyKey`、`correlationId`、`causationId`，以及 W3C Trace Context 標準 `traceparent`，確保跨語言（Java → Kafka → Node.js / Go / Python）的 OpenTelemetry 分散式追蹤鏈不斷裂。
 
-### 4. 以 `partition_key` ＋ `NOT EXISTS` 確保同結帳嚴格保序
+### 4. 以 `partition_key` ＋ `NOT EXISTS` 確保單模組內同 Key 嚴格保序（明確界定順序邊界）
 
 - **分區／排序鍵約定**：訂單與付款相關事件統一以 `checkout_id` 作為 `partition_key`（涵蓋未來多賣家拆單下的同一筆結帳生命週期）；其他領域事件使用各自 `aggregate_id`（如 `productId`）。
-- **多實例併發安全與保序查詢**：Polling Relay 使用 `FOR UPDATE SKIP LOCKED` 讓多實例可水平擴展而不互卡，同時強制加上 `NOT EXISTS` 條件——只要同一個 `partition_key` 仍存在更早的未發布事件（`PENDING` 或 `FAILED`），較新的事件就不得被撈取送出：
+- **多實例併發安全與單模組保序查詢**：Polling Relay 使用 `FOR UPDATE SKIP LOCKED` 讓多實例可水平擴展而不互卡，同時強制加上 `NOT EXISTS` 條件——只要**同一個模組的 `outbox_events` 表中**、同一個 `partition_key` 仍存在更早的未發布事件（`PENDING` 或 `FAILED`），較新的事件就不得被撈取送出：
 
 ```sql
 SELECT *
@@ -68,6 +68,11 @@ SELECT *
  LIMIT :batchSize
    FOR UPDATE SKIP LOCKED;
 ```
+
+- **順序保證的精確邊界（對齊 `mercato.md` v1.3）**：
+  - **保證範圍**：由於遵循 Schema-per-Module，**每個模組各自擁有獨立的 `outbox_events` 資料表**，因此上述 `NOT EXISTS` 查詢僅保證**同一模組內、同一個 `partition_key`** 的事件嚴格有序（例如 `ordering` 對同一 `checkout_id` 發出的 `CommitReservation` 一定早於後續的 `CancelRestock`）。
+  - **不保證跨模組／跨 Topic 順序**：在 P0a 的 DB Polling 下，**跨模組之間（例如 `ordering` 與 `payment`）不保證事件到達順序**；在 P2 切換至 Kafka/Redpanda 後，分屬不同 Topic（如 `mercato.order.events.v1` 與 `mercato.payment.events.v1`）的事件同樣不保證跨 Topic 順序。
+  - **跨模組正確性依賴機制**：系統嚴禁任何跨模組業務邏輯假設「跨模組事件會依發生順序到達」；跨模組的一致性與最終收斂完全仰賴 **Order 單一本地交易狀態 CAS**、**消費端冪等 Inbox（`processed_events`）**，以及 **`inventory` 單向收斂狀態機**（見 [ADR-0005](ADR-0005-payment-expiry-cancel-arbitration-and-inventory-fsm.md)）。
 
 ### 5. `FAILED` 阻塞告警與兩階段人工重送交付
 
@@ -101,7 +106,7 @@ SELECT *
 ### 正向影響
 
 - 任何時間點中斷或砍掉進程，事件都不會遺失，重啟後自動收斂（滿足不變量 I7 與情境 9）。
-- 多實例同時輪詢安全且保持同一結帳順序，具備水平擴展能力。
+- 多實例同時輪詢安全且保持同一模組內同一結帳順序，具備水平擴展能力。
 - 跨階段演進平滑：P0a 到 P2 的訊息傳輸切換對領域業務層透明。
 - 全面注入 `Clock` 讓所有退避重試、超時與寬限期測試可在毫秒級確定性完成。
 
@@ -119,7 +124,7 @@ SELECT *
 
 - **P0a 第 2 項驗收測試**（見 [p0a-test-plan.md](../p0a-test-plan.md) 第六節）：
   - 在交易提交後、事件發布後、消費後各中斷點注入故障，並包含至少一個實際中止進程的案例，驗證重啟後零遺失、不重複生效。
-  - 啟動兩個 Relay 實例併發輪詢，驗證同一 `checkout_id` 事件嚴格有序且不重複處理。
+  - 啟動兩個 Relay 實例併發輪詢，驗證同一模組內同一 `checkout_id` 事件嚴格有序且不重複處理。
   - 注入連續失敗驗證「首次 + 5 次重試」後轉為 `FAILED`、`mercato_outbox_failed_total` 遞增、輸出 `ERROR` 日誌且同 `partition_key` 後續事件持續等待。
   - 驗證人工重送僅接受 `FAILED`、重設 `retry_count = 0` 與 `next_retry_at` 取自 `Clock`，且重送後 Inbox 正確去重。
 - **P0a 第 4 項驗收**：驗證買家呼叫 `POST /api/admin/outbox/{eventId}/replay` 被拒絕，員工呼叫成功並寫入審計紀錄。

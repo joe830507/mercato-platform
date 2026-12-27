@@ -2,7 +2,7 @@
 
 - **狀態**：Accepted
 - **日期**：2026-12-27
-- **對應版本 / 階段**：`mercato` v1.2 / P0a（批次一：專案骨架與 CI）
+- **對應版本 / 階段**：`mercato` v1.3 / P0a（批次一：專案骨架與 CI）
 - **相關文件**：
   - [mercato.md](../mercato.md)（第一、六、九、十二節）
   - [p0a-test-plan.md](../p0a-test-plan.md)（第六節：第一批驗收）
@@ -43,7 +43,7 @@
 
 ### 2. 七個獨立 PostgreSQL Schema 與三層 Flyway 動態探索／檔名驗證
 
-在單一 PostgreSQL 執行個體內，為 7 個基準領域模組各自配置獨立 Schema：
+在單一 PostgreSQL 執行個體內，為 7 個基準領域模組各自配置獨立 Schema（已於 `mercato.md` v1.3 補齊並對齊 `mercato_search`）：
 
 - `mercato_iam`
 - `mercato_catalog`
@@ -53,11 +53,13 @@
 - `mercato_ordering`
 - `mercato_payment`
 
-嚴格禁止跨 Schema 外鍵（Foreign Key）、跨 Schema `JOIN` 與跨模組共用 JPA Entity。為確保每個模組的資料庫演進獨立且不因人為失誤靜默失敗，在 `ModuleFlywayConfiguration` 建立**三層 Flyway 防護機制**：
+嚴格禁止跨 Schema 外鍵（Foreign Key）、跨 Schema `JOIN` 與跨模組共用 JPA Entity。為確保每個模組的資料庫演進獨立並降低人為失誤靜默失敗的風險，在 `ModuleFlywayConfiguration` 建立**三層 Flyway 防護機制**：
 
-1. **第一層（Classpath 動態探索與正則快速失敗）**：透過 `PathMatchingResourcePatternResolver` 掃描 `classpath*:db/migration/*/*`（略過隱藏檔與目錄），以正則表達式強制校驗模組目錄名稱（`^[a-z][a-z0-9_]*$`）與 migration 檔名（`^(?:V\d+(?:\.\d+)*|R)__.+\.sql$`）。任何不合規的目錄名、錯拼檔名（如 `v1__init.sql` 或單底線 `V2_init.sql`）或零 migration 狀態都會在啟動當下拋出 `IllegalStateException` 快速失敗。
+1. **第一層（Classpath 動態探索與正則快速失敗）**：透過 `PathMatchingResourcePatternResolver` 掃描 `classpath*:db/migration/*/*`（略過隱藏檔與目錄），以正則表達式強制校驗模組目錄名稱（`^[a-z][a-z0-9_]*$`）與 migration 檔名（`^(?:V\d+(?:\.\d+)*|R)__.+\.sql$`）。位於 `db/migration/<module>/` 內任何不合規的目錄名、錯拼檔名（如 `v1__init.sql` 或單底線 `V2_init.sql`）或零 migration 狀態都會在啟動當下拋出 `IllegalStateException` 快速失敗。
 2. **第二層（Flyway 引擎級獨立 Schema 遷移與命名驗證）**：針對每個被發現的模組獨立組裝 `Flyway` 實例，設定專屬 `.schemas("mercato_" + module)`、`.defaultSchema("mercato_" + module)`、`.createSchemas(true)`、`.locations("classpath:db/migration/" + module)`、專屬 `flyway_schema_history` 表，並開啟 `.validateMigrationNaming(true)` 做引擎層雙重把關。
 3. **第三層（Spring Boot 初始化順序保證與 CI 測試）**：透過 `FlywayMigrationInitializer` 搭配 `@Import(DatabaseInitializationDependencyConfigurer.class)`，讓 Spring Boot 的 `FlywayMigrationInitializerDatabaseInitializerDetector` 保證所有模組 Schema 遷移一定先於 JPA `EntityManagerFactory` 或 `@DependsOnDatabaseInitialization` Bean 完成；同時由 `ModuleArchitectureTest#everyDiscoveredDomainModuleHasFlywayMigrationResources` 在 CI 驗證每個動態發現的領域模組皆至少提供一份 `V*.sql`。
+
+> **現行已知限制（QA 第 1 項驗收紀錄 N2 部分修正）**：現行 `classpath*:db/migration/*/*` 掃描可確實攔截放在 `db/migration/<module>/` 內的錯拼檔名，但若開發者誤將 `.sql` 直接放進 `db/migration/` 根目錄，或放進拼錯的目錄路徑（例如 `db/migrations/`），在目前 `main` 仍可能被靜默略過。此邊界缺口已追蹤於後續補強 PR（`fix/flyway-path-guard-and-ci-actions`）中收斂。
 
 ### 3. 動態模組探索＋白名單式跨模組邊界強制把關（ArchUnit + Spring Modulith）
 

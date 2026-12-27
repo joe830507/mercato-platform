@@ -2,7 +2,7 @@
 
 - **狀態**：Accepted
 - **日期**：2026-12-27
-- **對應版本 / 階段**：`mercato` v1.2 / P0a（批次一第 3 項：庫存）與 P0b（熱點壓測）
+- **對應版本 / 階段**：`mercato` v1.3 / P0a（批次一第 3 項：庫存）與 P0b（熱點壓測）
 - **相關文件**：
   - [mercato.md](../mercato.md)（第一、六、十、十一節）
   - [p0a-test-plan.md](../p0a-test-plan.md)（第三節不變量 I1–I3、第四節情境 1 與 4、第六節第 3 項驗收）
@@ -30,10 +30,10 @@
 
 ### 1. 以 PostgreSQL 條件式原子更新作為唯一庫存真相
 
-庫存真相完全落於 `mercato_inventory` Schema（PostgreSQL），扣減預留採用單條**條件式原子更新（Conditional Atomic Update）**，將「檢查庫存是否足夠」與「扣減可用數並增加預留數」合併在資料庫行級排他鎖內一次完成：
+庫存真相完全落於 `mercato_inventory` Schema（PostgreSQL；以下以邏輯表名 `mercato_inventory.stock`、`mercato_inventory.reservation` 與 `mercato_inventory.stock_ledger` 表示），扣減預留採用單條**條件式原子更新（Conditional Atomic Update）**，將「檢查庫存是否足夠」與「扣減可用數並增加預留數」合併在資料庫行級排他鎖內一次完成：
 
 ```sql
-UPDATE mercato_inventory.stock_items
+UPDATE mercato_inventory.stock
    SET available_qty = available_qty - :qty,
        reserved_qty  = reserved_qty + :qty,
        updated_at    = :now
@@ -41,7 +41,7 @@ UPDATE mercato_inventory.stock_items
    AND available_qty >= :qty;
 ```
 
-- 應用層檢查受影響列數（`rowsAffected`）：若為 `1` 表示該 SKU 預留成功，隨即於同一本地交易內寫入 `stock_reservations`（狀態 `HELD`）與庫存流水帳；若為 `0` 則代表庫存不足（或 SKU 不存在），立即拋出領域例外觸發交易回滾。
+- 應用層檢查受影響列數（`rowsAffected`）：若為 `1` 表示該 SKU 預留成功，隨即於同一本地交易內寫入 `mercato_inventory.reservation`（狀態 `HELD`）與 `mercato_inventory.stock_ledger` 庫存流水帳；若為 `0` 則代表庫存不足（或 SKU 不存在），立即拋出領域例外觸發交易回滾。
 - 資料庫同時配置 `CHECK (available_qty >= 0)` 與 `CHECK (reserved_qty >= 0)` 作為最後一道硬約束兜底。
 
 ### 2. 多商品原子預留：單一交易＋依 `sku_id` 字典序排序防死鎖
@@ -79,7 +79,7 @@ Redis 在本系統中定位為「流量保護與短快取」，**絕不承擔庫
 
 | 放棄方案 | 放棄理由 |
 | :--- | :--- |
-| **純 Redis Lua 腳本預扣庫存** | 1. **雙寫一致性與資料遺失風險**：Redis 非同步主從複製在 Failover 時可能遺失剛扣減的紀錄；若先扣 Redis 再非同步落庫，進程崩潰會造成 Redis 與 PostgreSQL 庫存長期飄移。<br>2. **多商品與後續狀態機複雜度**：庫存預留須與 `stock_reservations`、流水帳及 [ADR-0005](ADR-0005-payment-expiry-cancel-arbitration-and-inventory-fsm.md) 的單向收斂狀態機強一致，放進 Redis 會迫使系統維護兩套狀態機與額外對帳修復工具。<br>3. **與 P0b 規模不匹配**：目標 200 RPS（80/20 分佈）下 PostgreSQL 條件更新已綽綽有餘，過早引入 Redis 庫存真相只會徒增故障點。 |
+| **純 Redis Lua 腳本預扣庫存** | 1. **雙寫一致性與資料遺失風險**：Redis 非同步主從複製在 Failover 時可能遺失剛扣減的紀錄；若先扣 Redis 再非同步落庫，進程崩潰會造成 Redis 與 PostgreSQL 庫存長期飄移。<br>2. **多商品與後續狀態機複雜度**：庫存預留須與 `mercato_inventory.reservation`、`stock_ledger` 及 [ADR-0005](ADR-0005-payment-expiry-cancel-arbitration-and-inventory-fsm.md) 的單向收斂狀態機強一致，放進 Redis 會迫使系統維護兩套狀態機與額外對帳修復工具。<br>3. **與 P0b 規模不匹配**：目標 200 RPS（80/20 分佈）下 PostgreSQL 條件更新已綽綽有餘，過早引入 Redis 庫存真相只會徒增故障點。 |
 | **應用層樂觀鎖重試（`@Version` + Retry Loop）** | 在 1,000 併發搶單一 SKU 的熱點場景下，每次僅 1 筆成功，其餘 999 筆全部發生 `OptimisticLockException` 並觸發重試，形成嚴重的 **Retry Storm**，白白消耗應用執行緒、DB 連線與 CPU，使整體尾端延遲急劇惡化。條件式原子更新讓競爭收斂在單次 SQL 內完成，無需重試迴圈。 |
 | **分散式鎖（Redis `SET NX` / Redlock）** | 分散式鎖無法提供強一致性保證（面臨 JVM GC Pause、網路分區與鎖過期後的腦裂寫入風險），且鎖粒度的持有時間涵蓋網路往返，吞吐量反而低於資料庫行鎖；即使加了分散式鎖，資料庫層仍必須保留條件更新兜底，形同疊床架屋。 |
 | **長時間 `SELECT ... FOR UPDATE` 鎖行後再做外部呼叫** | 若在持有行鎖期間呼叫外部金流或進行耗時邏輯，會迅速耗盡資料庫連線池並引發級聯逾時。本決策嚴格要求預留交易僅包含純資料庫操作，與金流呼叫完全解耦。 |
