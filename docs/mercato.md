@@ -1,0 +1,412 @@
+# `mercato` 分散式電商平台 — 整體架構設計與演練藍圖
+
+> **文件用途**：作為跨階段技術架構演練、需求收斂與與其他 AI 模型／工程師討論的單一事實來源（SSOT）。
+> **專案定位**：純技術架構演練與作品集（對標亞馬遜等級的綜合型電商複雜度，暫不考量商業商標與 `.com` 網域）。
+> **專案代號**：`mercato`
+> **Repo**：`mercato-platform`（單一 repo，目錄結構見第二節）
+> **版本**：v1.2（2026-12-27），P0a＋P0b 架構定稿，P0a 第一批開發中。
+> **技術重點**：後端與系統架構。深度放在交易正確性、高併發、故障復原與架構取捨。
+
+## 一、命名規範與工程邊界原則
+
+* **對內專案代號**：統一採用 `mercato`（義大利文「市集」，簡短、純小寫、品類中立，適合做為所有基礎設施與套件前綴）。
+
+* **全系統命名階層**：
+
+| 層級 | 命名規則範例 | 設計重點 | 
+| ----- | ----- | ----- | 
+| **Java Package / Maven Group** | `io.github.<user>.mercato.<domain>` | 統一根套件，避免過度依賴 `core`、`common` 大雜燴 | 
+| **模組（P0 為單體內模組）** | `iam`、`catalog`、`search`、`cart`、`inventory`、`ordering`、`payment` | 以純領域名詞（Bounded Context）切分；P2 拆成獨立服務時才加 `-service` 後綴 | 
+| **Kafka Topic** | `mercato.<domain>.events.v1`、`mercato.<domain>.events.v1.dlq.<consumer>` | 用 `專案.領域.事件.版本` 隔離環境與演進版本 | 
+| **Redis Key** | `mercato:inv:sku:{skuId}:soldout`、`mercato:ratelimit:{scope}:{id}` | 冒號分層加固定前綴；Redis 只做限流與售罄短快取，庫存與冪等鍵的真相都在 PostgreSQL | 
+| **資料庫 Schema** | `mercato_iam`、`mercato_catalog`、`mercato_cart`、`mercato_inventory`、`mercato_ordering`、`mercato_payment` | Schema-per-Module，禁止跨 Schema 外鍵與 `JOIN` | 
+| **容器與 K8s Namespace** | `ghcr.io/<user>/mercato-core:0.1.0`、`mercato-local` / `mercato-staging` | 本機與部署環境一目了然 | 
+
+## 二、Repo 策略
+
+### 目前結構（P0）
+
+所有內容都放在單一 repo `mercato-platform`：
+
+```
+mercato-platform/
+├── docs/
+│   ├── mercato.md                    # 本文件
+│   └── adr/                          # 架構決策紀錄
+├── mercato-core/                     # Java 後端（結構見第六節）
+└── mercato-infra/
+    └── local/                        # 本機 Docker Compose
+```
+
+### 長期演進：拆成多個 Repo
+
+採用 **Hybrid（混合型）** 策略：核心 Java 後端維持 Monorepo 以便原子性修改與整合測試，硬邊界（基礎設施、前端、異質語言服務、壓測）獨立成各自 Repo。
+
+> 這是**完整演進藍圖**，不代表現在就要建立。是否改用 GitHub Organization 並拆成多個 Repo，等 P1 以後真的有需要再決定。
+
+```
+github.com/mercato-platform/
+├── .github                  # Org 門面：總架構圖、系統邊界說明、各 Repo 導覽與 ADR 索引
+├── mercato-core             # 【主力 Java】核心電商交易 Monorepo（Maven 多模組 + 共用技術 Starter）
+├── mercato-web              # 【TypeScript 前端工作區】
+│   ├── apps/storefront      #   Nuxt（買家前台：SSG/ISR/SSR/CSR 混合渲染 + 嵌入式客服視窗）
+│   ├── apps/admin           #   React + Vite SPA（商品/訂單後台 + 客服專員工作台）
+│   └── packages/
+│       ├── api-client       #   由 OpenAPI 產生的共用 TS 型別與 HTTP client
+│       └── design-tokens    #   平台無關的 CSS Variables / 色票 / 間距 Token
+├── mercato-chat             # 【Node.js + TS】即時客服聊天與 WebSocket 長連線服務
+├── mercato-notifier-go      # 【Go】高可靠對外 Webhook 派發器（HMAC、退避重試、SSRF 防護）
+├── mercato-risk-py          # 【Python】非同步風控評分（規則/異常偵測）與推薦系統
+├── mercato-contracts        # （P3 以後獨立，之前放在 mercato-core/contracts）語言無關契約：OpenAPI + AsyncAPI + JSON Schema
+├── mercato-infra            # 【雙軌制】local/ (Docker Compose) + aws/ (Terraform / CDK)
+└── mercato-loadtest         # k6 壓測腳本（HTTP 搶購併發 + WebSocket 長連線壓測）
+
+```
+
+## 三、技術棧與階段路線圖
+
+### 階段劃分
+
+採「**全保留、排優先序**」原則。**P0 達標前，不開其他語言的服務。**
+
+| 階段 | 範圍 | 完成條件（DoD） |
+| ----- | ----- | ----- |
+| **P0a 交易核心** | 商品、購物車、庫存、結帳、付款（假金流）、訂單、後台 API；模組化單體部署，不用 Kafka 與 OpenSearch | 第十節的 16 個失敗情境全部在 CI 自動執行，連續 20 次通過 |
+| **P0b 驗證** | OpenSearch、百萬筆商品規格搜尋、壓測、故障演練 | 達到第十節的效能目標，產出壓測報告與 ADR |
+| **P1 展示** | 精簡買家前台（Nuxt）與後台（React）、Stripe 測試模式 | 線上可走完下單到出貨；展示環境 1 萬至 5 萬筆商品規格 |
+| **P2 平台化** | 多賣家入駐、拆單、退換貨與部分退款；拆出第一個服務並導入 Kafka／Redpanda；AWS 演練 | 拆分前後有壓測數據比較；雲端演練完即 `destroy` |
+| **P3 以後** | Go Webhook → Node.js 即時客服 → Python 風控與推薦 | 每次只開一項，完成後才開下一項 |
+
+### P0 技術棧
+
+| 類別 | 選型 | 備註 |
+| ----- | ----- | ----- |
+| **語言與框架** | Java 25 LTS＋Spring Boot 4.2.x、Maven 多模組 | 相容性以實際建置與測試通過為準 |
+| **JSON** | Jackson 3（`tools.jackson.*`） | 用 `dependency:tree` 攔截 2.x 的 `jackson-databind` 與 `jackson-core`；`jackson-annotations` 為官方沿用，不在此限 |
+| **模組邊界** | Spring Modulith＋ArchUnit | 違規時 CI 失敗 |
+| **資料庫** | PostgreSQL 16+＋Flyway | 每個模組有獨立 Schema 與 migration 路徑 |
+| **搜尋** | P0a：PostgreSQL 索引；P0b：OpenSearch | 兩者以同一份資料集比較，寫入 ADR-0006 |
+| **快取** | Redis | 只做限流與售罄短快取 |
+| **身份驗證** | Keycloak | 買家與員工分開管理 |
+| **金流** | P0a：可注入故障的 Mock PSP；P1：Stripe 測試模式 | 共用 `PaymentGateway` 介面 |
+| **可觀測性** | OpenTelemetry＋Grafana LGTM | 以 `order_id`、`checkout_id` 串聯追蹤 |
+| **測試** | Testcontainers、k6、Toxiproxy | 時間相關測試使用可注入的 `Clock`，不靠 `Thread.sleep`；業務條件 SQL 禁止直接用 `NOW()`／`CURRENT_TIMESTAMP`，時間由應用層傳入 |
+
+### P3 以後各服務的最小完成定義
+
+| Repo | 語言 | 關鍵 DoD |
+| ----- | ----- | ----- |
+| `mercato-notifier-go` | Go | HMAC-SHA256 簽章、指數退避＋Jitter、失敗分類（4xx vs 5xx/429）、重試預算上限、DLQ 重放、阻擋私有網段與 IMDS 的 SSRF 防護 |
+| `mercato-chat` | Node.js＋TypeScript | 多實例（2+）下正常收發；斷線重連後可依 `seqId` 補齊漏訊 |
+| `mercato-risk-py` | Python | 風控評分與推薦；風控停機不拖垮主結帳流程（驗證 Fail-Open／Fail-Closed） |
+
+## 四、前端 SEO、混合渲染與跨端設計（P1）
+
+> P1 先做能走完下單到出貨的精簡版。客服工作台與嵌入式客服視窗隨 `mercato-chat` 延到 P3 以後。
+
+### 1. 買家前台 `apps/storefront`（Nuxt）逐頁渲染策略
+
+| 頁面類型 | 渲染模式 | 說明 | 
+| ----- | ----- | ----- | 
+| **首頁、活動頁、說明中心、條款頁** | **SSG / ISR** | 異動頻率低，靜態化放 CDN 擋尖峰流量 | 
+| **商品詳情頁（PDP）** | **ISR / SWR + 局部 CSR** | 標題、規格、評論摘要、`JSON-LD`（Product Schema）由伺服器輸出；即時庫存、個人價／折價券、購物車數量改走前端 API | 
+| **分類頁 / 搜尋結果頁（PLP）** | **SSR（短快取）** | 吐出可索引 HTML；深層交叉篩選需搭配 `canonical` / `robots` 控管爬蟲預算 | 
+| **購物車、結帳、會員中心、訂單追蹤** | **CSR（SPA）** | 私人且即時狀態，無 SEO 需求，不消耗 SSR 伺服器 CPU | 
+
+* **快取失效亮點**：商品異動時由 `mercato-core` 發布 `mercato.catalog.events.v1`（P2 導入 Kafka 前，由 Outbox Relay 直接呼叫 Webhook），觸發 Nuxt On-Demand ISR / CDN Purge Webhook 精準更新單頁。
+
+* **定位原則**：Nuxt Nitro 僅做薄層展示端 BFF，商業邏輯與價格／庫存計算一律留在 `mercato-core`。
+
+### 2. 管理後台 `apps/admin`（React + TypeScript + Vite SPA）
+
+* **資料與表單**：採用 TanStack Query（伺服器快取、分頁、樂觀更新）＋ React Hook Form + Zod。
+
+* **亮點模組（P3 以後）**：內建**客服專員工作台**，實戰 WebSocket 連線生命週期、重連退避、未讀同步、虛擬捲動列表與右側即時訂單上下文查詢。
+
+## 五、AWS 雲端架構與 SAP-C03 對齊（雙軌制 FinOps，P2 開始）
+
+### 雙軌制原則
+
+* **`mercato-infra/local/`**：Docker Compose。P0a 只放 PostgreSQL、Redis、Keycloak、Grafana LGTM；P0b 加入 OpenSearch；P2 加入 Kafka/Redpanda，MinIO 與 LocalStack 視需要加入。平常 90% 開發在此進行，零雲端帳單。
+
+* **`mercato-infra/aws/`**：模組化 IaC（預設 Terraform），搭配 **AWS Budgets 帳單告警**，演練／壓測完畢即銷毀。
+
+### SAP-C03 核心領域對照表
+
+| SAP-C03 領域 | `mercato` 具體落地 / 比較實驗 | 
+| ----- | ----- | 
+| **運算層現代化** | 以 **ECS Fargate** 承載 `storefront`、`mercato-core`、`mercato-chat`、`mercato-notifier-go`；輕量事件（縮圖、對帳匯出、ISR 清除）交給 **AWS Lambda**；以 ADR 比較 ECS vs EKS | 
+| **WebSocket 架構權衡** | 主力實作：`ALB + ECS Fargate (Node.js) + ElastiCache (Redis Pub/Sub)`；對照／POC：`API Gateway WebSocket + Lambda + DynamoDB` | 
+| **邊緣安全與快取** | `Route 53` → `AWS WAF`（限流與 Bot 防護）→ `CloudFront` → `S3`（啟用 **OAC** 禁止直連） | 
+| **網路與成本最佳化** | 嚴格切分 Public / Private App / Isolated Data 子網路；使用 **Gateway VPC Endpoint（S3/DynamoDB）** 與必要 Interface Endpoint 降低 NAT Gateway 費用 | 
+| **資料與訊息佇列** | `RDS PostgreSQL (Multi-AZ)` 或 `Aurora`、`DynamoDB`（聊天訊息/冪等鍵）、`SNS + SQS Fan-out / EventBridge` vs `Amazon MSK (Kafka)` | 
+| **安全、治理與 DR** | 多帳號概念規劃（AWS Organizations）、ECS Task Role、Secrets Manager、KMS、定義不同服務的 RPO/RTO（Pilot Light / Warm Standby） | 
+
+## 六、`mercato-core`（P0）模組結構與交易設計
+
+P0 採**模組化單體**：邊界依未來可拆分的標準劃清，但打包成單一應用部署。何時拆、先拆哪一塊，由 P0b 的壓測數據決定。
+
+```
+mercato-core/
+├── pom.xml                           # Parent POM（Java 25 LTS＋Spring Boot 4.2.x）
+├── contracts/                        # 語言無關契約（openapi/、asyncapi/、json-schema/）
+├── libs/                             # 僅限橫切技術與純契約，禁放業務邏輯
+│   ├── event-envelope/               # 標準信封物件、金額與時間型別
+│   ├── outbox-core/                  # Outbox 寫入、Relay、EventPublisher 介面（P0 本地 / P2 Kafka）
+│   ├── observability-starter/        # 結構化日誌、W3C traceparent 透傳
+│   └── test-support/                 # Testcontainers 共用基底
+├── modules/                          # 各自持有獨立 DB Schema
+│   ├── iam/                          # mercato_iam：使用者資料、賣家、審計紀錄
+│   ├── catalog/                      # mercato_catalog：商品、規格（seller_id、price_version）、分類
+│   ├── search/                       # P0a 讀 PostgreSQL 索引；P0b 切換 OpenSearch
+│   ├── cart/                         # mercato_cart：購物車
+│   ├── inventory/                    # mercato_inventory：庫存、預留、庫存流水帳
+│   ├── ordering/                     # mercato_ordering：冪等鍵、結帳、訂單、狀態歷程、出貨
+│   └── payment/                      # mercato_payment：付款、退款、通知紀錄、對帳報告、Mock PSP
+├── app/                              # 單一 Spring Boot 啟動點（組裝模組與背景排程）
+└── arch-tests/                       # ArchUnit＋Spring Modulith 邊界測試
+```
+
+### 硬邊界規則
+
+1. `modules/*` 之間**禁止依賴彼此的實作**，只能透過公開 API 或事件契約溝通。
+2. 禁止跨模組共用 Entity、跨 Schema 外鍵或 `JOIN`。
+3. 由 `arch-tests/` 在 CI 自動攔截違規依賴。
+
+### 多賣家資料模型
+
+* 一次結帳、一次付款；每個賣家各一筆訂單。P0 固定一筆自營賣家，P2 才開放拆單。
+* 規格、庫存、訂單都帶 `seller_id`；付款綁定 `checkout_id`，不綁單一訂單。
+
+### 訂單狀態
+
+| 目前狀態 | 可轉換到 | 觸發條件 |
+| ----- | ----- | ----- |
+| 待付款 `PENDING_PAYMENT` | 已付款 `PAID` | 在付款期限或寬限期內確認付款成功 |
+| 待付款 | 已逾時 `EXPIRED` | 超過付款期限 `payment_deadline_at`（建單後 15 分鐘），釋放庫存 |
+| 待付款 | 已取消 `CANCELLED` | 買家取消，釋放庫存 |
+| 已逾時 | 已付款 | 在付款期限內或寬限期（期限後 30 分鐘）內確認付款，且成功重新保留庫存 |
+| 已付款 | 備貨中 `PREPARING` | 賣家接單 |
+| 已付款、備貨中 | 取消中 `CANCELLING` | 買家或賣家取消；進入時即回補庫存，不可逆 |
+| 取消中 | 已取消 | 退款完成（自動或人工） |
+| 備貨中 | 已出貨 `SHIPPED` | 填入物流單號 |
+| 已出貨 | 已送達 `DELIVERED` | 物流回報或後台確認 |
+| 已送達 | 已完成 `COMPLETED` | 鑑賞期結束 |
+
+表中沒有的轉換一律拒絕並留下紀錄。
+
+### 交易一致性規則
+
+* **防超賣**：以 PostgreSQL 條件式原子更新扣庫存，多商品依 `sku_id` 排序後在同一交易處理，任一項不足即整筆回滾。
+* **訂單是唯一仲裁點**：付款、逾時、取消先以狀態 CAS 更新訂單，並在同一交易寫出庫存指令（Commit／Release／CancelRestock）到 Outbox。
+* **庫存預留只能單向收斂**：`CANCELLED_RESTOCKED` 是終態；Commit 與 CancelRestock 不論到達順序，最終庫存都相同。
+* **付款期限**：建單時寫入 `payment_deadline_at = created_at + 15 分鐘`，之後不變更。
+* **金流結果不明**：期限內維持待付款並主動查詢，單次逾時不可判定失敗或釋放庫存。到期仍不明則照常轉已逾時並釋放庫存，但繼續查詢；之後確認成功就依「付款成功的處理」判斷。
+* **付款明確失敗（例如刷卡被拒）**：維持待付款並保留庫存，買家可在原付款期限內換卡重試。重試不延長期限；超過期限的新付款請求直接拒絕，不向金流商扣款。
+* **付款成功的處理**：以**我方第一次確認付款成功的時間** `first_confirmed_at`（寫入後不變更）對照 `payment_deadline_at`。不使用金流商時間，也不使用重試當下的時間。
+  * 期限後 30 分鐘內（含期限內）、訂單仍是待付款：用原本的預留直接轉已付款。
+  * 期限後 30 分鐘內（含期限內）、訂單已逾時：重新保留庫存，成功就轉已付款；已被買走則維持已逾時並自動退款。**期限內付款但逾時排程先處理完，也適用這條。**
+  * 超過 30 分鐘：一律退款，不轉已付款；仍是待付款則同時轉已逾時並釋放庫存。
+  * 買家已取消的訂單：不論時間，一律退款。
+* **一次結帳只有一筆有效付款**：由 `settled_payment_id` 鎖定第一筆，其他成功付款自動退款。
+* **孤兒預留清理**：只處理仍為 `HELD` 的預留，釋放前必須先查訂單狀態。已付款則補送 Commit；取消中或已取消則執行冪等的 CancelRestock；查詢失敗則跳過。
+* **退款**：有獨立狀態。首次呼叫後最多自動重試 5 次（可設定），仍失敗則轉人工處理 `MANUAL_REVIEW` 並告警。訂單維持取消中，直到退款完成。
+
+### API 錯誤語意
+
+| 情況 | 回應 |
+| ----- | ----- |
+| 被限流 | `429 RATE_LIMITED`（請稍後再試） |
+| 庫存不足 | `409 OUT_OF_STOCK` |
+| 價格已變 | `409 PRICE_CHANGED`，附上最新價格 |
+| 同一個 `Idempotency-Key` 搭配不同內容 | `422 IDEMPOTENCY_KEY_REUSED_WITH_DIFFERENT_PAYLOAD` |
+
+結帳 API 必須帶 `Idempotency-Key`，以及每項商品的 `expectedPriceMinor` 或 `priceVersion`。
+
+## 七、標準 `Outbox` 事件信封規格（跨語言統一契約）
+
+參考 CloudEvents 1.0 核心概念設計，不綁定 Java 型別，並將 `eventId`、`eventType`、`schemaVersion`、`traceparent` 同步抄寫至 Kafka Message Headers。
+
+```
+{
+  "specversion": "1.0",
+  "eventId": "019403f0-8a1c-7b2e-9c44-1f3a6b7c8d90",
+  "eventType": "mercato.order.created",
+  "schemaVersion": 1,
+  "source": "mercato/ordering",
+  "occurredAt": "2026-12-26T13:45:12.345Z",
+  "aggregateType": "order",
+  "aggregateId": "ord_019403f08a1b70008123",
+  "aggregateVersion": 1,
+  "idempotencyKey": "ord_019403f08a1b70008123:v1:created",
+  "correlationId": "req_9f2a4c1d8b3e4a70",
+  "causationId": "cmd_checkout_77c12a",
+  "traceparent": "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+  "datacontenttype": "application/json",
+  "data": {
+    "orderId": "ord_019403f08a1b70008123",
+    "orderNo": "MC20261226000189",
+    "checkoutId": "chk_019403f08a1b70007001",
+    "sellerId": "sel_self_operated",
+    "customerId": "cus_0193fa1122",
+    "currency": "TWD",
+    "totalAmountMinor": 128000,
+    "items": [
+      {
+        "skuId": "sku_00981",
+        "quantity": 2,
+        "unitPriceMinor": 64000
+      }
+    ],
+    "expiresAt": "2026-12-26T14:00:12.345Z"
+  }
+}
+
+```
+
+### 關鍵欄位約定
+
+* **`eventId`**：使用 **UUIDv7**（按時間排序，利於 B-tree 索引與冪等去重）。
+
+* **排序／分區鍵**：訂單與付款事件統一使用 `checkoutId`，確保同一次結帳的事件有序；其他事件使用各自的 `aggregateId`。搭配 `aggregateVersion` 防止舊事件覆蓋新狀態。
+
+* **金額欄位**：統一用整數最小貨幣單位 `*AmountMinor` ＋ `currency`（或全平台統一十進位字串），避免 JS/Python 浮點誤差。
+
+* **時間欄位**：一律 UTC ISO-8601（尾綴 `Z`）。
+
+* **`traceparent`**：W3C Trace Context 標準格式，確保跨語言（Java → Kafka → Node.js / Go / Python）追蹤不斷裂。
+
+### Topic 命名與下游掛接總表（P2 導入 Kafka 後生效）
+
+> P0 由 Outbox Relay 在單體內投遞，沿用相同的事件名稱與信封。
+
+| Kafka Topic | Partition Key | 發布者 | 消費者（跨階段） | 
+| ----- | ----- | ----- | ----- | 
+| `mercato.catalog.events.v1` | `productId` | `catalog` | P1 `storefront`（快取失效）、OpenSearch 同步 | 
+| `mercato.order.events.v1` | `checkoutId` | `ordering` | `inventory`、`payment`、**P3 以後：`mercato-notifier-go`、`mercato-chat`、`mercato-risk-py`** | 
+| `mercato.payment.events.v1` | `checkoutId` | `payment` | `ordering`、**P3 以後：`mercato-notifier-go`** | 
+| `mercato.behavior.events.v1` | `sessionId` / `customerId` | P1 `storefront` 收集端 | **P3 以後：推薦系統（Python）**、分析管線 | 
+| `mercato.<domain>.events.v1.dlq.<consumer>` | 原 Key | 各消費者 | 人工檢視、告警與批次重放 | 
+
+## 八、PostgreSQL `outbox_events` 與 `processed_events` DDL
+
+P0 採用 **Polling Relay**（搭配 `FOR UPDATE SKIP LOCKED` 支援多實例併發安全），未來可演進至 Debezium CDC 讀 WAL。
+
+* `SKIP LOCKED` 本身不保證順序。Relay 查詢需加上 `NOT EXISTS` 條件：同一個 `partition_key` 還有更早的未發布事件時，不得先送出較新的事件。
+* `partition_key` 是為了支援以 `checkoutId` 排序而新增的欄位，待 Tech Lead 在第 2 項 Code Review 時確認。
+* **投遞失敗**：首次投遞加 5 次自動重試（可設定）仍失敗，事件轉為 `FAILED`，並遞增 `mercato_outbox_failed_total`、寫入 `ERROR` 日誌觸發告警。同一個 `partition_key` 的後續事件繼續等待，以維持順序。
+* **人工重送**：只能把 `FAILED` 重設為 `PENDING`，並將 `retry_count` 歸零；重複投遞由 Inbox 去重。重送功能屬於 P0a 第 2 項；對外的 `POST /api/admin/outbox/{eventId}/replay` 需要員工權限與審計紀錄，因此在第 4 項完成後才開放。
+
+```
+-- 1. 發布端：交易型發件匣（Outbox Table）
+CREATE TABLE outbox_events (
+    event_id          UUID         PRIMARY KEY,              -- UUIDv7
+    aggregate_type    VARCHAR(64)  NOT NULL,
+    aggregate_id      VARCHAR(64)  NOT NULL,
+    partition_key     VARCHAR(64)  NOT NULL,                 -- 排序／分區鍵；訂單與付款事件為 checkoutId
+    aggregate_version BIGINT       NOT NULL,
+    event_type        VARCHAR(128) NOT NULL,
+    schema_version    INTEGER      NOT NULL DEFAULT 1,
+    topic             VARCHAR(128) NOT NULL,
+    idempotency_key   VARCHAR(192) NOT NULL,
+    correlation_id    VARCHAR(128) NOT NULL,
+    causation_id      VARCHAR(128),
+    traceparent       VARCHAR(128),
+    payload           JSONB        NOT NULL,
+    status            VARCHAR(20)  NOT NULL DEFAULT 'PENDING', -- PENDING | PUBLISHED | FAILED
+    retry_count       INTEGER      NOT NULL DEFAULT 0,
+    next_retry_at     TIMESTAMPTZ  NOT NULL,                 -- 由應用層的 Clock 傳入，不用 DEFAULT NOW()
+    last_error        TEXT,
+    occurred_at       TIMESTAMPTZ  NOT NULL,
+    published_at      TIMESTAMPTZ,
+    created_at        TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
+
+    CONSTRAINT uq_outbox_idempotency UNIQUE (idempotency_key),
+    CONSTRAINT chk_outbox_status CHECK (status IN ('PENDING', 'PUBLISHED', 'FAILED'))
+);
+
+CREATE INDEX idx_outbox_pending_poll
+    ON outbox_events (next_retry_at, occurred_at)
+    WHERE status = 'PENDING';
+
+-- 2. 消費端：冪等去重表（Inbox Pattern）
+CREATE TABLE processed_events (
+    consumer_group VARCHAR(128) NOT NULL,
+    event_id       UUID         NOT NULL,
+    event_type     VARCHAR(128) NOT NULL,
+    processed_at   TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (consumer_group, event_id)
+);
+
+```
+
+## 九、已拍板決策（2026-12-27）
+
+| 項目 | 決策 |
+| ----- | ----- |
+| **商業模式** | 多賣家平台，第一版以單一自營賣家上線 |
+| **技術棧** | Java 25 LTS＋Spring Boot 4.2 |
+| **部署形態** | 模組化單體起步，P2 依壓測數據拆分 |
+| **IaC** | 預設 Terraform，P2 導入 |
+| **多幣別** | P0 只支援台幣，保留 `currency` 欄位；金額用整數最小單位 |
+| **身份驗證** | Keycloak，買家與員工分開管理，不自建登入系統 |
+| **搜尋引擎** | P0a 用 PostgreSQL，P0b 導入 OpenSearch 並比較數據 |
+| **風控模式** | 延到 P3 以後再決定 |
+
+## 十、驗收標準
+
+> 詳細測試方法見 [P0a 測試計畫](p0a-test-plan.md)。
+
+### 失敗情境
+
+| # | 情境 | 預期結果 |
+| ----- | ----- | ----- |
+| 1 | 多人搶最後一件 | 只有一人成功，其他人看到缺貨 |
+| 2 | 買家連點或網路重送結帳 | 只產生一筆訂單，回傳相同結果 |
+| 3 | 結帳時價格或庫存已變 | 不建立訂單，請買家重新確認 |
+| 4 | 多項商品中有一項缺貨 | 整筆不成立，不留下部分預留 |
+| 5 | 金流逾時，結果不明 | 期限內維持待付款並主動查詢；到期仍不明則轉已逾時並繼續查詢 |
+| 6 | 付款通知重複或亂序 | 只生效一次，狀態不倒退 |
+| 7 | 逾時或取消後才付款成功 | 逾時：寬限期內重新保留庫存，失敗或超過則退款；買家已取消：一律退款 |
+| 8 | 付款成功與逾時釋放同時發生 | 結果只有一種，不會已付款卻沒庫存 |
+| 9 | 付款已記錄，後續處理中斷 | 重啟後自動接續，不掉單 |
+| 10 | 取消與出貨同時發生 | 只有一方成功 |
+| 11 | 退款失敗 | 停在取消中；首次呼叫加 5 次自動重試仍失敗，則轉人工並告警 |
+| 12 | 我方與金流商紀錄不一致 | 對帳找出差異並告警 |
+| 13 | 同一次結帳付款兩次 | 只保留一筆有效付款，其他自動退款 |
+| A | 付款後立刻取消，指令亂序到達 | 庫存仍正確 |
+| B | 背景程序停擺超過 45 分鐘 | 已付款訂單的預留庫存不會被誤放 |
+| C | 恢復晚到付款途中當機，重啟時已過寬限期 | 不會退了款卻仍扣著庫存 |
+
+### 效能目標（P0b，壓測後校準）
+
+* **搜尋**：100 萬筆商品規格下，p95 低於 300 ms。
+* **結帳**：每秒 200 筆、80/20 流量分佈，p95 低於 800 ms（不含金流商時間），報告需註明硬體規格。
+* **單一熱點**：1,000 人搶一件不超賣、不崩潰、不拖垮其他商品下單，不綁定 800 ms。
+
+## 十一、P0a 開發項目
+
+| 批次 | # | 項目 | 主要驗收標準 | 情境 |
+| ----- | ----- | ----- | ----- | ----- |
+| 一 | 1 | 專案骨架與 CI | 一個指令啟動本機環境；跨模組違規時 CI 會失敗 | – |
+| 一 | 2 | 可靠事件（Outbox／Inbox） | 任意時點中斷不遺失、重送只生效一次、同一筆結帳保持順序；投遞失敗會告警並可重送 | 9 的基礎 |
+| 一 | 3 | 庫存 | 不超賣；多商品全有或全無；指令亂序或重複仍正確 | 1、4 |
+| 二 | 4 | 登入與權限 | 買家不能使用後台 API；後台寫入都有審計紀錄；開放事件重送 API | – |
+| 二 | 5 | 商品與基本搜尋 | 支援多規格；可依關鍵字、分類、價格查詢 | – |
+| 二 | 6 | 購物車 | 價格或庫存有變動時會告知買家 | – |
+| 二 | 7 | 結帳與訂單狀態 | 重送只產生一筆訂單；不合法轉換一律拒絕 | 2、3 |
+| 三 | 8 | 付款與假金流 | 可模擬逾時、重複、亂序；多付自動退款 | 5、6、13 |
+| 三 | 9 | 逾時與晚到付款 | 競態結果只有一種；當機重啟後仍正確 | 7、8、9、B、C |
+| 四 | 10 | 取消與退款 | 取消與出貨只有一方成功；退款多次失敗轉人工 | 10、11、A |
+| 四 | 11 | 後台 API 與出貨 | 可管理商品、庫存、出貨，走完到「已完成」 | – |
+| 四 | 12 | 對帳 | 能找出我方與金流商的差異並告警 | 12 |
+
+## 十二、P0 必交 ADR
+
+1. `ADR-0001`：命名規範、Schema-per-Module 與強制邊界
+2. `ADR-0002`：模組化單體起步與拆分服務的條件
+3. `ADR-0003`：防超賣選用 PostgreSQL 條件更新而非 Redis Lua
+4. `ADR-0004`：Transactional Outbox 與 `EventPublisher` 抽象
+5. `ADR-0005`：付款、逾時、取消的競態仲裁與庫存狀態機
+6. `ADR-0006`：PostgreSQL 與 OpenSearch 百萬筆搜尋比較
+7. `ADR-0007`：Mock PSP 故障注入與 Stripe 測試模式
