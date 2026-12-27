@@ -296,11 +296,11 @@ mercato-core/
 
 P0 採用 **Polling Relay**（搭配 `FOR UPDATE SKIP LOCKED` 支援多實例併發安全），未來可演進至 Debezium CDC 讀 WAL。
 
-* `SKIP LOCKED` 本身不保證順序。Relay 查詢需加上 `NOT EXISTS` 條件：同一個 `partition_key` 還有更早的未發布事件時，不得先送出較新的事件。
+* `SKIP LOCKED` 本身不保證順序。Relay 查詢需加上 `NOT EXISTS` 條件：同一個 `topic`、同一個 `partition_key` 還有更早的未發布事件時，不得先送出較新的事件。
 * 訂單與付款事件的 `partition_key` 使用 `checkoutId`，其他事件使用各自的 `aggregateId`。
 * **資料表位置**：P0 單體共用一個基礎設施 Schema `mercato_outbox`，由 `libs/outbox-core` 擁有；各模組只能透過 `OutboxWriter` 與 `InboxGuard` 存取，不可直接讀寫。P2 拆出的服務各自擁有一份。
-* **順序保證的範圍**：P0 共用同一張表，因此同一個 `partition_key` 的事件跨模組也會依序投遞。**但業務邏輯不可依賴跨模組的順序**：P2 拆分後，不同服務、不同 Topic 之間就不再保證。跨模組的正確性一律由訂單狀態 CAS、冪等處理和庫存單向收斂保證。
-* **投遞失敗**：首次投遞加 5 次自動重試（可設定）仍失敗，事件轉為 `FAILED`，並遞增 `mercato_outbox_failed_total`、寫入 `ERROR` 日誌觸發告警。同一個 `partition_key` 的後續事件繼續等待，以維持順序。
+* **順序保證的範圍**：只保證**同一個 `topic`、同一個 `partition_key`** 的事件有序，與 P2 的 Kafka 一致。不同 `topic`（例如訂單與付款事件）不保證順序，也不會互相阻塞。跨模組的正確性一律由訂單狀態 CAS、冪等處理和庫存單向收斂保證，不可依賴到達順序。
+* **投遞失敗**：首次投遞加 5 次自動重試（可設定）仍失敗，事件轉為 `FAILED`，並遞增 `mercato_outbox_failed_total`、寫入 `ERROR` 日誌觸發告警。同一個 `topic`、同一個 `partition_key` 的後續事件繼續等待，以維持順序；其他事件不受影響。
 * **人工重送**：只能把 `FAILED` 重設為 `PENDING`，並將 `retry_count` 歸零；重複投遞由 Inbox 去重。重送功能屬於 P0a 第 2 項；對外的 `POST /api/admin/outbox/{eventId}/replay` 需要員工權限與審計紀錄，因此在第 4 項完成後才開放。
 
 ```
