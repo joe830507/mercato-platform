@@ -30,6 +30,12 @@ public class OutboxRelay {
 
     private static final Logger log = LoggerFactory.getLogger(OutboxRelay.class);
 
+    private enum PollOutcome {
+        NONE,
+        PROCESSED,
+        TRANSITIONED_TO_FAILED
+    }
+
     private final NamedParameterJdbcTemplate jdbcTemplate;
     private final TransactionTemplate requiresNewTx;
     private final EventPublisher eventPublisher;
@@ -93,7 +99,8 @@ public class OutboxRelay {
                   AND NOT EXISTS (
                       SELECT 1
                       FROM %s earlier
-                      WHERE earlier.partition_key = e.partition_key
+                      WHERE earlier.topic = e.topic
+                        AND earlier.partition_key = e.partition_key
                         AND earlier.status IN ('PENDING', 'FAILED')
                         AND (
                             earlier.occurred_at < e.occurred_at
@@ -141,8 +148,7 @@ public class OutboxRelay {
         int processed = 0;
         int maxBatch = properties.getBatchSize();
         for (int i = 0; i < maxBatch; i++) {
-            Boolean claimed = requiresNewTx.execute(status -> pollAndProcessSingle());
-            if (!Boolean.TRUE.equals(claimed)) {
+            if (!executeSinglePoll()) {
                 break;
             }
             processed++;
@@ -156,26 +162,32 @@ public class OutboxRelay {
      * @return {@code true} if an event was claimed and processed, {@code false} if none were eligible
      */
     public boolean pollSingle() {
-        Boolean claimed = requiresNewTx.execute(status -> pollAndProcessSingle());
-        return Boolean.TRUE.equals(claimed);
+        return executeSinglePoll();
     }
 
-    private boolean pollAndProcessSingle() {
+    private boolean executeSinglePoll() {
+        PollOutcome outcome = requiresNewTx.execute(status -> pollAndProcessSingle());
+        if (outcome == PollOutcome.TRANSITIONED_TO_FAILED) {
+            failedCounter.increment();
+        }
+        return outcome != null && outcome != PollOutcome.NONE;
+    }
+
+    private PollOutcome pollAndProcessSingle() {
         Instant now = clock.instant();
         MapSqlParameterSource queryParams = new MapSqlParameterSource()
                 .addValue("now", OffsetDateTime.ofInstant(now, ZoneOffset.UTC));
 
         List<OutboxEvent> candidates = jdbcTemplate.query(claimNextSql, queryParams, OutboxEventRowMapper.INSTANCE);
         if (candidates.isEmpty()) {
-            return false;
+            return PollOutcome.NONE;
         }
 
         OutboxEvent event = candidates.getFirst();
         try {
             eventPublisher.publish(event);
         } catch (Exception ex) {
-            handlePublishFailure(event, now, ex);
-            return true;
+            return handlePublishFailure(event, now, ex);
         }
 
         // Hook for fault-injection testing (post-publish, pre-commit crash).
@@ -187,17 +199,16 @@ public class OutboxRelay {
                 .addValue("publishedAt", OffsetDateTime.ofInstant(publishedAt, ZoneOffset.UTC))
                 .addValue("eventId", event.eventId());
         jdbcTemplate.update(markPublishedSql, publishParams);
-        return true;
+        return PollOutcome.PROCESSED;
     }
 
-    private void handlePublishFailure(OutboxEvent event, Instant now, Exception ex) {
+    private PollOutcome handlePublishFailure(OutboxEvent event, Instant now, Exception ex) {
         String errorMessage = formatError(ex);
         if (event.retryCount() >= properties.getMaxAutoRetries()) {
             MapSqlParameterSource params = new MapSqlParameterSource()
                     .addValue("lastError", errorMessage)
                     .addValue("eventId", event.eventId());
             jdbcTemplate.update(markFailedSql, params);
-            failedCounter.increment();
             log.error(
                     "Outbox event transitioned to FAILED after exhausting retries: "
                             + "event_id={}, partition_key={}, aggregate_id={}, event_type={}, retry_count={}, last_error={}",
@@ -209,7 +220,7 @@ public class OutboxRelay {
                     errorMessage,
                     ex
             );
-            return;
+            return PollOutcome.TRANSITIONED_TO_FAILED;
         }
 
         int nextRetryCount = event.retryCount() + 1;
@@ -233,6 +244,7 @@ public class OutboxRelay {
                 nextRetryAt,
                 errorMessage
         );
+        return PollOutcome.PROCESSED;
     }
 
     Duration computeBackoff(int retryNumber) {

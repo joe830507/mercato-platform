@@ -25,7 +25,9 @@ import tools.jackson.databind.ObjectMapper;
         "org.springframework.boot.jdbc.autoconfigure.DataSourceAutoConfiguration",
         "org.springframework.boot.jdbc.autoconfigure.JdbcTemplateAutoConfiguration",
         "org.springframework.boot.jdbc.autoconfigure.DataSourceTransactionManagerAutoConfiguration",
-        "org.springframework.boot.jackson.autoconfigure.JacksonAutoConfiguration"
+        "org.springframework.boot.jackson.autoconfigure.JacksonAutoConfiguration",
+        "org.springframework.boot.micrometer.metrics.autoconfigure.MetricsAutoConfiguration",
+        "org.springframework.boot.micrometer.metrics.autoconfigure.CompositeMeterRegistryAutoConfiguration"
 })
 @EnableConfigurationProperties(OutboxProperties.class)
 @ConditionalOnBean({DataSource.class, NamedParameterJdbcTemplate.class, PlatformTransactionManager.class})
@@ -39,8 +41,8 @@ public class OutboxAutoConfiguration {
 
     @Bean
     @ConditionalOnMissingBean(EventPublisher.class)
-    public InProcessEventPublisher inProcessEventPublisher() {
-        return new InProcessEventPublisher();
+    public InProcessEventPublisher inProcessEventPublisher(PlatformTransactionManager transactionManager) {
+        return new InProcessEventPublisher(transactionManager);
     }
 
     @Bean

@@ -181,14 +181,12 @@ class OutboxInboxIntegrationTest {
         AtomicBoolean crashOnFirstCommit = new AtomicBoolean(true);
         AtomicInteger publishInvocations = new AtomicInteger(0);
 
-        InProcessEventPublisher publisher = new InProcessEventPublisher();
+        InProcessEventPublisher publisher = new InProcessEventPublisher(txManager);
         publisher.subscribe(EventTopics.PAYMENT_EVENTS_V1, event -> {
             publishInvocations.incrementAndGet();
-            // Consumer runs in its own independent transaction (just like Kafka consumer)
-            requiresNewTx.executeWithoutResult(status ->
-                    inboxGuard.executeOnce("ordering-consumer", event, () ->
-                            recordConsumerEffect(event.eventId(), "ordering-consumer")
-                    )
+            // Consumer participates in the REQUIRES_NEW transaction opened by InProcessEventPublisher
+            inboxGuard.executeOnce("ordering-consumer", event, () ->
+                    recordConsumerEffect(event.eventId(), "ordering-consumer")
             );
         });
 
@@ -298,15 +296,83 @@ class OutboxInboxIntegrationTest {
     }
 
     @Test
-    void crossAggregatePartitionKeyOrderingIsPreservedWithoutBlockingUnrelatedPartitions() {
-        // Order event and Payment event share the same partition_key (chk_1) AND identical Clock.instant()!
-        OutboxEvent orderEvent = writeInTx(
+    void synchronousRequiredConsumerRollbackDoesNotPoisonOutboxRelayTransaction() {
+        EventEnvelope<Map<String, String>> envelope = sampleEnvelope(
+                "order", "ord_req_tx", "chk_req_tx", 1L, "mercato.order.created"
+        );
+        OutboxEvent stored = writeInTx(EventTopics.ORDER_EVENTS_V1, envelope);
+
+        AtomicBoolean shouldFailConsumer = new AtomicBoolean(true);
+        AtomicInteger consumerInvocations = new AtomicInteger(0);
+
+        // Explicit PROPAGATION_REQUIRED template simulating a standard @Transactional consumer bean
+        TransactionTemplate requiredTx = new TransactionTemplate(txManager);
+        requiredTx.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRED);
+
+        InProcessEventPublisher publisher = new InProcessEventPublisher(txManager);
+        publisher.subscribe(EventTopics.ORDER_EVENTS_V1, event -> requiredTx.executeWithoutResult(status -> {
+            consumerInvocations.incrementAndGet();
+            inboxGuard.executeOnce("required-tx-consumer", event, () -> {
+                jdbcTemplate.update(
+                        "INSERT INTO mercato_outbox.test_business_records (id, note) VALUES (?, ?)",
+                        "ord_req_tx", "applied-by-consumer"
+                );
+                if (shouldFailConsumer.get()) {
+                    throw new RuntimeException("Consumer business validation boom");
+                }
+            });
+        }));
+
+        OutboxRelay relay = new OutboxRelay(
+                namedJdbcTemplate, txManager, publisher, clock, meterRegistry, properties
+        );
+
+        // 1 initial attempt + 5 auto-retries = 6 total failures.
+        // Relay must NOT throw UnexpectedRollbackException and must cleanly commit retry/FAILED state.
+        for (int attempt = 1; attempt <= 6; attempt++) {
+            assertThat(relay.pollOnce()).isEqualTo(1);
+            assertThat(countBusinessRecords("ord_req_tx")).isZero();
+            assertThat(countProcessedEvents("required-tx-consumer", stored.eventId())).isZero();
+
+            OutboxEvent row = loadEvent(stored.eventId());
+            if (attempt < 6) {
+                assertThat(row.status()).isEqualTo(OutboxStatus.PENDING);
+                assertThat(row.retryCount()).isEqualTo(attempt);
+                assertThat(row.lastError()).contains("Consumer business validation boom");
+                clock.set(row.nextRetryAt());
+            } else {
+                assertThat(row.status()).isEqualTo(OutboxStatus.FAILED);
+                assertThat(row.retryCount()).isEqualTo(5);
+                assertThat(row.lastError()).contains("Consumer business validation boom");
+            }
+        }
+
+        assertThat(consumerInvocations.get()).isEqualTo(6);
+        assertThat(meterRegistry.get(OutboxRelay.FAILED_METRIC_NAME).counter().count()).isEqualTo(1.0);
+        // No infinite retry loop once FAILED
+        assertThat(relay.pollOnce()).isZero();
+
+        // Consumer recovers; manual replay + relay commits business row, inbox marker, and PUBLISHED status
+        shouldFailConsumer.set(false);
+        clock.advance(Duration.ofMinutes(1));
+        replayService.replay(stored.eventId(), "ops-hank", "consumer bug fixed");
+
+        assertThat(relay.pollOnce()).isEqualTo(1);
+        assertThat(loadEvent(stored.eventId()).status()).isEqualTo(OutboxStatus.PUBLISHED);
+        assertThat(countBusinessRecords("ord_req_tx")).isEqualTo(1);
+        assertThat(countProcessedEvents("required-tx-consumer", stored.eventId())).isEqualTo(1);
+    }
+
+    @Test
+    void sameTopicPartitionKeyOrderingIsPreservedWithoutBlockingUnrelatedPartitions() {
+        // Two events on the same (topic, partition_key) with identical Clock.instant()
+        OutboxEvent orderCreated = writeInTx(
                 EventTopics.ORDER_EVENTS_V1,
                 sampleEnvelope("order", "ord_1", "chk_1", 1L, "mercato.order.created")
         );
-        OutboxEvent paymentEvent = writeInTx(
-                EventTopics.PAYMENT_EVENTS_V1,
-                sampleEnvelope("payment", "pay_1", "chk_1", 1L, "mercato.payment.confirmed")
+        OutboxEvent orderPaid = writeInTx(
+                EventTopics.ORDER_EVENTS_V1,
+                sampleEnvelope("order", "ord_1", "chk_1", 2L, "mercato.order.paid")
         );
         OutboxEvent unrelatedEvent = writeInTx(
                 EventTopics.ORDER_EVENTS_V1,
@@ -317,7 +383,7 @@ class OutboxInboxIntegrationTest {
         List<UUID> deliveredOrder = new ArrayList<>();
 
         EventPublisher publisher = event -> {
-            if (event.eventId().equals(orderEvent.eventId()) && failOrderEventOnce.compareAndSet(true, false)) {
+            if (event.eventId().equals(orderCreated.eventId()) && failOrderEventOnce.compareAndSet(true, false)) {
                 throw new RuntimeException("Transient downstream error on ord_1");
             }
             deliveredOrder.add(event.eventId());
@@ -327,32 +393,80 @@ class OutboxInboxIntegrationTest {
                 namedJdbcTemplate, txManager, publisher, clock, meterRegistry, properties
         );
 
-        // Poll 1: ord_1 fails (next_retry_at = T + 10s), pay_1 stays blocked by ord_1,
+        // Poll 1: orderCreated fails (next_retry_at = T + 10s), orderPaid stays blocked by orderCreated,
         // while unrelated chk_2 (ord_2) publishes immediately!
         int processed = relay.pollOnce();
-        assertThat(processed).isEqualTo(2); // ord_1 (retry scheduled) + ord_2 (published)
+        assertThat(processed).isEqualTo(2); // orderCreated (retry scheduled) + ord_2 (published)
         assertThat(deliveredOrder).containsExactly(unrelatedEvent.eventId());
-        assertThat(loadEvent(orderEvent.eventId()).status()).isEqualTo(OutboxStatus.PENDING);
-        assertThat(loadEvent(orderEvent.eventId()).retryCount()).isEqualTo(1);
-        assertThat(loadEvent(orderEvent.eventId()).nextRetryAt()).isEqualTo(clock.instant().plusSeconds(10));
-        assertThat(loadEvent(paymentEvent.eventId()).status()).isEqualTo(OutboxStatus.PENDING);
+        assertThat(loadEvent(orderCreated.eventId()).status()).isEqualTo(OutboxStatus.PENDING);
+        assertThat(loadEvent(orderCreated.eventId()).retryCount()).isEqualTo(1);
+        assertThat(loadEvent(orderCreated.eventId()).nextRetryAt()).isEqualTo(clock.instant().plusSeconds(10));
+        assertThat(loadEvent(orderPaid.eventId()).status()).isEqualTo(OutboxStatus.PENDING);
         assertThat(loadEvent(unrelatedEvent.eventId()).status()).isEqualTo(OutboxStatus.PUBLISHED);
 
-        // Poll before backoff expires: nothing eligible (pay_1 is STILL blocked by ord_1)
+        // Poll before backoff expires: nothing eligible (orderPaid is STILL blocked by orderCreated)
         clock.advance(Duration.ofSeconds(9));
         assertThat(relay.pollOnce()).isZero();
         assertThat(deliveredOrder).containsExactly(unrelatedEvent.eventId());
 
-        // Advance clock to backoff boundary (T + 10s): ord_1 succeeds, then pay_1 immediately unblocks and publishes
+        // Advance clock to backoff boundary (T + 10s): orderCreated succeeds, then orderPaid immediately unblocks
         clock.advance(Duration.ofSeconds(1));
         assertThat(relay.pollOnce()).isEqualTo(2);
         assertThat(deliveredOrder).containsExactly(
                 unrelatedEvent.eventId(),
-                orderEvent.eventId(),
-                paymentEvent.eventId()
+                orderCreated.eventId(),
+                orderPaid.eventId()
         );
+        assertThat(loadEvent(orderCreated.eventId()).status()).isEqualTo(OutboxStatus.PUBLISHED);
+        assertThat(loadEvent(orderPaid.eventId()).status()).isEqualTo(OutboxStatus.PUBLISHED);
+    }
+
+    @Test
+    void failedEventOnOneTopicDoesNotBlockSamePartitionKeyOnDifferentTopic() {
+        // Payment topic event fails and exhausts retries on partition_key = chk_cross
+        OutboxEvent paymentEvent = writeInTx(
+                EventTopics.PAYMENT_EVENTS_V1,
+                sampleEnvelope("payment", "pay_cross", "chk_cross", 1L, "mercato.payment.confirmed")
+        );
+        // Order topic event shares the exact same partition_key = chk_cross
+        OutboxEvent orderEvent = writeInTx(
+                EventTopics.ORDER_EVENTS_V1,
+                sampleEnvelope("order", "ord_cross", "chk_cross", 1L, "mercato.order.created")
+        );
+
+        List<UUID> delivered = new ArrayList<>();
+        EventPublisher publisher = event -> {
+            if (event.topic().equals(EventTopics.PAYMENT_EVENTS_V1)) {
+                throw new RuntimeException("Payment topic downstream unavailable");
+            }
+            delivered.add(event.eventId());
+        };
+
+        OutboxRelay relay = new OutboxRelay(
+                namedJdbcTemplate, txManager, publisher, clock, meterRegistry, properties
+        );
+
+        // First poll: paymentEvent fails (retry 1), orderEvent on different topic publishes immediately!
+        assertThat(relay.pollOnce()).isEqualTo(2);
+        assertThat(delivered).containsExactly(orderEvent.eventId());
         assertThat(loadEvent(orderEvent.eventId()).status()).isEqualTo(OutboxStatus.PUBLISHED);
-        assertThat(loadEvent(paymentEvent.eventId()).status()).isEqualTo(OutboxStatus.PUBLISHED);
+        assertThat(loadEvent(paymentEvent.eventId()).status()).isEqualTo(OutboxStatus.PENDING);
+
+        // Drive paymentEvent to FAILED
+        for (int attempt = 2; attempt <= 6; attempt++) {
+            clock.set(loadEvent(paymentEvent.eventId()).nextRetryAt());
+            assertThat(relay.pollOnce()).isEqualTo(1);
+        }
+        assertThat(loadEvent(paymentEvent.eventId()).status()).isEqualTo(OutboxStatus.FAILED);
+
+        // A newly written order event with the same partition_key = chk_cross still publishes freely!
+        OutboxEvent secondOrderEvent = writeInTx(
+                EventTopics.ORDER_EVENTS_V1,
+                sampleEnvelope("order", "ord_cross", "chk_cross", 2L, "mercato.order.updated")
+        );
+        assertThat(relay.pollOnce()).isEqualTo(1);
+        assertThat(loadEvent(secondOrderEvent.eventId()).status()).isEqualTo(OutboxStatus.PUBLISHED);
+        assertThat(delivered).containsExactly(orderEvent.eventId(), secondOrderEvent.eventId());
     }
 
     @Test
@@ -364,8 +478,8 @@ class OutboxInboxIntegrationTest {
                 sampleEnvelope("order", "ord_lock_1", "chk_lock_1", 1L, "mercato.order.created")
         );
         OutboxEvent chk1Second = writeInTx(
-                EventTopics.PAYMENT_EVENTS_V1,
-                sampleEnvelope("payment", "pay_lock_1", "chk_lock_1", 2L, "mercato.payment.confirmed")
+                EventTopics.ORDER_EVENTS_V1,
+                sampleEnvelope("order", "ord_lock_1", "chk_lock_1", 2L, "mercato.order.paid")
         );
         OutboxEvent chk2First = writeInTx(
                 EventTopics.ORDER_EVENTS_V1,
@@ -518,8 +632,8 @@ class OutboxInboxIntegrationTest {
                 sampleEnvelope("order", "ord_fail_1", "chk_chain", 1L, "mercato.order.created")
         );
         OutboxEvent secondEvent = writeInTx(
-                EventTopics.PAYMENT_EVENTS_V1,
-                sampleEnvelope("payment", "pay_chain_2", "chk_chain", 2L, "mercato.payment.confirmed")
+                EventTopics.ORDER_EVENTS_V1,
+                sampleEnvelope("order", "ord_fail_1", "chk_chain", 2L, "mercato.order.paid")
         );
 
         Logger relayLogger = (Logger) LoggerFactory.getLogger(OutboxRelay.class);

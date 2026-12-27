@@ -9,6 +9,7 @@ import io.github.joe830507.mercato.libs.outbox.OutboxRelay;
 import io.github.joe830507.mercato.libs.outbox.OutboxReplayService;
 import io.github.joe830507.mercato.libs.outbox.OutboxWriter;
 import io.github.joe830507.mercato.libs.testsupport.MercatoContainers;
+import io.micrometer.core.instrument.MeterRegistry;
 import io.opentelemetry.api.OpenTelemetry;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -104,6 +105,9 @@ class MercatoApplicationIntegrationTest {
     @Autowired
     private EventPublisher eventPublisher;
 
+    @Autowired
+    private MeterRegistry meterRegistry;
+
     @Test
     void allDiscoveredModuleSchemasAndFlywayHistoriesExist() {
         java.util.List<String> discoveredModules = ModuleFlywayConfiguration.discoverMigrationModules();
@@ -182,6 +186,9 @@ class MercatoApplicationIntegrationTest {
         assertThat(inboxGuard).isNotNull();
         assertThat(outboxReplayService).isNotNull();
         assertThat(eventPublisher).isNotNull();
+        assertThat(meterRegistry.find(OutboxRelay.FAILED_METRIC_NAME).counter())
+                .as("OutboxRelay must register %s on the application MeterRegistry", OutboxRelay.FAILED_METRIC_NAME)
+                .isNotNull();
 
         Integer outboxTables = jdbcTemplate.queryForObject(
                 """
