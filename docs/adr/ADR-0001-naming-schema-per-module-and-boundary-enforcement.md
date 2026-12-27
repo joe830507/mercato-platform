@@ -1,11 +1,12 @@
 # ADR-0001：統一命名規範、Schema-per-Module 與邊界強制把關
 
 - **狀態**：Accepted
-- **日期**：2026-12-27
-- **對應版本 / 階段**：`mercato` v1.3 / P0a（批次一：專案骨架與 CI）
+- **日期**：2026-12-28
+- **對應版本 / 階段**：`mercato` v1.5 / P0a（批次一 PR #4、#5、#6、#8、#9 已合併；批次二設計定稿）
 - **相關文件**：
   - [mercato.md](../mercato.md)（第一、六、九、十二節）
   - [p0a-test-plan.md](../p0a-test-plan.md)（第六節：第一批驗收）
+  - [p0a-batch1-acceptance.md](../qa/p0a-batch1-acceptance.md)（P0a 批次一驗收報告）
   - [ADR-0002：模組化單體起步與微服務拆分觸發條件](ADR-0002-modular-monolith-first-and-split-criteria.md)
   - 實作參照：`mercato-core/arch-tests/src/test/java/io/github/joe830507/mercato/arch/ModuleBoundaryRules.java`、`mercato-core/arch-tests/src/test/java/io/github/joe830507/mercato/arch/ModuleArchitectureTest.java`、`mercato-core/app/src/main/java/io/github/joe830507/mercato/ModuleFlywayConfiguration.java`
 
@@ -37,7 +38,7 @@
 | 領域模組（P0 單體內模組） | `iam`、`catalog`、`search`、`cart`、`inventory`、`ordering`、`payment` | 以純 Bounded Context 命名；P2 拆為獨立服務時才加 `-service` 後綴 |
 | 共用技術庫 | `io.github.<user>.mercato.libs.*` | 僅限橫切技術與純契約（`event-envelope`、`outbox-core`、`observability-starter`、`test-support`），禁止承載業務邏輯 |
 | PostgreSQL Schema | `mercato_<module>`（7 個領域 Schema）＋ `mercato_outbox`（P0a 基礎設施 Schema） | Schema-per-Module 隔離領域資料所有權；`mercato_outbox` 僅由 `libs/outbox-core` 獨佔管理 |
-| Kafka Topic（P2 起） | `mercato.<domain>.events.v1`、`mercato.<domain>.events.v1.dlq.<consumer>` | 以 `專案.領域.事件.版本` 隔離演進版本與消費者 DLQ |
+| Kafka Topic（P2 起） | `mercato.<domain>.events.v1`、`mercato.<domain>.commands.v1`、`mercato.<domain>.events.v1.dlq.<consumer>` | 以 `專案.領域.事件/指令.版本` 隔離演進版本、指令通道與消費者 DLQ |
 | Redis Key | `mercato:inv:sku:{skuId}:soldout`、`mercato:ratelimit:{scope}:{id}` | 冒號階層＋固定前綴，明確區分用途且不承載交易真相 |
 | 容器與 K8s Namespace | `ghcr.io/<user>/mercato-core:<ver>`、`mercato-local` / `mercato-staging` | 清楚區分映像版本與部署環境 |
 
@@ -57,11 +58,13 @@
 
 嚴格禁止跨 Schema 外鍵（Foreign Key）、跨 Schema `JOIN` 與跨模組共用 JPA Entity。為確保每個模組的資料庫演進獨立並降低人為失誤靜默失敗的風險，在 `ModuleFlywayConfiguration` 建立**三層 Flyway 防護機制**：
 
-1. **第一層（Classpath 動態探索與正則快速失敗）**：透過 `PathMatchingResourcePatternResolver` 掃描 `classpath*:db/migration/*/*`（略過隱藏檔與目錄），以正則表達式強制校驗模組目錄名稱（`^[a-z][a-z0-9_]*$`）與 migration 檔名（`^(?:V\d+(?:\.\d+)*|R)__.+\.sql$`）。位於 `db/migration/<module>/` 內任何不合規的目錄名、錯拼檔名（如 `v1__init.sql` 或單底線 `V2_init.sql`）或零 migration 狀態都會在啟動當下拋出 `IllegalStateException` 快速失敗。
+1. **第一層（Classpath 動態探索、誤放攔截與正則快速失敗，已於 PR #4 補強合併）**：透過 `PathMatchingResourcePatternResolver` 掃描 `classpath*:db/migration/*/*`（略過隱藏檔與目錄），並同步掃描 `classpath*:db/migration/*` 與 `classpath*:db/migrations/**`；在啟動期與建置期主動拒絕直接誤放於 `db/migration/` 根目錄的檔案或錯拼複數目錄 `db/migrations/` 下的資源（同時相容展開式 Classpath 與 Spring Boot 4 `jar:nested:` fat JAR）。正則表達式強制校驗模組目錄名稱（`^[a-z][a-z0-9_]*$`）與 migration 檔名（`^(?:V\d+(?:[._]\d+)*|R)__.+\.sql$`），完整支援 `V2_1__` 多段底線版本號與僅含 `R__` 的模組；任何不合規的目錄名、錯拼檔名（如 `v1__init.sql` 或單底線 `V2_init.sql`）或零 migration 狀態皆會在啟動當下拋出 `IllegalStateException` 快速失敗。
 2. **第二層（Flyway 引擎級獨立 Schema 遷移與命名驗證）**：針對每個被發現的模組獨立組裝 `Flyway` 實例，設定專屬 `.schemas("mercato_" + module)`、`.defaultSchema("mercato_" + module)`、`.createSchemas(true)`、`.locations("classpath:db/migration/" + module)`、專屬 `flyway_schema_history` 表，並開啟 `.validateMigrationNaming(true)` 做引擎層雙重把關。
-3. **第三層（Spring Boot 初始化順序保證與 CI 測試）**：透過 `FlywayMigrationInitializer` 搭配 `@Import(DatabaseInitializationDependencyConfigurer.class)`，讓 Spring Boot 的 `FlywayMigrationInitializerDatabaseInitializerDetector` 保證所有模組 Schema 遷移一定先於 JPA `EntityManagerFactory` 或 `@DependsOnDatabaseInitialization` Bean 完成；同時由 `ModuleArchitectureTest#everyDiscoveredDomainModuleHasFlywayMigrationResources` 在 CI 驗證每個動態發現的領域模組皆至少提供一份 `V*.sql`。
+3. **第三層（Spring Boot 初始化順序保證與 CI 測試）**：透過 `FlywayMigrationInitializer` 搭配 `@Import(DatabaseInitializationDependencyConfigurer.class)`，讓 Spring Boot 的 `FlywayMigrationInitializerDatabaseInitializerDetector` 保證所有模組 Schema 遷移一定先於 JPA `EntityManagerFactory` 或 `@DependsOnDatabaseInitialization` Bean 完成；同時由 `ModuleArchitectureTest#everyDiscoveredDomainModuleHasFlywayMigrationResources`（呼叫 `ModuleFlywayConfiguration.hasValidMigrationForModule`）在 CI 驗證每個動態發現的領域模組皆至少提供一份合法的 `V*__*.sql` 或 `R__*.sql`（支援純 `R__` 模組），並由整合測試確認每個模組皆有成功的 migration 執行紀錄。
 
-> **現行已知限制（QA 第 1 項驗收紀錄 N2 部分修正）**：現行 `classpath*:db/migration/*/*` 掃描可確實攔截放在 `db/migration/<module>/` 內的錯拼檔名，但若開發者誤將 `.sql` 直接放進 `db/migration/` 根目錄，或放進拼錯的目錄路徑（例如 `db/migrations/`），在目前 `main` 仍可能被靜默略過。此邊界缺口已追蹤於後續補強 PR（`fix/flyway-path-guard-and-ci-actions`）中收斂。
+> **現行剩餘低嚴重度限制（見 [p0a-batch1-acceptance.md](../qa/p0a-batch1-acceptance.md) 第三節）**：
+> - **`B8`（低）**：除 `db/migration/` 根目錄與 `db/migrations/` 複數目錄外，其他任意拼錯的目錄路徑（例如 `db/migraton/`）仍可能被靜默略過；後續可視需要於建置期掃描所有 `.sql` 資源加以收斂。
+> - **`B9`（低）**：若日後引入的第三方 JAR 套件自帶 `db/migration` 資源，可能觸發驗證導致應用程式無法啟動；目前專案無此類依賴，新增第三方依賴時須留意啟動錯誤。
 
 ### 3. 動態模組探索＋白名單式跨模組邊界強制把關（ArchUnit + Spring Modulith）
 
@@ -70,7 +73,7 @@
 - **動態探索領域模組**：`ModuleBoundaryRules.discoverDomainModules(...)` 自動掃描 `io.github.<user>.mercato.*` 下排除 `libs`、`app`、`arch` 後的所有頂層套件，並驗證涵蓋 7 個基準模組（`BASELINE_DOMAIN_MODULES`）。未來新增第 8 個模組（例如 `promotion`）時不需手動修改測試清單即可自動納入約束。
 - **跨模組僅允許存取 `<module>.api..` 白名單**：`onlyApiPackageMayBeAccessedFromOutsideModule` 禁止任何外部模組依賴目標模組的根套件、`internal..` 或任何非 `api..` 子套件；配合 Spring Modulith（2.2.0）要求子套件明確標註 `@NamedInterface("api")` 才對外暴露。
 - **`libs` 嚴格白名單**：`libsMustOnlyDependOnLibsAndExternalClasses` 僅允許 `libs..` 依賴其他 `libs..` 或外部函式庫，徹底阻斷共用技術庫反向依賴任何既有或未來領域模組與 `app`。
-- **防循環依賴與 API 洩漏**：`noCyclesBetweenDomainModules` 禁止領域模組間形成依賴環；`domainApiMustNotDependOnInternal` 禁止任何模組的 `api..` 套件引用或洩漏 `internal..` 型別。
+- **防循環依賴與 API 洩漏**：`noCyclesBetweenDomainModules` 禁止領域模組間形成依賴環；`domainApiMustNotDependOnInternal` 禁止任何模組的 `api..` 套件引用或洩漏 `internal..` 型別。例如第 9 項的孤兒預留清理（Orphan Reservation Sweeper）由 `ordering` 發起並單向呼叫 `inventory.api`，嚴格避免 `inventory` 反向依賴 `ordering` 形成循環。
 - **Negative Fixture 自我驗證**：`ModuleArchitectureTest` 內建三組違規夾具測試（跨模組存取 `internal`、跨模組存取模組根套件、假想第 8 模組被 `libs` 反向依賴），確保規則本身不會因重構而意外失效。
 
 ### 4. 多賣家資料模型預留（`seller_id` 與 `checkout_id`）
@@ -79,6 +82,14 @@
 
 - **賣家維度內建**：商品規格（`catalog`）、庫存（`inventory`）與訂單（`ordering`）皆顯式攜帶 `seller_id`。
 - **結帳與訂單分離**：維持「一次結帳（`checkout_id`）、一次付款；每個賣家各一張訂單（`order_id`）」的關聯結構。付款紀錄與冪等鎖定綁定在 `checkout_id`，而非單一 `order_id`，使 P2 啟用多賣家拆單時不需改造金流核心模型。
+
+### 5. 跨模組交易型審計邊界（P0a 批次二第 4 項）
+
+為滿足後台管理操作的合規稽核需求，同時嚴格維持 Schema-per-Module 與 `.api` 白名單邊界，跨模組審計採以下設計：
+
+- **資料所有權與不可竄改保護**：`iam` 模組獨佔擁有 `mercato_iam.audit_logs`，並於 PostgreSQL 資料庫層建立觸發器強制 append-only，明確阻擋 **`UPDATE`、`DELETE` 與 `TRUNCATE`**（防範應用程式與一般資料庫使用者誤改、刪除或清空；此機制針對應用與 DB 使用者層級，不防範資料庫管理者／DBA superuser）。其他模組嚴禁直接存取 `mercato_iam` Schema，僅能透過 `iam.api`（標註 `@NamedInterface("api")`）對外暴露的 `AuditLogWriter` 介面寫入。
+- **成功異動（`AuditLogWriter.recordSuccess(...)`）**：宣告 `Propagation.MANDATORY`，強制加入呼叫方業務寫入的本地 ACID 交易，確保後台業務異動與審計紀錄原子提交或共同回滾——既不會發生業務成功卻漏記審計，也不會在業務失敗回滾後殘留虛假的成功紀錄。
+- **拒絕操作（`AuditLogWriter.recordDenied(...)`）與未登入區隔**：已登入者被拒絕的後台操作（`403` 權限不足、`404` 資源不存在或無權存取、`409` 業務規則／狀態拒絕）透過宣告 `Propagation.REQUIRES_NEW` 的 `AuditLogWriter.recordDenied(...)` 獨立寫入 `DENIED` 審計紀錄，確保在無外層交易（如 `403` `AccessDeniedHandler`）或外層交易回滾（如 `409`）的情況下仍能獨立落盤（若審計寫入本身失敗，仍維持拒絕回應並告警）；未登入或 Token 無效的 `401` 則僅寫入結構化日誌與指標，不寫入審計表。
 
 ---
 
@@ -115,8 +126,8 @@
 ### 驗證方式
 
 - **CI 強制門檻**：每次 PR 與主幹推送皆執行 `./mvnw -B verify`（見 `.github/workflows/ci.yml`），涵蓋 `ModuleArchitectureTest` 全部規則、Spring Modulith `ApplicationModules.of(MercatoApplication.class).verify()` 與三組負向違規夾具測試。
-- **啟動驗證**：執行整合測試時驗證 `ModuleFlywayConfiguration` 自動建立 7 個 `mercato_*` Schema 與各自獨立的 `flyway_schema_history`，且在 JPA 初始化前完成。
-- **人工抽檢（P0a 第 1 項驗收）**：於 `p0a-test-plan.md` 第六節定義「故意寫入跨模組違規，建置必須失敗」的驗收條件。
+- **啟動驗證**：執行整合測試時驗證 `ModuleFlywayConfiguration` 自動建立 7 個 `mercato_*` Schema（以及 `mercato_outbox`）與各自獨立的 `flyway_schema_history`，且在 JPA 初始化前完成；同時驗證 `db/migration/` 根目錄檔案與 `db/migrations/` 複數目錄於展開式 Classpath 與 `jar:nested:` 情境皆會快速失敗。
+- **人工與批次驗收（P0a 第 1、4 項）**：於 `p0a-test-plan.md` 第六節驗證「故意寫入跨模組違規，建置必須失敗」；並於 P0a 第 4 項驗證 `mercato_iam.audit_logs` 的 append-only 觸發器阻擋 `UPDATE`／`DELETE`／`TRUNCATE`、`AuditLogWriter.recordSuccess` 與業務交易同提交／同回滾，以及已登入者 `403`／`404`／`409` 透過 `AuditLogWriter.recordDenied` 獨立落盤（未登入 `401` 僅寫日誌與指標）。
 
 ### 重新評估門檻
 
