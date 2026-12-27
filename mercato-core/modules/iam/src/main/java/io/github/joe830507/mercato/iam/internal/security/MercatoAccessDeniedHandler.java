@@ -1,0 +1,105 @@
+package io.github.joe830507.mercato.iam.internal.security;
+
+import io.github.joe830507.mercato.iam.api.AuditLogEntry;
+import io.github.joe830507.mercato.iam.api.AuditLogWriter;
+import io.github.joe830507.mercato.iam.api.AuthenticatedActor;
+import io.github.joe830507.mercato.iam.internal.web.ProblemDetails;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.util.Map;
+import java.util.Objects;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.http.ProblemDetail;
+import org.springframework.security.access.AccessDeniedException;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.security.web.access.AccessDeniedHandler;
+import tools.jackson.databind.ObjectMapper;
+
+/**
+ * Handles HTTP {@code 403 Forbidden} responses by persisting an independent {@code DENIED}
+ * audit log entry via {@link AuditLogWriter#recordDenied(AuditLogEntry)} and returning an
+ * RFC 9457 {@code application/problem+json} error. If audit persistence fails, the {@code 403}
+ * rejection is preserved and a structured {@code ERROR} alert is logged.
+ */
+public class MercatoAccessDeniedHandler implements AccessDeniedHandler {
+
+    private static final Logger log = LoggerFactory.getLogger(MercatoAccessDeniedHandler.class);
+
+    private final AuditLogWriter auditLogWriter;
+    private final ObjectMapper objectMapper;
+
+    public MercatoAccessDeniedHandler(AuditLogWriter auditLogWriter, ObjectMapper objectMapper) {
+        this.auditLogWriter = Objects.requireNonNull(auditLogWriter, "auditLogWriter must not be null");
+        this.objectMapper = Objects.requireNonNull(objectMapper, "objectMapper must not be null");
+    }
+
+    @Override
+    public void handle(
+            HttpServletRequest request,
+            HttpServletResponse response,
+            AccessDeniedException accessDeniedException
+    ) throws IOException {
+        String correlationId = CorrelationIdFilter.resolve(request);
+        String traceId = MercatoJwtAuthenticationConverter.currentTraceId();
+        String method = request.getMethod();
+        String path = request.getRequestURI();
+
+        String actorId = "unknown";
+        String actorRole = "NONE";
+        String actorRealm = "unknown";
+
+        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+        if (auth != null) {
+            if (auth.getDetails() instanceof AuthenticatedActor actor) {
+                actorId = actor.subjectId();
+                actorRole = actor.primaryRole();
+                actorRealm = actor.realm().realmName();
+            } else if (auth.getName() != null && !auth.getName().isBlank()) {
+                actorId = auth.getName();
+            }
+        }
+
+        try {
+            AuditLogEntry entry = AuditLogEntry.builder()
+                    .actorId(actorId)
+                    .actorRole(actorRole)
+                    .actorRealm(actorRealm)
+                    .action("HTTP_ACCESS_DENIED")
+                    .resourceType("http_endpoint")
+                    .resourceId(method + " " + path)
+                    .reason("Insufficient permissions")
+                    .metadata(Map.of("method", method, "path", path))
+                    .correlationId(correlationId)
+                    .traceId(traceId)
+                    .build();
+            auditLogWriter.recordDenied(entry);
+        } catch (RuntimeException ex) {
+            log.error(
+                    "AUDIT_WRITE_FAILURE: failed to persist DENIED audit log for {} {} (actor={}, correlationId={})",
+                    method,
+                    path,
+                    actorId,
+                    correlationId,
+                    ex
+            );
+        }
+
+        response.setStatus(HttpStatus.FORBIDDEN.value());
+        response.setCharacterEncoding(StandardCharsets.UTF_8.name());
+        response.setContentType(MediaType.APPLICATION_PROBLEM_JSON_VALUE);
+        ProblemDetail problem = ProblemDetails.of(
+                HttpStatus.FORBIDDEN,
+                "FORBIDDEN",
+                "Forbidden",
+                "Access denied",
+                correlationId
+        );
+        objectMapper.writeValue(response.getWriter(), problem);
+    }
+}

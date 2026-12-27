@@ -1,0 +1,57 @@
+package io.github.joe830507.mercato.iam.internal.security;
+
+import io.github.joe830507.mercato.iam.api.ActorContext;
+import io.github.joe830507.mercato.iam.api.AuthenticatedActor;
+import io.github.joe830507.mercato.iam.api.ResourceNotFoundException;
+import java.util.Optional;
+import org.springframework.security.access.AccessDeniedException;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.stereotype.Component;
+
+/**
+ * Resolves the {@link AuthenticatedActor} from Spring Security's {@link SecurityContextHolder}.
+ */
+@Component
+public class SpringSecurityActorContext implements ActorContext {
+
+    @Override
+    public Optional<AuthenticatedActor> currentActor() {
+        Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
+        if (authentication == null || !authentication.isAuthenticated()) {
+            return Optional.empty();
+        }
+        if (authentication.getDetails() instanceof AuthenticatedActor actor) {
+            return Optional.of(actor);
+        }
+        return Optional.empty();
+    }
+
+    @Override
+    public AuthenticatedActor requireBuyer() {
+        AuthenticatedActor actor = currentActor()
+                .orElseThrow(() -> new AccessDeniedException("Buyer authentication is required"));
+        if (!actor.isBuyer()) {
+            throw new AccessDeniedException("Buyer role is required");
+        }
+        return actor;
+    }
+
+    @Override
+    public AuthenticatedActor requireStaff() {
+        AuthenticatedActor actor = currentActor()
+                .orElseThrow(() -> new AccessDeniedException("Staff authentication is required"));
+        if (!actor.isStaff()) {
+            throw new AccessDeniedException("Staff role is required");
+        }
+        return actor;
+    }
+
+    @Override
+    public void assertBuyerOwnership(String ownerSubjectId) {
+        AuthenticatedActor buyer = requireBuyer();
+        if (ownerSubjectId == null || !buyer.subjectId().equals(ownerSubjectId)) {
+            throw new ResourceNotFoundException("Resource not found");
+        }
+    }
+}

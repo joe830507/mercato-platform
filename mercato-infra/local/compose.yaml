@@ -45,12 +45,14 @@ services:
   keycloak:
     image: quay.io/keycloak/keycloak:26.1
     container_name: mercato-keycloak
-    command: ["start-dev"]
+    command: ["start-dev", "--import-realm"]
     environment:
       KC_BOOTSTRAP_ADMIN_USERNAME: ${KEYCLOAK_ADMIN:-admin}
       KC_BOOTSTRAP_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:-admin-local-dev-only}
       KC_HEALTH_ENABLED: "true"
       KC_METRICS_ENABLED: "false"
+    volumes:
+      - ./keycloak:/opt/keycloak/data/import:ro
     ports:
       - "127.0.0.1:${KEYCLOAK_PORT:-8180}:8080"
       - "127.0.0.1:${KEYCLOAK_MANAGEMENT_PORT:-9000}:9000"
