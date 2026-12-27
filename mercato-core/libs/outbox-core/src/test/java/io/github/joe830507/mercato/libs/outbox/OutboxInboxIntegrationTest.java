@@ -794,7 +794,48 @@ class OutboxInboxIntegrationTest {
     }
 
     @Test
-    void virtualMachineErrorIsLoggedAndRethrownRatherThanSwallowed() {
+    void stackOverflowErrorIsHandledAsNonFatalFailureWithoutBlockingOtherTopics() {
+        OutboxEvent soeEvent = writeInTx(
+                EventTopics.ORDER_EVENTS_V1,
+                sampleEnvelope("order", "ord_soe", "chk_soe", 1L, "mercato.order.created")
+        );
+        OutboxEvent healthyEvent = writeInTx(
+                EventTopics.CATALOG_EVENTS_V1,
+                sampleEnvelope("product", "prd_soe_ok", "prd_soe_ok", 1L, "mercato.catalog.updated")
+        );
+
+        List<UUID> delivered = new ArrayList<>();
+        EventPublisher publisher = event -> {
+            if (event.eventId().equals(soeEvent.eventId())) {
+                throw new StackOverflowError("Simulated consumer infinite recursion");
+            }
+            delivered.add(event.eventId());
+        };
+        OutboxRelay relay = new OutboxRelay(
+                namedJdbcTemplate, txManager, publisher, clock, meterRegistry, properties
+        );
+
+        // Poll 1: soeEvent records retry #1 (no rethrow), healthyEvent publishes cleanly
+        assertThat(relay.pollOnce()).isEqualTo(2);
+        assertThat(delivered).containsExactly(healthyEvent.eventId());
+        assertThat(loadEvent(healthyEvent.eventId()).status()).isEqualTo(OutboxStatus.PUBLISHED);
+        assertThat(loadEvent(soeEvent.eventId()).status()).isEqualTo(OutboxStatus.PENDING);
+        assertThat(loadEvent(soeEvent.eventId()).retryCount()).isEqualTo(1);
+
+        // Drive through remaining 5 retries -> FAILED + mercato_outbox_failed_total incremented
+        for (int attempt = 2; attempt <= 6; attempt++) {
+            clock.set(loadEvent(soeEvent.eventId()).nextRetryAt());
+            assertThat(relay.pollOnce()).isEqualTo(1);
+        }
+        OutboxEvent failedRow = loadEvent(soeEvent.eventId());
+        assertThat(failedRow.status()).isEqualTo(OutboxStatus.FAILED);
+        assertThat(failedRow.retryCount()).isEqualTo(5);
+        assertThat(failedRow.lastError()).contains("Simulated consumer infinite recursion");
+        assertThat(meterRegistry.get(OutboxRelay.FAILED_METRIC_NAME).counter().count()).isEqualTo(1.0);
+    }
+
+    @Test
+    void outOfMemoryErrorRecordsRetryAndFailedProgressBeforeRethrowing() {
         OutboxEvent stored = writeInTx(
                 EventTopics.ORDER_EVENTS_V1,
                 sampleEnvelope("order", "ord_oom", "chk_oom", 1L, "mercato.order.created")
@@ -807,13 +848,41 @@ class OutboxInboxIntegrationTest {
                 namedJdbcTemplate, txManager, oomPublisher, clock, meterRegistry, properties
         );
 
-        assertThatThrownBy(relay::pollOnce)
-                .isInstanceOf(OutOfMemoryError.class)
-                .hasMessageContaining("Simulated fatal JVM OOM");
+        // 1 initial + 5 retries: each attempt commits retry/FAILED progress AND still rethrows OutOfMemoryError
+        for (int attempt = 1; attempt <= 6; attempt++) {
+            assertThatThrownBy(relay::pollOnce)
+                    .isInstanceOf(OutOfMemoryError.class)
+                    .hasMessageContaining("Simulated fatal JVM OOM");
 
-        // Transaction rolled back; event was NOT falsely marked PUBLISHED or FAILED
-        assertThat(loadEvent(stored.eventId()).status()).isEqualTo(OutboxStatus.PENDING);
-        assertThat(meterRegistry.get(OutboxRelay.FAILED_METRIC_NAME).counter().count()).isZero();
+            OutboxEvent row = loadEvent(stored.eventId());
+            if (attempt < 6) {
+                assertThat(row.status()).isEqualTo(OutboxStatus.PENDING);
+                assertThat(row.retryCount()).isEqualTo(attempt);
+                assertThat(row.lastError()).contains("Simulated fatal JVM OOM");
+                clock.set(row.nextRetryAt());
+            } else {
+                assertThat(row.status()).isEqualTo(OutboxStatus.FAILED);
+                assertThat(row.retryCount()).isEqualTo(5);
+                assertThat(row.lastError()).contains("Simulated fatal JVM OOM");
+            }
+        }
+
+        assertThat(meterRegistry.get(OutboxRelay.FAILED_METRIC_NAME).counter().count()).isEqualTo(1.0);
+    }
+
+    @Test
+    void pendingSequencePartialIndexExistsForHighVolumeClaimQueries() {
+        Integer indexCount = jdbcTemplate.queryForObject(
+                """
+                SELECT COUNT(*)
+                FROM pg_indexes
+                WHERE schemaname = 'mercato_outbox'
+                  AND tablename = 'outbox_events'
+                  AND indexname = 'idx_outbox_pending_sequence'
+                """,
+                Integer.class
+        );
+        assertThat(indexCount).isEqualTo(1);
     }
 
     @Test

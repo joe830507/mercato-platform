@@ -36,6 +36,12 @@ public class OutboxRelay {
         TRANSITIONED_TO_FAILED
     }
 
+    private record PollResult(PollOutcome outcome, VirtualMachineError fatalError) {
+        static final PollResult NONE = new PollResult(PollOutcome.NONE, null);
+        static final PollResult PROCESSED = new PollResult(PollOutcome.PROCESSED, null);
+        static final PollResult TRANSITIONED_TO_FAILED = new PollResult(PollOutcome.TRANSITIONED_TO_FAILED, null);
+    }
+
     private final NamedParameterJdbcTemplate jdbcTemplate;
     private final TransactionTemplate requiresNewTx;
     private final EventPublisher eventPublisher;
@@ -163,28 +169,47 @@ public class OutboxRelay {
     }
 
     private boolean executeSinglePoll() {
-        PollOutcome outcome = requiresNewTx.execute(status -> pollAndProcessSingle());
-        if (outcome == PollOutcome.TRANSITIONED_TO_FAILED) {
+        PollResult result = requiresNewTx.execute(status -> pollAndProcessSingle());
+        if (result == null) {
+            return false;
+        }
+        if (result.outcome() == PollOutcome.TRANSITIONED_TO_FAILED) {
             failedCounter.increment();
         }
-        return outcome != null && outcome != PollOutcome.NONE;
+        if (result.fatalError() != null) {
+            throw result.fatalError();
+        }
+        return result.outcome() != PollOutcome.NONE;
     }
 
-    private PollOutcome pollAndProcessSingle() {
+    private PollResult pollAndProcessSingle() {
         Instant now = clock.instant();
         MapSqlParameterSource queryParams = new MapSqlParameterSource()
                 .addValue("now", OffsetDateTime.ofInstant(now, ZoneOffset.UTC));
 
         List<OutboxEvent> candidates = jdbcTemplate.query(claimNextSql, queryParams, OutboxEventRowMapper.INSTANCE);
         if (candidates.isEmpty()) {
-            return PollOutcome.NONE;
+            return PollResult.NONE;
         }
 
         OutboxEvent event = candidates.getFirst();
         try {
             eventPublisher.publish(event);
         } catch (Throwable ex) {
-            if (ex instanceof VirtualMachineError vmError) {
+            if (ex instanceof VirtualMachineError vmError && !(ex instanceof StackOverflowError)) {
+                PollOutcome failureOutcome = PollOutcome.PROCESSED;
+                try {
+                    failureOutcome = handlePublishFailure(event, now, vmError);
+                } catch (Throwable secondary) {
+                    if (secondary != vmError) {
+                        vmError.addSuppressed(secondary);
+                    }
+                    log.error(
+                            "Secondary failure while recording VirtualMachineError for outbox event: event_id={}",
+                            event.eventId(),
+                            secondary
+                    );
+                }
                 log.error(
                         "Fatal VirtualMachineError while publishing outbox event: "
                                 + "event_id={}, partition_key={}, aggregate_id={}, event_type={}",
@@ -194,9 +219,12 @@ public class OutboxRelay {
                         event.eventType(),
                         vmError
                 );
-                throw vmError;
+                return new PollResult(failureOutcome, vmError);
             }
-            return handlePublishFailure(event, now, ex);
+            PollOutcome outcome = handlePublishFailure(event, now, ex);
+            return outcome == PollOutcome.TRANSITIONED_TO_FAILED
+                    ? PollResult.TRANSITIONED_TO_FAILED
+                    : PollResult.PROCESSED;
         }
 
         // Hook for fault-injection testing (post-publish, pre-commit crash).
@@ -208,7 +236,7 @@ public class OutboxRelay {
                 .addValue("publishedAt", OffsetDateTime.ofInstant(publishedAt, ZoneOffset.UTC))
                 .addValue("eventId", event.eventId());
         jdbcTemplate.update(markPublishedSql, publishParams);
-        return PollOutcome.PROCESSED;
+        return PollResult.PROCESSED;
     }
 
     private PollOutcome handlePublishFailure(OutboxEvent event, Instant now, Throwable ex) {

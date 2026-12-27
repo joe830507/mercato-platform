@@ -41,7 +41,8 @@ final class OutboxRelayScheduler {
         try {
             outboxRelay.pollOnce();
         } catch (Throwable ex) {
-            if (ex instanceof VirtualMachineError vmError) {
+            // Rethrow fatal non-StackOverflowError VirtualMachineError (e.g. OutOfMemoryError).
+            if (ex instanceof VirtualMachineError vmError && !(ex instanceof StackOverflowError)) {
                 log.error("Fatal VirtualMachineError during scheduled outbox relay poll", vmError);
                 throw vmError;
             }

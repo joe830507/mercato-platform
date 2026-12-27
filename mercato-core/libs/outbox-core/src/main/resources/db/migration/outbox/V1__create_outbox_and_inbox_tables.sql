@@ -37,6 +37,10 @@ CREATE INDEX idx_outbox_pending_poll
     ON mercato_outbox.outbox_events (next_retry_at, sequence_id)
     WHERE status = 'PENDING';
 
+CREATE INDEX idx_outbox_pending_sequence
+    ON mercato_outbox.outbox_events (sequence_id)
+    WHERE status = 'PENDING';
+
 CREATE INDEX idx_outbox_partition_active
     ON mercato_outbox.outbox_events (topic, partition_key, sequence_id)
     WHERE status IN ('PENDING', 'FAILED');
