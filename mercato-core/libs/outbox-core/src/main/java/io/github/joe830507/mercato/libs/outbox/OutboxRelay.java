@@ -7,8 +7,11 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
@@ -19,9 +22,14 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 /**
  * Polling relay worker that claims eligible {@code PENDING} outbox events using
- * {@code FOR UPDATE SKIP LOCKED} with a {@code NOT EXISTS} per-{@code partition_key} ordering
- * guard, delivers each event via {@link EventPublisher}, and applies configurable retry backoff
- * and {@code FAILED} alerting (per docs/mercato.md Section 8).
+ * {@code FOR UPDATE SKIP LOCKED} with a {@code NOT EXISTS} per-{@code (topic, partition_key)}
+ * ordering guard, delivers each event via {@link EventPublisher}, and applies configurable retry
+ * backoff and {@code FAILED} alerting (per docs/mercato.md Section 8).
+ *
+ * <p>If delivery throws a {@link NonRetryableEventException} (directly or in its cause chain),
+ * the event transitions straight to {@link OutboxStatus#FAILED} without consuming remaining
+ * automatic retries; {@code retry_count} remains unchanged (reflecting only auto-retries already
+ * scheduled).
  */
 public class OutboxRelay {
 
@@ -72,7 +80,7 @@ public class OutboxRelay {
         this.properties = Objects.requireNonNull(properties, "properties must not be null");
 
         this.failedCounter = Counter.builder(FAILED_METRIC_NAME)
-                .description("Total number of outbox events that transitioned to FAILED after exhausting auto-retries")
+                .description("Total number of outbox events that transitioned to FAILED (exhausted auto-retries or non-retryable failure)")
                 .register(meterRegistry);
 
         String table = properties.getSchema() + ".outbox_events";
@@ -240,6 +248,27 @@ public class OutboxRelay {
     }
 
     private PollOutcome handlePublishFailure(OutboxEvent event, Instant now, Throwable ex) {
+        NonRetryableEventException nonRetryable = findNonRetryableCause(ex);
+        if (nonRetryable != null) {
+            String errorMessage = formatError(nonRetryable);
+            MapSqlParameterSource params = new MapSqlParameterSource()
+                    .addValue("lastError", errorMessage)
+                    .addValue("eventId", event.eventId());
+            jdbcTemplate.update(markFailedSql, params);
+            log.error(
+                    "Outbox event transitioned immediately to FAILED (non-retryable): "
+                            + "event_id={}, partition_key={}, aggregate_id={}, event_type={}, retry_count={}, non_retryable=true, last_error={}",
+                    event.eventId(),
+                    event.partitionKey(),
+                    event.aggregateId(),
+                    event.eventType(),
+                    event.retryCount(),
+                    errorMessage,
+                    ex
+            );
+            return PollOutcome.TRANSITIONED_TO_FAILED;
+        }
+
         String errorMessage = formatError(ex);
         if (event.retryCount() >= properties.getMaxAutoRetries()) {
             MapSqlParameterSource params = new MapSqlParameterSource()
@@ -302,6 +331,18 @@ public class OutboxRelay {
      */
     protected void beforeMarkPublished(OutboxEvent event) {
         // No-op in production
+    }
+
+    private static NonRetryableEventException findNonRetryableCause(Throwable ex) {
+        Set<Throwable> visited = Collections.newSetFromMap(new IdentityHashMap<>());
+        Throwable current = ex;
+        while (current != null && visited.add(current)) {
+            if (current instanceof NonRetryableEventException nonRetryable) {
+                return nonRetryable;
+            }
+            current = current.getCause();
+        }
+        return null;
     }
 
     private static String formatError(Throwable ex) {
