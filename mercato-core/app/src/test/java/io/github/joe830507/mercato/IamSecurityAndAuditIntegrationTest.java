@@ -66,6 +66,8 @@ import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.security.oauth2.jwt.JwtException;
 import org.springframework.security.oauth2.jwt.NimbusJwtDecoder;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.RestController;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.transaction.IllegalTransactionStateException;
@@ -149,6 +151,20 @@ class IamSecurityAndAuditIntegrationTest {
                 }
                 return delegate.decode(token);
             };
+        }
+
+        @Bean
+        BoomProbeController boomProbeController() {
+            return new BoomProbeController();
+        }
+    }
+
+    @RestController
+    static class BoomProbeController {
+
+        @GetMapping("/api/v1/admin/test-boom")
+        String boom() {
+            throw new RuntimeException("secret-db-password-leak");
         }
     }
 
@@ -553,6 +569,86 @@ class IamSecurityAndAuditIntegrationTest {
 
         double after = meterRegistry.counter(MercatoAccessDeniedHandler.AUDIT_WRITE_FAILED_METRIC).count();
         assertThat(after).isEqualTo(before + 1.0);
+    }
+
+    @Test
+    void uncaughtControllerExceptionReturns500InternalErrorWithoutLeakingDetailsOrWritingFakeDeniedAudit() throws Exception {
+        String adminToken = signToken(STAFF_KEY_PAIR, STAFF_ISSUER, STAFF_AUDIENCE, "staff-admin-500", List.of("ADMIN"), clock.instant().plusSeconds(300));
+        String corrId = "corr-uncaught-500-" + UUID.randomUUID();
+
+        HttpResponse<String> response = get("/api/v1/admin/test-boom", adminToken, corrId);
+        assertThat(response.statusCode()).isEqualTo(500);
+        assertProblemDetail(response, 500, "INTERNAL_ERROR", corrId);
+        assertThat(response.body()).doesNotContain("secret-db-password-leak", "RuntimeException");
+        assertNoAuditLogForCorrelation(corrId);
+    }
+
+    @Test
+    void malformedJsonAndOversizedReplayReasonReturn400InvalidRequest() throws Exception {
+        String adminToken = signToken(STAFF_KEY_PAIR, STAFF_ISSUER, STAFF_AUDIENCE, "staff-admin-400", List.of("ADMIN"), clock.instant().plusSeconds(300));
+        UUID eventId = insertOutboxEvent(OutboxStatus.FAILED);
+
+        String malformedCorr = "corr-malformed-json-" + UUID.randomUUID();
+        HttpResponse<String> malformedResp = post(
+                "/api/v1/admin/outbox/" + eventId + "/replay",
+                adminToken,
+                "{invalid json",
+                malformedCorr
+        );
+        assertThat(malformedResp.statusCode()).isEqualTo(400);
+        assertProblemDetail(malformedResp, 400, "INVALID_REQUEST", malformedCorr);
+
+        String longReasonCorr = "corr-long-reason-" + UUID.randomUUID();
+        String oversizedReason = "r".repeat(513);
+        HttpResponse<String> longReasonResp = post(
+                "/api/v1/admin/outbox/" + eventId + "/replay",
+                adminToken,
+                "{\"reason\":\"" + oversizedReason + "\"}",
+                longReasonCorr
+        );
+        assertThat(longReasonResp.statusCode()).isEqualTo(400);
+        assertProblemDetail(longReasonResp, 400, "INVALID_REQUEST", longReasonCorr);
+    }
+
+    @Test
+    void longAdminUriDeniedByBuyerIsTruncatedAndPersistedWithoutAuditFailureAlert() throws Exception {
+        String buyerToken = signToken(BUYER_KEY_PAIR, BUYER_ISSUER, BUYER_AUDIENCE, "buyer-long-uri", List.of("BUYER"), clock.instant().plusSeconds(300));
+        String longPath = "/api/v1/admin/" + "a".repeat(220);
+        String corrId = "corr-long-uri-" + UUID.randomUUID();
+
+        double auditFailedBefore = meterRegistry.counter(MercatoAccessDeniedHandler.AUDIT_WRITE_FAILED_METRIC).count();
+
+        HttpResponse<String> response = get(longPath, buyerToken, corrId);
+        assertThat(response.statusCode()).isEqualTo(403);
+        assertProblemDetail(response, 403, "FORBIDDEN", corrId);
+
+        Map<String, Object> auditRow = jdbcTemplate.queryForMap(
+                """
+                SELECT actor_id, outcome, resource_id, metadata::text AS metadata
+                FROM mercato_iam.audit_logs
+                WHERE correlation_id = ?
+                """,
+                corrId
+        );
+        assertThat(auditRow.get("actor_id")).isEqualTo("buyer-long-uri");
+        assertThat(auditRow.get("outcome")).isEqualTo(AuditOutcome.DENIED.name());
+        assertThat(auditRow.get("resource_id").toString().length()).isLessThanOrEqualTo(128);
+        JsonNode metadataNode = objectMapper.readTree(auditRow.get("metadata").toString());
+        assertThat(metadataNode.get("path").asText().length()).isLessThanOrEqualTo(1024);
+
+        double auditFailedAfter = meterRegistry.counter(MercatoAccessDeniedHandler.AUDIT_WRITE_FAILED_METRIC).count();
+        assertThat(auditFailedAfter).isEqualTo(auditFailedBefore);
+    }
+
+    @Test
+    void actuatorHealthAllowsGetOnly() throws Exception {
+        HttpResponse<String> getResp = get("/actuator/health", null, "corr-health-get");
+        assertThat(getResp.statusCode()).isEqualTo(200);
+
+        String postCorr = "corr-health-post-" + UUID.randomUUID();
+        HttpResponse<String> postResp = post("/actuator/health", null, "{}", postCorr);
+        assertThat(postResp.statusCode()).isEqualTo(401);
+        assertProblemDetail(postResp, 401, "UNAUTHENTICATED", postCorr);
     }
 
     @Test

@@ -124,7 +124,7 @@ public class IamSecurityConfiguration {
                         BearerTokenAuthenticationFilter.class
                 )
                 .authorizeHttpRequests(auth -> {
-                    auth.requestMatchers("/actuator/health", "/actuator/health/**").permitAll();
+                    auth.requestMatchers(HttpMethod.GET, "/actuator/health", "/actuator/health/**").permitAll();
                     auth.requestMatchers(HttpMethod.GET, "/api/v1/products/**", "/api/v1/search/**").permitAll();
                     if (localProfileActive) {
                         auth.requestMatchers("/v3/api-docs/**", "/swagger-ui/**", "/swagger-ui.html").permitAll();

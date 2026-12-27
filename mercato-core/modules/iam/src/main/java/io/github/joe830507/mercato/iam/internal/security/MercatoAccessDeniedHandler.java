@@ -34,6 +34,12 @@ public class MercatoAccessDeniedHandler implements AccessDeniedHandler {
 
     public static final String AUDIT_WRITE_FAILED_METRIC = "mercato_audit_write_failed_total";
 
+    private static final int MAX_ACTOR_ID_LENGTH = 128;
+    private static final int MAX_ACTOR_ROLE_LENGTH = 64;
+    private static final int MAX_ACTOR_REALM_LENGTH = 64;
+    private static final int MAX_RESOURCE_ID_LENGTH = 128;
+    private static final int MAX_METADATA_PATH_LENGTH = 1024;
+
     private static final Logger log = LoggerFactory.getLogger(MercatoAccessDeniedHandler.class);
 
     private final AuditLogWriter auditLogWriter;
@@ -61,8 +67,9 @@ public class MercatoAccessDeniedHandler implements AccessDeniedHandler {
     ) throws IOException {
         String correlationId = CorrelationIdFilter.resolve(request);
         String traceId = MercatoJwtAuthenticationConverter.currentTraceId();
-        String method = request.getMethod();
-        String path = request.getRequestURI();
+        String method = sanitizeAndTruncate(request.getMethod(), 16);
+        String boundedPath = sanitizeAndTruncate(request.getRequestURI(), MAX_METADATA_PATH_LENGTH);
+        String resourceId = sanitizeAndTruncate(method + " " + boundedPath, MAX_RESOURCE_ID_LENGTH);
 
         String actorId = "unknown";
         String actorRole = "NONE";
@@ -71,24 +78,24 @@ public class MercatoAccessDeniedHandler implements AccessDeniedHandler {
         Authentication auth = SecurityContextHolder.getContext().getAuthentication();
         if (auth != null) {
             if (auth.getDetails() instanceof AuthenticatedActor actor) {
-                actorId = actor.subjectId();
-                actorRole = actor.primaryRole();
-                actorRealm = actor.realm().realmName();
+                actorId = sanitizeAndTruncate(actor.subjectId(), MAX_ACTOR_ID_LENGTH);
+                actorRole = sanitizeAndTruncate(actor.primaryRole(), MAX_ACTOR_ROLE_LENGTH);
+                actorRealm = sanitizeAndTruncate(actor.realm().realmName(), MAX_ACTOR_REALM_LENGTH);
             } else if (auth.getName() != null && !auth.getName().isBlank()) {
-                actorId = auth.getName();
+                actorId = sanitizeAndTruncate(auth.getName(), MAX_ACTOR_ID_LENGTH);
             }
         }
 
         try {
             AuditLogEntry entry = AuditLogEntry.builder()
-                    .actorId(actorId)
-                    .actorRole(actorRole)
-                    .actorRealm(actorRealm)
+                    .actorId(actorId.isBlank() ? "unknown" : actorId)
+                    .actorRole(actorRole.isBlank() ? "NONE" : actorRole)
+                    .actorRealm(actorRealm.isBlank() ? "unknown" : actorRealm)
                     .action("HTTP_ACCESS_DENIED")
                     .resourceType("http_endpoint")
-                    .resourceId(method + " " + path)
+                    .resourceId(resourceId.isBlank() ? "UNKNOWN" : resourceId)
                     .reason("Insufficient permissions")
-                    .metadata(Map.of("method", method, "path", path))
+                    .metadata(Map.of("method", method, "path", boundedPath))
                     .correlationId(correlationId)
                     .traceId(traceId)
                     .build();
@@ -98,7 +105,7 @@ public class MercatoAccessDeniedHandler implements AccessDeniedHandler {
             log.error(
                     "AUDIT_WRITE_FAILURE: failed to persist DENIED audit log for {} {} (actor={}, correlationId={})",
                     method,
-                    path,
+                    boundedPath,
                     actorId,
                     correlationId,
                     ex
@@ -116,5 +123,20 @@ public class MercatoAccessDeniedHandler implements AccessDeniedHandler {
                 correlationId
         );
         objectMapper.writeValue(response.getWriter(), problem);
+    }
+
+    static String sanitizeAndTruncate(String raw, int maxLength) {
+        if (raw == null || raw.isEmpty() || maxLength <= 0) {
+            return "";
+        }
+        String cleaned = raw.replace("\u0000", "").replace("\r", "").replace("\n", "");
+        if (cleaned.length() <= maxLength) {
+            return cleaned;
+        }
+        int end = maxLength;
+        if (Character.isHighSurrogate(cleaned.charAt(end - 1))) {
+            end--;
+        }
+        return cleaned.substring(0, end);
     }
 }

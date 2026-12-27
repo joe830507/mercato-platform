@@ -45,6 +45,7 @@ public class AdminOutboxReplayController {
 
     private static final Logger log = LoggerFactory.getLogger(AdminOutboxReplayController.class);
     private static final String CURSOR_PREFIX = "seq:";
+    private static final int MAX_REASON_LENGTH = 512;
 
     private final AdminOutboxReplayService adminOutboxReplayService;
     private final OutboxFailedEventQuery outboxFailedEventQuery;
@@ -116,6 +117,9 @@ public class AdminOutboxReplayController {
     ) {
         AuthenticatedActor actor = actorContext.requireStaff();
         String reason = request != null ? request.reason() : null;
+        if (reason != null && reason.length() > MAX_REASON_LENGTH) {
+            throw new IllegalArgumentException("reason must not exceed " + MAX_REASON_LENGTH + " characters");
+        }
         try {
             OutboxEvent replayed = adminOutboxReplayService.replayFailedEvent(eventId, actor, reason);
             return new OutboxReplayResponse(
