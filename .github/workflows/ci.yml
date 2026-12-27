@@ -1,0 +1,42 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  verify:
+    name: Verify Compose, Build, Architecture & Integration Tests
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate local Docker Compose configuration
+        run: docker compose -f mercato-infra/local/compose.yaml config --quiet
+
+      - name: Set up Temurin JDK 25
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "25"
+          cache: maven
+          cache-dependency-path: mercato-core/**/pom.xml
+
+      - name: Make Maven Wrapper executable
+        run: chmod +x mercato-core/mvnw
+
+      - name: Run Maven verify and Jackson 3 dependency tree gate
+        working-directory: mercato-core
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./mvnw -B verify dependency:tree | tee /tmp/verify-and-tree.txt
+          if grep -E "com\.fasterxml\.jackson\.core:(jackson-databind|jackson-core):" /tmp/verify-and-tree.txt; then
+            echo "ERROR: Found banned Jackson 2 dependency (jackson-databind or jackson-core)."
+            exit 1
+          fi
+          echo "OK: No legacy Jackson 2 jackson-databind or jackson-core found (jackson-annotations is allowed)."

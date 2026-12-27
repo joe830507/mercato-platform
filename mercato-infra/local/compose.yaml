@@ -1,0 +1,80 @@
+name: mercato-local
+
+# P0a local infrastructure stack ONLY:
+# - PostgreSQL 16+
+# - Redis
+# - Keycloak (dev mode)
+# - Grafana LGTM (OpenTelemetry Collector + Grafana/Tempo/Loki/Mimir)
+#
+# OpenSearch is deferred to P0b; Kafka/Redpanda is deferred to P2.
+# All default credentials below are LOCAL DEV ONLY and ports are bound to 127.0.0.1.
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: mercato-postgres
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-mercato}
+      POSTGRES_USER: ${POSTGRES_USER:-mercato}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-mercato-local-dev-only}
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - mercato-postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-mercato} -d ${POSTGRES_DB:-mercato}"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 5s
+
+  redis:
+    image: redis:7-alpine
+    container_name: mercato-redis
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "127.0.0.1:${REDIS_PORT:-6379}:6379"
+    volumes:
+      - mercato-redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.1
+    container_name: mercato-keycloak
+    command: ["start-dev"]
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: ${KEYCLOAK_ADMIN:-admin}
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:-admin-local-dev-only}
+      KC_HEALTH_ENABLED: "true"
+      KC_METRICS_ENABLED: "false"
+    ports:
+      - "127.0.0.1:${KEYCLOAK_PORT:-8180}:8080"
+      - "127.0.0.1:${KEYCLOAK_MANAGEMENT_PORT:-9000}:9000"
+    healthcheck:
+      test: ["CMD-SHELL", "exec 3<>/dev/tcp/127.0.0.1/9000 && echo -e 'GET /health/ready HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n' >&3 && grep -q '200 OK' <&3"]
+      interval: 10s
+      timeout: 5s
+      retries: 18
+      start_period: 20s
+
+  otel-lgtm:
+    image: grafana/otel-lgtm:0.44.0
+    container_name: mercato-otel-lgtm
+    ports:
+      - "127.0.0.1:${GRAFANA_PORT:-3000}:3000"
+      - "127.0.0.1:${OTLP_GRPC_PORT:-4317}:4317"
+      - "127.0.0.1:${OTLP_HTTP_PORT:-4318}:4318"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3000/api/health | grep -q 'ok' || curl -fsS http://127.0.0.1:3000/api/health | grep -q 'ok'"]
+      interval: 10s
+      timeout: 5s
+      retries: 18
+      start_period: 15s
+
+volumes:
+  mercato-postgres-data:
+  mercato-redis-data:

@@ -1,0 +1,40 @@
+spring:
+  application:
+    name: mercato-core
+  datasource:
+    url: ${MERCATO_DB_URL:jdbc:postgresql://localhost:5432/mercato}
+    username: ${MERCATO_DB_USERNAME:mercato}
+    password: ${MERCATO_DB_PASSWORD:mercato-local-dev-only}
+  flyway:
+    # Disabled in favor of per-module Flyway migrations in ModuleFlywayConfiguration
+    enabled: false
+  data:
+    redis:
+      host: ${MERCATO_REDIS_HOST:localhost}
+      port: ${MERCATO_REDIS_PORT:6379}
+
+mercato:
+  flyway:
+    enabled: true
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+  endpoint:
+    health:
+      show-details: when-authorized
+  opentelemetry:
+    tracing:
+      export:
+        otlp:
+          endpoint: ${MERCATO_OTLP_TRACES_ENDPOINT:http://localhost:4318/v1/traces}
+    logging:
+      export:
+        otlp:
+          endpoint: ${MERCATO_OTLP_LOGS_ENDPOINT:http://localhost:4318/v1/logs}
+  otlp:
+    metrics:
+      export:
+        url: ${MERCATO_OTLP_METRICS_ENDPOINT:http://localhost:4318/v1/metrics}
