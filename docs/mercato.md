@@ -4,7 +4,7 @@
 > **專案定位**：純技術架構演練與作品集（對標亞馬遜等級的綜合型電商複雜度，暫不考量商業商標與 `.com` 網域）。
 > **專案代號**：`mercato`
 > **Repo**：`mercato-platform`（單一 repo，目錄結構見第二節）
-> **版本**：v1.2（2026-12-27），P0a＋P0b 架構定稿，P0a 第一批開發中。
+> **版本**：v1.3（2026-12-27），P0a＋P0b 架構定稿，P0a 第一批開發中。
 > **技術重點**：後端與系統架構。深度放在交易正確性、高併發、故障復原與架構取捨。
 
 ## 一、命名規範與工程邊界原則
@@ -19,7 +19,7 @@
 | **模組（P0 為單體內模組）** | `iam`、`catalog`、`search`、`cart`、`inventory`、`ordering`、`payment` | 以純領域名詞（Bounded Context）切分；P2 拆成獨立服務時才加 `-service` 後綴 | 
 | **Kafka Topic** | `mercato.<domain>.events.v1`、`mercato.<domain>.events.v1.dlq.<consumer>` | 用 `專案.領域.事件.版本` 隔離環境與演進版本 | 
 | **Redis Key** | `mercato:inv:sku:{skuId}:soldout`、`mercato:ratelimit:{scope}:{id}` | 冒號分層加固定前綴；Redis 只做限流與售罄短快取，庫存與冪等鍵的真相都在 PostgreSQL | 
-| **資料庫 Schema** | `mercato_iam`、`mercato_catalog`、`mercato_cart`、`mercato_inventory`、`mercato_ordering`、`mercato_payment` | Schema-per-Module，禁止跨 Schema 外鍵與 `JOIN` | 
+| **資料庫 Schema** | `mercato_iam`、`mercato_catalog`、`mercato_search`、`mercato_cart`、`mercato_inventory`、`mercato_ordering`、`mercato_payment`；基礎設施用 `mercato_outbox` | Schema-per-Module，禁止跨 Schema 外鍵與 `JOIN` | 
 | **容器與 K8s Namespace** | `ghcr.io/<user>/mercato-core:0.1.0`、`mercato-local` / `mercato-staging` | 本機與部署環境一目了然 | 
 
 ## 二、Repo 策略
@@ -158,7 +158,7 @@ mercato-core/
 ├── modules/                          # 各自持有獨立 DB Schema
 │   ├── iam/                          # mercato_iam：使用者資料、賣家、審計紀錄
 │   ├── catalog/                      # mercato_catalog：商品、規格（seller_id、price_version）、分類
-│   ├── search/                       # P0a 讀 PostgreSQL 索引；P0b 切換 OpenSearch
+│   ├── search/                       # mercato_search：P0a 讀 PostgreSQL 索引；P0b 切換 OpenSearch
 │   ├── cart/                         # mercato_cart：購物車
 │   ├── inventory/                    # mercato_inventory：庫存、預留、庫存流水帳
 │   ├── ordering/                     # mercato_ordering：冪等鍵、結帳、訂單、狀態歷程、出貨
@@ -199,7 +199,11 @@ mercato-core/
 
 * **防超賣**：以 PostgreSQL 條件式原子更新扣庫存，多商品依 `sku_id` 排序後在同一交易處理，任一項不足即整筆回滾。
 * **訂單是唯一仲裁點**：付款、逾時、取消先以狀態 CAS 更新訂單，並在同一交易寫出庫存指令（Commit／Release／CancelRestock）到 Outbox。
-* **庫存預留只能單向收斂**：`CANCELLED_RESTOCKED` 是終態；Commit 與 CancelRestock 不論到達順序，最終庫存都相同。
+* **庫存預留只能單向收斂**：`CANCELLED_RESTOCKED` 是終態；Commit 與 CancelRestock 不論到達順序，最終庫存都相同。唯一的例外是**重新保留**（ReReserveAndCommit）：
+  * `RELEASED`：以條件式原子更新重新扣庫存，成功就轉 `COMMITTED`，不足則回報缺貨、狀態不變。
+  * `HELD`（釋放指令還沒送達）：直接轉 `COMMITTED`；之後才到的 Release 不再生效。
+  * `COMMITTED`：視為已完成，直接回報成功，不重複扣庫存。
+  * `CANCELLED_RESTOCKED`：拒絕。
 * **付款期限**：建單時寫入 `payment_deadline_at = created_at + 15 分鐘`，之後不變更。
 * **金流結果不明**：期限內維持待付款並主動查詢，單次逾時不可判定失敗或釋放庫存。到期仍不明則照常轉已逾時並釋放庫存，但繼續查詢；之後確認成功就依「付款成功的處理」判斷。
 * **付款明確失敗（例如刷卡被拒）**：維持待付款並保留庫存，買家可在原付款期限內換卡重試。重試不延長期限；超過期限的新付款請求直接拒絕，不向金流商扣款。
@@ -268,7 +272,7 @@ mercato-core/
 
 * **`eventId`**：使用 **UUIDv7**（按時間排序，利於 B-tree 索引與冪等去重）。
 
-* **排序／分區鍵**：訂單與付款事件統一使用 `checkoutId`，確保同一次結帳的事件有序；其他事件使用各自的 `aggregateId`。搭配 `aggregateVersion` 防止舊事件覆蓋新狀態。
+* **排序／分區鍵**：訂單與付款事件統一使用 `checkoutId`，確保同一個 Topic 內、同一次結帳的事件有序（跨 Topic 不保證，見第八節）；其他事件使用各自的 `aggregateId`。搭配 `aggregateVersion` 防止舊事件覆蓋新狀態。
 
 * **金額欄位**：統一用整數最小貨幣單位 `*AmountMinor` ＋ `currency`（或全平台統一十進位字串），避免 JS/Python 浮點誤差。
 
@@ -292,9 +296,11 @@ mercato-core/
 
 P0 採用 **Polling Relay**（搭配 `FOR UPDATE SKIP LOCKED` 支援多實例併發安全），未來可演進至 Debezium CDC 讀 WAL。
 
-* `SKIP LOCKED` 本身不保證順序。Relay 查詢需加上 `NOT EXISTS` 條件：同一個 `partition_key` 還有更早的未發布事件時，不得先送出較新的事件。
-* `partition_key` 是為了支援以 `checkoutId` 排序而新增的欄位，待 Tech Lead 在第 2 項 Code Review 時確認。
-* **投遞失敗**：首次投遞加 5 次自動重試（可設定）仍失敗，事件轉為 `FAILED`，並遞增 `mercato_outbox_failed_total`、寫入 `ERROR` 日誌觸發告警。同一個 `partition_key` 的後續事件繼續等待，以維持順序。
+* `SKIP LOCKED` 本身不保證順序。Relay 查詢需加上 `NOT EXISTS` 條件：同一個 `topic`、同一個 `partition_key` 還有更早的未發布事件時，不得先送出較新的事件。
+* 訂單與付款事件的 `partition_key` 使用 `checkoutId`，其他事件使用各自的 `aggregateId`。
+* **資料表位置**：P0 單體共用一個基礎設施 Schema `mercato_outbox`，由 `libs/outbox-core` 擁有；各模組只能透過 `OutboxWriter` 與 `InboxGuard` 存取，不可直接讀寫。P2 拆出的服務各自擁有一份。
+* **順序保證的範圍**：只保證**同一個 `topic`、同一個 `partition_key`** 的事件有序，與 P2 的 Kafka 一致。不同 `topic`（例如訂單與付款事件）不保證順序，也不會互相阻塞。跨模組的正確性一律由訂單狀態 CAS、冪等處理和庫存單向收斂保證，不可依賴到達順序。
+* **投遞失敗**：首次投遞加 5 次自動重試（可設定）仍失敗，事件轉為 `FAILED`，並遞增 `mercato_outbox_failed_total`、寫入 `ERROR` 日誌觸發告警。同一個 `topic`、同一個 `partition_key` 的後續事件繼續等待，以維持順序；其他事件不受影響。
 * **人工重送**：只能把 `FAILED` 重設為 `PENDING`，並將 `retry_count` 歸零；重複投遞由 Inbox 去重。重送功能屬於 P0a 第 2 項；對外的 `POST /api/admin/outbox/{eventId}/replay` 需要員工權限與審計紀錄，因此在第 4 項完成後才開放。
 
 ```
