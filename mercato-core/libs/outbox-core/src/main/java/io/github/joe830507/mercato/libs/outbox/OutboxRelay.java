@@ -40,7 +40,9 @@ import org.springframework.transaction.support.TransactionTemplate;
  * <p>If delivery throws a {@link NonRetryableEventException} (directly or in its cause chain),
  * the event transitions straight to {@link OutboxStatus#FAILED} and the partition transitions to
  * {@code BLOCKED} without consuming remaining automatic retries; {@code retry_count} remains
- * unchanged.
+ * unchanged. A non-{@link StackOverflowError} {@link VirtualMachineError} (top-level or in the
+ * cause chain) takes precedence over {@link NonRetryableEventException}, following normal retry
+ * progression (6 total attempts) and rethrowing the {@link VirtualMachineError} post-commit.
  */
 public class OutboxRelay {
 
@@ -306,9 +308,11 @@ public class OutboxRelay {
             eventPublisher.publish(claimed.event());
         } catch (Throwable ex) {
             publishError = ex;
-            if (ex instanceof VirtualMachineError vmError && !(ex instanceof StackOverflowError)) {
-                fatalError = vmError;
-            }
+            // Both top-level and cause-chain non-StackOverflowError VirtualMachineError (e.g., a
+            // transient OOM wrapped inside NonRetryableEventException) follow normal retry
+            // progression, commit retry/FAILED state in Tx1b, and rethrow the VirtualMachineError
+            // post-commit instead of immediately fast-failing and blocking the partition.
+            fatalError = findFatalVirtualMachineError(ex);
         }
 
         if (publishError == null) {
@@ -349,7 +353,7 @@ public class OutboxRelay {
                     claimed.event().partitionKey(),
                     claimed.event().aggregateId(),
                     claimed.event().eventType(),
-                    fatalError
+                    publishError
             );
             throw fatalError;
         }
@@ -572,7 +576,12 @@ public class OutboxRelay {
     }
 
     private PollOutcome handlePublishFailure(OutboxEvent event, Instant now, OffsetDateTime nowUtc, Throwable ex) {
-        NonRetryableEventException nonRetryable = findNonRetryableCause(ex);
+        // A transient OOM (or other non-StackOverflowError VirtualMachineError) wrapped inside
+        // NonRetryableEventException must follow normal retry progression instead of immediately
+        // failing and blocking the partition.
+        NonRetryableEventException nonRetryable = findFatalVirtualMachineError(ex) != null
+                ? null
+                : findNonRetryableCause(ex);
         if (nonRetryable != null) {
             String errorMessage = formatError(nonRetryable);
             jdbcTemplate.update(
@@ -688,6 +697,18 @@ public class OutboxRelay {
      */
     protected void beforeMarkPublished(OutboxEvent event) {
         // No-op in production
+    }
+
+    private static VirtualMachineError findFatalVirtualMachineError(Throwable ex) {
+        Set<Throwable> visited = Collections.newSetFromMap(new IdentityHashMap<>());
+        Throwable current = ex;
+        while (current != null && visited.add(current)) {
+            if (current instanceof VirtualMachineError vmError && !(current instanceof StackOverflowError)) {
+                return vmError;
+            }
+            current = current.getCause();
+        }
+        return null;
     }
 
     private static NonRetryableEventException findNonRetryableCause(Throwable ex) {
