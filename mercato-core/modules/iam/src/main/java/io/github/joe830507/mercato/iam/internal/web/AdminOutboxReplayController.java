@@ -5,12 +5,17 @@ import io.github.joe830507.mercato.iam.api.AuditLogEntry;
 import io.github.joe830507.mercato.iam.api.AuditLogWriter;
 import io.github.joe830507.mercato.iam.api.AuthenticatedActor;
 import io.github.joe830507.mercato.iam.internal.outbox.AdminOutboxReplayService;
+import io.github.joe830507.mercato.iam.internal.security.MercatoAccessDeniedHandler;
 import io.github.joe830507.mercato.libs.outbox.OutboxEvent;
 import io.github.joe830507.mercato.libs.outbox.OutboxEventNotFoundException;
 import io.github.joe830507.mercato.libs.outbox.OutboxFailedEventQuery;
 import io.github.joe830507.mercato.libs.outbox.OutboxReplayNotAllowedException;
 import io.github.joe830507.mercato.libs.outbox.OutboxStatus;
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.MeterRegistry;
+import java.nio.charset.StandardCharsets;
 import java.time.Instant;
+import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -29,7 +34,8 @@ import org.springframework.web.bind.annotation.RestController;
 /**
  * Staff Admin endpoints for inspecting and manually replaying outbox events:
  * <ul>
- *     <li>{@code GET /api/v1/admin/outbox/events?status=FAILED}: accessible to {@code ADMIN} and {@code OPERATOR}.</li>
+ *     <li>{@code GET /api/v1/admin/outbox/events?status=FAILED}: accessible to {@code ADMIN} and {@code OPERATOR}
+ *         (newest-first cursor pagination, omits {@code payload}, rejects non-{@code FAILED} status with {@code 400}).</li>
  *     <li>{@code POST /api/v1/admin/outbox/{eventId}/replay}: strictly restricted to {@code ADMIN}.</li>
  * </ul>
  */
@@ -38,31 +44,48 @@ import org.springframework.web.bind.annotation.RestController;
 public class AdminOutboxReplayController {
 
     private static final Logger log = LoggerFactory.getLogger(AdminOutboxReplayController.class);
+    private static final String CURSOR_PREFIX = "seq:";
 
     private final AdminOutboxReplayService adminOutboxReplayService;
     private final OutboxFailedEventQuery outboxFailedEventQuery;
     private final AuditLogWriter auditLogWriter;
     private final ActorContext actorContext;
+    private final Counter auditWriteFailedCounter;
 
     public AdminOutboxReplayController(
             AdminOutboxReplayService adminOutboxReplayService,
             OutboxFailedEventQuery outboxFailedEventQuery,
             AuditLogWriter auditLogWriter,
-            ActorContext actorContext
+            ActorContext actorContext,
+            MeterRegistry meterRegistry
     ) {
         this.adminOutboxReplayService = Objects.requireNonNull(adminOutboxReplayService, "adminOutboxReplayService must not be null");
         this.outboxFailedEventQuery = Objects.requireNonNull(outboxFailedEventQuery, "outboxFailedEventQuery must not be null");
         this.auditLogWriter = Objects.requireNonNull(auditLogWriter, "auditLogWriter must not be null");
         this.actorContext = Objects.requireNonNull(actorContext, "actorContext must not be null");
+        Objects.requireNonNull(meterRegistry, "meterRegistry must not be null");
+        this.auditWriteFailedCounter = Counter.builder(MercatoAccessDeniedHandler.AUDIT_WRITE_FAILED_METRIC)
+                .description("Total number of failed audit log writes")
+                .register(meterRegistry);
     }
 
     @GetMapping("/events")
     @PreAuthorize("hasAnyRole('ADMIN', 'OPERATOR')")
-    public List<OutboxEventSummary> listEvents(
-            @RequestParam(defaultValue = "FAILED") OutboxStatus status,
-            @RequestParam(defaultValue = "50") int limit
+    public OutboxEventPageResponse listEvents(
+            @RequestParam(required = false) String status,
+            @RequestParam(defaultValue = "20") int limit,
+            @RequestParam(required = false) String cursor
     ) {
-        return outboxFailedEventQuery.findByStatus(status, limit).stream()
+        if (!OutboxStatus.FAILED.name().equals(status)) {
+            throw new IllegalArgumentException("status query parameter must be FAILED");
+        }
+        if (limit < 1 || limit > OutboxFailedEventQuery.MAX_LIMIT) {
+            throw new IllegalArgumentException("limit must be between 1 and " + OutboxFailedEventQuery.MAX_LIMIT);
+        }
+        Long beforeSequenceId = decodeCursor(cursor);
+
+        OutboxFailedEventQuery.FailedEventPage page = outboxFailedEventQuery.findFailedEvents(beforeSequenceId, limit);
+        List<OutboxEventSummary> items = page.items().stream()
                 .map(event -> new OutboxEventSummary(
                         event.eventId(),
                         event.sequenceId(),
@@ -78,6 +101,11 @@ public class AdminOutboxReplayController {
                         event.nextRetryAt()
                 ))
                 .toList();
+
+        String nextCursor = page.nextCursorSequenceId() != null
+                ? encodeCursor(page.nextCursorSequenceId())
+                : null;
+        return new OutboxEventPageResponse(items, nextCursor, page.hasMore());
     }
 
     @PostMapping("/{eventId}/replay")
@@ -134,6 +162,7 @@ public class AdminOutboxReplayController {
                     .build();
             auditLogWriter.recordDenied(deniedEntry);
         } catch (RuntimeException auditEx) {
+            auditWriteFailedCounter.increment();
             log.error(
                     "AUDIT_WRITE_FAILURE: failed to persist DENIED audit log for outbox replay eventId={} (actor={}, correlationId={})",
                     eventId,
@@ -141,6 +170,30 @@ public class AdminOutboxReplayController {
                     actor.correlationId(),
                     auditEx
             );
+        }
+    }
+
+    private static String encodeCursor(long sequenceId) {
+        return Base64.getUrlEncoder().withoutPadding()
+                .encodeToString((CURSOR_PREFIX + sequenceId).getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static Long decodeCursor(String cursor) {
+        if (cursor == null || cursor.isBlank()) {
+            return null;
+        }
+        try {
+            String decoded = new String(Base64.getUrlDecoder().decode(cursor), StandardCharsets.UTF_8);
+            if (!decoded.startsWith(CURSOR_PREFIX)) {
+                throw new IllegalArgumentException("Invalid cursor format");
+            }
+            long seq = Long.parseLong(decoded.substring(CURSOR_PREFIX.length()));
+            if (seq < 1) {
+                throw new IllegalArgumentException("Invalid cursor sequence");
+            }
+            return seq;
+        } catch (IllegalArgumentException ex) {
+            throw new IllegalArgumentException("Invalid cursor", ex);
         }
     }
 
@@ -154,6 +207,13 @@ public class AdminOutboxReplayController {
             String status,
             int retryCount,
             Instant nextRetryAt
+    ) {
+    }
+
+    public record OutboxEventPageResponse(
+            List<OutboxEventSummary> items,
+            String nextCursor,
+            boolean hasMore
     ) {
     }
 

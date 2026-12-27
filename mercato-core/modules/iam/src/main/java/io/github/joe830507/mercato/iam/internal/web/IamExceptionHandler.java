@@ -44,8 +44,8 @@ public class IamExceptionHandler {
     ) {
         ProblemDetail problem = ProblemDetails.of(
                 HttpStatus.NOT_FOUND,
-                "OUTBOX_EVENT_NOT_FOUND",
-                "Outbox Event Not Found",
+                "NOT_FOUND",
+                "Not Found",
                 ex.getMessage(),
                 CorrelationIdFilter.resolve(request),
                 Map.of("eventId", ex.getEventId().toString())
@@ -62,8 +62,8 @@ public class IamExceptionHandler {
     ) {
         ProblemDetail problem = ProblemDetails.of(
                 HttpStatus.CONFLICT,
-                "OUTBOX_REPLAY_NOT_ALLOWED",
-                "Outbox Replay Not Allowed",
+                "EVENT_NOT_FAILED",
+                "Event Not Failed",
                 ex.getMessage(),
                 CorrelationIdFilter.resolve(request),
                 Map.of(
@@ -76,6 +76,23 @@ public class IamExceptionHandler {
                 .body(problem);
     }
 
+    @ExceptionHandler(IllegalArgumentException.class)
+    public ResponseEntity<ProblemDetail> handleIllegalArgument(
+            IllegalArgumentException ex,
+            HttpServletRequest request
+    ) {
+        ProblemDetail problem = ProblemDetails.of(
+                HttpStatus.BAD_REQUEST,
+                "INVALID_REQUEST",
+                "Bad Request",
+                ex.getMessage(),
+                CorrelationIdFilter.resolve(request)
+        );
+        return ResponseEntity.status(HttpStatus.BAD_REQUEST)
+                .contentType(MediaType.APPLICATION_PROBLEM_JSON)
+                .body(problem);
+    }
+
     @ExceptionHandler(MethodArgumentTypeMismatchException.class)
     public ResponseEntity<ProblemDetail> handleTypeMismatch(
             MethodArgumentTypeMismatchException ex,
@@ -83,7 +100,7 @@ public class IamExceptionHandler {
     ) {
         ProblemDetail problem = ProblemDetails.of(
                 HttpStatus.BAD_REQUEST,
-                "INVALID_ARGUMENT",
+                "INVALID_REQUEST",
                 "Bad Request",
                 "Invalid parameter: " + ex.getName(),
                 CorrelationIdFilter.resolve(request),

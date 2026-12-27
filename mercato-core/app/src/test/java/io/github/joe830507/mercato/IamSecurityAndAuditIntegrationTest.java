@@ -17,7 +17,9 @@ import io.github.joe830507.mercato.iam.api.AuditOutcome;
 import io.github.joe830507.mercato.iam.api.AuthenticatedActor;
 import io.github.joe830507.mercato.iam.api.MercatoRole;
 import io.github.joe830507.mercato.iam.internal.outbox.AdminOutboxReplayService;
+import io.github.joe830507.mercato.iam.internal.security.CorrelationIdFilter;
 import io.github.joe830507.mercato.iam.internal.security.IamSecurityConfiguration;
+import io.github.joe830507.mercato.iam.internal.security.MercatoAccessDeniedHandler;
 import io.github.joe830507.mercato.iam.internal.security.MercatoAuthenticationEntryPoint;
 import io.github.joe830507.mercato.iam.internal.security.MercatoJwtDecoderRegistry;
 import io.github.joe830507.mercato.libs.eventenvelope.EventEnvelope;
@@ -28,22 +30,27 @@ import io.github.joe830507.mercato.libs.outbox.OutboxStatus;
 import io.github.joe830507.mercato.libs.outbox.OutboxWriter;
 import io.github.joe830507.mercato.libs.testsupport.MercatoContainers;
 import io.micrometer.core.instrument.MeterRegistry;
+import java.io.IOException;
 import java.net.URI;
+import java.net.URLEncoder;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.security.interfaces.RSAPrivateKey;
 import java.security.interfaces.RSAPublicKey;
 import java.time.Clock;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Date;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -53,7 +60,11 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Primary;
 import org.springframework.dao.DataAccessException;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.mock.web.MockHttpServletResponse;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
+import org.springframework.security.oauth2.jwt.JwtException;
 import org.springframework.security.oauth2.jwt.NimbusJwtDecoder;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
@@ -91,6 +102,7 @@ class IamSecurityAndAuditIntegrationTest {
     private static final KeyPair BUYER_KEY_PAIR = generateRsaKeyPair();
     private static final KeyPair STAFF_KEY_PAIR = generateRsaKeyPair();
     private static final KeyPair UNTRUSTED_KEY_PAIR = generateRsaKeyPair();
+    private static final AtomicBoolean SIMULATE_JWKS_UNAVAILABLE = new AtomicBoolean(false);
 
     @Container
     static final PostgreSQLContainer POSTGRES = MercatoContainers.newPostgresContainer();
@@ -124,10 +136,19 @@ class IamSecurityAndAuditIntegrationTest {
             );
 
             Map<String, JwtDecoder> decoders = Map.of(
-                    BUYER_ISSUER, buyerDecoder,
-                    STAFF_ISSUER, staffDecoder
+                    BUYER_ISSUER, wrapJwksFailureToggle(buyerDecoder),
+                    STAFF_ISSUER, wrapJwksFailureToggle(staffDecoder)
             );
             return issuer -> Optional.ofNullable(decoders.get(issuer));
+        }
+
+        private static JwtDecoder wrapJwksFailureToggle(JwtDecoder delegate) {
+            return token -> {
+                if (SIMULATE_JWKS_UNAVAILABLE.get()) {
+                    throw new JwtException("Simulated JWKS endpoint outage", new IOException("Connection refused"));
+                }
+                return delegate.decode(token);
+            };
         }
     }
 
@@ -168,7 +189,7 @@ class IamSecurityAndAuditIntegrationTest {
             String corrId = "corr-unauth-" + UUID.randomUUID();
             HttpResponse<String> response = get(path, null, corrId);
             assertThat(response.statusCode()).as("GET %s without token", path).isEqualTo(401);
-            assertProblemDetail(response, 401, "UNAUTHORIZED", corrId);
+            assertProblemDetail(response, 401, "UNAUTHENTICATED", corrId);
             assertNoAuditLogForCorrelation(corrId);
         }
 
@@ -180,11 +201,70 @@ class IamSecurityAndAuditIntegrationTest {
                 replayCorr
         );
         assertThat(replayResponse.statusCode()).isEqualTo(401);
-        assertProblemDetail(replayResponse, 401, "UNAUTHORIZED", replayCorr);
+        assertProblemDetail(replayResponse, 401, "UNAUTHENTICATED", replayCorr);
         assertNoAuditLogForCorrelation(replayCorr);
 
         double failuresAfter = meterRegistry.counter(MercatoAuthenticationEntryPoint.AUTH_FAILURE_METRIC).count();
         assertThat(failuresAfter).isGreaterThanOrEqualTo(failuresBefore + 6.0);
+    }
+
+    @Test
+    void malformedCorrelationIdHeaderIsReplacedWithAutoGeneratedId() throws Exception {
+        String maliciousHeader = "bad header <script>alert(1)</script>";
+        HttpResponse<String> response = get("/api/v1/me", null, maliciousHeader);
+        assertThat(response.statusCode()).isEqualTo(401);
+
+        String responseCorr = response.headers().firstValue(CorrelationIdFilter.HEADER_NAME).orElse("");
+        assertThat(responseCorr)
+                .startsWith("req_")
+                .doesNotContain("<script>", " ");
+        assertThat(CorrelationIdFilter.isValid(responseCorr)).isTrue();
+        assertProblemDetail(response, 401, "UNAUTHENTICATED", responseCorr);
+    }
+
+    @Test
+    void jwksUnavailableReturns503ServiceUnavailableFailClosed() throws Exception {
+        String staffToken = signToken(STAFF_KEY_PAIR, STAFF_ISSUER, STAFF_AUDIENCE, "staff-503", List.of("ADMIN"), clock.instant().plusSeconds(300));
+        String corrId = "corr-jwks-503-" + UUID.randomUUID();
+
+        SIMULATE_JWKS_UNAVAILABLE.set(true);
+        try {
+            HttpResponse<String> response = get("/api/v1/admin/audit-logs", staffToken, corrId);
+            assertThat(response.statusCode()).isEqualTo(503);
+            assertProblemDetail(response, 503, "SERVICE_UNAVAILABLE", corrId);
+            assertNoAuditLogForCorrelation(corrId);
+        } finally {
+            SIMULATE_JWKS_UNAVAILABLE.set(false);
+        }
+    }
+
+    @Test
+    void tokenClockSkewToleranceIs30Seconds() throws Exception {
+        // Expired 15s ago -> within 30s skew tolerance -> accepted
+        String withinSkewToken = signToken(
+                BUYER_KEY_PAIR,
+                BUYER_ISSUER,
+                BUYER_AUDIENCE,
+                "buyer-skew-ok",
+                List.of("BUYER"),
+                clock.instant().minusSeconds(15)
+        );
+        HttpResponse<String> okResp = get("/api/v1/me", withinSkewToken, "corr-skew-ok");
+        assertThat(okResp.statusCode()).isEqualTo(200);
+
+        // Expired 45s ago -> beyond 30s skew tolerance -> rejected 401 UNAUTHENTICATED
+        String beyondSkewToken = signToken(
+                BUYER_KEY_PAIR,
+                BUYER_ISSUER,
+                BUYER_AUDIENCE,
+                "buyer-skew-expired",
+                List.of("BUYER"),
+                clock.instant().minusSeconds(45)
+        );
+        String expiredCorr = "corr-skew-expired-" + UUID.randomUUID();
+        HttpResponse<String> expiredResp = get("/api/v1/me", beyondSkewToken, expiredCorr);
+        assertThat(expiredResp.statusCode()).isEqualTo(401);
+        assertProblemDetail(expiredResp, 401, "UNAUTHENTICATED", expiredCorr);
     }
 
     @Test
@@ -272,32 +352,77 @@ class IamSecurityAndAuditIntegrationTest {
     }
 
     @Test
-    void staffOperatorCanQueryFailedOutboxAndAuditLogsButCannotReplayOutboxEvents() throws Exception {
+    void staffOperatorCanQueryFailedOutboxWithCursorPaginationWithoutPayloadButCannotReplay() throws Exception {
         String operatorToken = signToken(STAFF_KEY_PAIR, STAFF_ISSUER, STAFF_AUDIENCE, "staff-op-1", List.of("OPERATOR"), clock.instant().plusSeconds(300));
-        UUID failedEventId = insertOutboxEvent(OutboxStatus.FAILED);
+        UUID failed1 = insertOutboxEvent(OutboxStatus.FAILED);
+        UUID failed2 = insertOutboxEvent(OutboxStatus.FAILED);
+        UUID failed3 = insertOutboxEvent(OutboxStatus.FAILED);
 
         HttpResponse<String> auditListResp = get("/api/v1/admin/audit-logs?limit=5", operatorToken, "corr-op-audit-read");
         assertThat(auditListResp.statusCode()).isEqualTo(200);
 
-        HttpResponse<String> failedEventsResp = get("/api/v1/admin/outbox/events?status=FAILED&limit=50", operatorToken, "corr-op-outbox-list");
-        assertThat(failedEventsResp.statusCode()).isEqualTo(200);
-        assertThat(failedEventsResp.body()).contains(failedEventId.toString());
+        // Non-FAILED status or missing status or limit > 100 -> 400 INVALID_REQUEST
+        String badStatusCorr = "corr-bad-status-" + UUID.randomUUID();
+        HttpResponse<String> badStatusResp = get("/api/v1/admin/outbox/events?status=PENDING", operatorToken, badStatusCorr);
+        assertThat(badStatusResp.statusCode()).isEqualTo(400);
+        assertProblemDetail(badStatusResp, 400, "INVALID_REQUEST", badStatusCorr);
 
+        String missingStatusCorr = "corr-missing-status-" + UUID.randomUUID();
+        HttpResponse<String> missingStatusResp = get("/api/v1/admin/outbox/events", operatorToken, missingStatusCorr);
+        assertThat(missingStatusResp.statusCode()).isEqualTo(400);
+        assertProblemDetail(missingStatusResp, 400, "INVALID_REQUEST", missingStatusCorr);
+
+        String badLimitCorr = "corr-bad-limit-" + UUID.randomUUID();
+        HttpResponse<String> badLimitResp = get("/api/v1/admin/outbox/events?status=FAILED&limit=101", operatorToken, badLimitCorr);
+        assertThat(badLimitResp.statusCode()).isEqualTo(400);
+        assertProblemDetail(badLimitResp, 400, "INVALID_REQUEST", badLimitCorr);
+
+        // Cursor pagination newest-first without payload
+        HttpResponse<String> page1Resp = get("/api/v1/admin/outbox/events?status=FAILED&limit=2", operatorToken, "corr-op-page1");
+        assertThat(page1Resp.statusCode()).isEqualTo(200);
+        assertThat(page1Resp.body()).doesNotContain("\"payload\"");
+        JsonNode page1 = objectMapper.readTree(page1Resp.body());
+        assertThat(page1.get("items").size()).isEqualTo(2);
+        assertThat(page1.get("hasMore").asBoolean()).isTrue();
+        String nextCursor = page1.get("nextCursor").asText();
+        assertThat(nextCursor).isNotBlank();
+
+        long seq0 = page1.get("items").get(0).get("sequenceId").asLong();
+        long seq1 = page1.get("items").get(1).get("sequenceId").asLong();
+        assertThat(seq0).isGreaterThan(seq1);
+
+        HttpResponse<String> page2Resp = get(
+                "/api/v1/admin/outbox/events?status=FAILED&limit=2&cursor=" + URLEncoder.encode(nextCursor, StandardCharsets.UTF_8),
+                operatorToken,
+                "corr-op-page2"
+        );
+        assertThat(page2Resp.statusCode()).isEqualTo(200);
+        JsonNode page2 = objectMapper.readTree(page2Resp.body());
+        assertThat(page2.get("items").size()).isGreaterThanOrEqualTo(1);
+        long seq2 = page2.get("items").get(0).get("sequenceId").asLong();
+        assertThat(seq1).isGreaterThan(seq2);
+
+        List<String> collectedIds = new ArrayList<>();
+        page1.get("items").forEach(n -> collectedIds.add(n.get("eventId").asText()));
+        page2.get("items").forEach(n -> collectedIds.add(n.get("eventId").asText()));
+        assertThat(collectedIds).contains(failed3.toString(), failed2.toString(), failed1.toString());
+
+        // OPERATOR cannot replay -> 403 + DENIED audit
         String denyCorr = "corr-op-replay-deny-" + UUID.randomUUID();
         HttpResponse<String> replayResp = post(
-                "/api/v1/admin/outbox/" + failedEventId + "/replay",
+                "/api/v1/admin/outbox/" + failed3 + "/replay",
                 operatorToken,
                 "{\"reason\":\"operator tried replay\"}",
                 denyCorr
         );
         assertThat(replayResp.statusCode()).isEqualTo(403);
         assertProblemDetail(replayResp, 403, "FORBIDDEN", denyCorr);
-        assertDeniedAuditRecorded(denyCorr, "staff-op-1", "OPERATOR", "mercato-staff", "POST /api/v1/admin/outbox/" + failedEventId + "/replay");
+        assertDeniedAuditRecorded(denyCorr, "staff-op-1", "OPERATOR", "mercato-staff", "POST /api/v1/admin/outbox/" + failed3 + "/replay");
 
         String currentStatus = jdbcTemplate.queryForObject(
                 "SELECT status FROM mercato_outbox.outbox_events WHERE event_id = ?",
                 String.class,
-                failedEventId
+                failed3
         );
         assertThat(currentStatus).isEqualTo("FAILED");
     }
@@ -309,7 +434,7 @@ class IamSecurityAndAuditIntegrationTest {
 
         HttpResponse<String> listResp = get("/api/v1/admin/outbox/events?status=FAILED&limit=50", adminToken, "corr-admin-outbox-list");
         assertThat(listResp.statusCode()).isEqualTo(200);
-        assertThat(listResp.body()).contains(eventId.toString());
+        assertThat(listResp.body()).contains(eventId.toString()).doesNotContain("\"payload\"");
 
         String corrId = "corr-admin-replay-ok-" + UUID.randomUUID();
         HttpResponse<String> response = post(
@@ -355,7 +480,7 @@ class IamSecurityAndAuditIntegrationTest {
     }
 
     @Test
-    void staffAdminReplayReturns409And404ProblemDetailWithDeniedAuditRows() throws Exception {
+    void staffAdminReplayReturns409EventNotFailedAnd404NotFoundWithDeniedAuditRows() throws Exception {
         UUID pendingEventId = insertOutboxEvent(OutboxStatus.PENDING);
         String adminToken = signToken(STAFF_KEY_PAIR, STAFF_ISSUER, STAFF_AUDIENCE, "staff-admin-409", List.of("ADMIN"), clock.instant().plusSeconds(300));
 
@@ -367,7 +492,7 @@ class IamSecurityAndAuditIntegrationTest {
                 conflictCorr
         );
         assertThat(conflictResp.statusCode()).isEqualTo(409);
-        assertProblemDetail(conflictResp, 409, "OUTBOX_REPLAY_NOT_ALLOWED", conflictCorr);
+        assertProblemDetail(conflictResp, 409, "EVENT_NOT_FAILED", conflictCorr);
 
         List<Map<String, Object>> conflictAudits = jdbcTemplate.queryForList(
                 "SELECT outcome, resource_id FROM mercato_iam.audit_logs WHERE correlation_id = ?",
@@ -386,7 +511,7 @@ class IamSecurityAndAuditIntegrationTest {
                 missingCorr
         );
         assertThat(missingResp.statusCode()).isEqualTo(404);
-        assertProblemDetail(missingResp, 404, "OUTBOX_EVENT_NOT_FOUND", missingCorr);
+        assertProblemDetail(missingResp, 404, "NOT_FOUND", missingCorr);
 
         List<Map<String, Object>> missingAudits = jdbcTemplate.queryForList(
                 "SELECT outcome, resource_id FROM mercato_iam.audit_logs WHERE correlation_id = ?",
@@ -395,6 +520,39 @@ class IamSecurityAndAuditIntegrationTest {
         assertThat(missingAudits).hasSize(1);
         assertThat(missingAudits.getFirst().get("outcome")).isEqualTo("DENIED");
         assertThat(missingAudits.getFirst().get("resource_id")).isEqualTo(missingId.toString());
+    }
+
+    @Test
+    void auditWriteFailurePreservesRejectionAndIncrementsMercatoAuditWriteFailedTotal() throws Exception {
+        AuditLogWriter failingWriter = new AuditLogWriter() {
+            @Override
+            public AuditLogRecord recordSuccess(AuditLogEntry entry) {
+                throw new IllegalStateException("Simulated audit DB failure");
+            }
+
+            @Override
+            public AuditLogRecord recordDenied(AuditLogEntry entry) {
+                throw new IllegalStateException("Simulated audit DB failure");
+            }
+        };
+
+        double before = meterRegistry.counter(MercatoAccessDeniedHandler.AUDIT_WRITE_FAILED_METRIC).count();
+        MercatoAccessDeniedHandler handler = new MercatoAccessDeniedHandler(failingWriter, objectMapper, meterRegistry);
+
+        MockHttpServletRequest request = new MockHttpServletRequest("GET", "/api/v1/admin/audit-logs");
+        request.setAttribute(CorrelationIdFilter.REQUEST_ATTRIBUTE, "corr-audit-fail-test");
+        MockHttpServletResponse response = new MockHttpServletResponse();
+
+        handler.handle(request, response, new AccessDeniedException("denied"));
+
+        assertThat(response.getStatus()).isEqualTo(403);
+        assertThat(response.getContentType()).startsWith("application/problem+json");
+        JsonNode body = objectMapper.readTree(response.getContentAsString());
+        assertThat(body.get("code").asText()).isEqualTo("FORBIDDEN");
+        assertThat(body.get("correlationId").asText()).isEqualTo("corr-audit-fail-test");
+
+        double after = meterRegistry.counter(MercatoAccessDeniedHandler.AUDIT_WRITE_FAILED_METRIC).count();
+        assertThat(after).isEqualTo(before + 1.0);
     }
 
     @Test
@@ -507,7 +665,7 @@ class IamSecurityAndAuditIntegrationTest {
         String wrongIssCorr = "corr-wrong-iss-" + UUID.randomUUID();
         HttpResponse<String> wrongIssResp = get("/api/v1/admin/audit-logs", wrongIssuerToken, wrongIssCorr);
         assertThat(wrongIssResp.statusCode()).isEqualTo(401);
-        assertProblemDetail(wrongIssResp, 401, "UNAUTHORIZED", wrongIssCorr);
+        assertProblemDetail(wrongIssResp, 401, "UNAUTHENTICATED", wrongIssCorr);
         assertNoAuditLogForCorrelation(wrongIssCorr);
 
         String wrongAudToken = signToken(
@@ -521,7 +679,7 @@ class IamSecurityAndAuditIntegrationTest {
         String wrongAudCorr = "corr-wrong-aud-" + UUID.randomUUID();
         HttpResponse<String> wrongAudResp = get("/api/v1/admin/audit-logs", wrongAudToken, wrongAudCorr);
         assertThat(wrongAudResp.statusCode()).isEqualTo(401);
-        assertProblemDetail(wrongAudResp, 401, "UNAUTHORIZED", wrongAudCorr);
+        assertProblemDetail(wrongAudResp, 401, "UNAUTHENTICATED", wrongAudCorr);
         assertNoAuditLogForCorrelation(wrongAudCorr);
 
         String expiredToken = signToken(
@@ -535,7 +693,7 @@ class IamSecurityAndAuditIntegrationTest {
         String expiredCorr = "corr-expired-" + UUID.randomUUID();
         HttpResponse<String> expiredResp = get("/api/v1/admin/audit-logs", expiredToken, expiredCorr);
         assertThat(expiredResp.statusCode()).isEqualTo(401);
-        assertProblemDetail(expiredResp, 401, "UNAUTHORIZED", expiredCorr);
+        assertProblemDetail(expiredResp, 401, "UNAUTHENTICATED", expiredCorr);
         assertNoAuditLogForCorrelation(expiredCorr);
 
         // Signed with wrong private key for trusted issuer -> tampered signature
@@ -550,7 +708,7 @@ class IamSecurityAndAuditIntegrationTest {
         String tamperedCorr = "corr-tampered-" + UUID.randomUUID();
         HttpResponse<String> tamperedResp = get("/api/v1/admin/audit-logs", wrongKeyToken, tamperedCorr);
         assertThat(tamperedResp.statusCode()).isEqualTo(401);
-        assertProblemDetail(tamperedResp, 401, "UNAUTHORIZED", tamperedCorr);
+        assertProblemDetail(tamperedResp, 401, "UNAUTHENTICATED", tamperedCorr);
         assertNoAuditLogForCorrelation(tamperedCorr);
     }
 

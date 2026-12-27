@@ -4,6 +4,8 @@ import io.github.joe830507.mercato.iam.api.AuditLogEntry;
 import io.github.joe830507.mercato.iam.api.AuditLogWriter;
 import io.github.joe830507.mercato.iam.api.AuthenticatedActor;
 import io.github.joe830507.mercato.iam.internal.web.ProblemDetails;
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.MeterRegistry;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
@@ -25,18 +27,30 @@ import tools.jackson.databind.ObjectMapper;
  * Handles HTTP {@code 403 Forbidden} responses by persisting an independent {@code DENIED}
  * audit log entry via {@link AuditLogWriter#recordDenied(AuditLogEntry)} and returning an
  * RFC 9457 {@code application/problem+json} error. If audit persistence fails, the {@code 403}
- * rejection is preserved and a structured {@code ERROR} alert is logged.
+ * rejection is preserved, a structured {@code ERROR} alert is logged, and
+ * {@value #AUDIT_WRITE_FAILED_METRIC} is incremented.
  */
 public class MercatoAccessDeniedHandler implements AccessDeniedHandler {
+
+    public static final String AUDIT_WRITE_FAILED_METRIC = "mercato_audit_write_failed_total";
 
     private static final Logger log = LoggerFactory.getLogger(MercatoAccessDeniedHandler.class);
 
     private final AuditLogWriter auditLogWriter;
     private final ObjectMapper objectMapper;
+    private final Counter auditWriteFailedCounter;
 
-    public MercatoAccessDeniedHandler(AuditLogWriter auditLogWriter, ObjectMapper objectMapper) {
+    public MercatoAccessDeniedHandler(
+            AuditLogWriter auditLogWriter,
+            ObjectMapper objectMapper,
+            MeterRegistry meterRegistry
+    ) {
         this.auditLogWriter = Objects.requireNonNull(auditLogWriter, "auditLogWriter must not be null");
         this.objectMapper = Objects.requireNonNull(objectMapper, "objectMapper must not be null");
+        Objects.requireNonNull(meterRegistry, "meterRegistry must not be null");
+        this.auditWriteFailedCounter = Counter.builder(AUDIT_WRITE_FAILED_METRIC)
+                .description("Total number of failed audit log writes")
+                .register(meterRegistry);
     }
 
     @Override
@@ -80,6 +94,7 @@ public class MercatoAccessDeniedHandler implements AccessDeniedHandler {
                     .build();
             auditLogWriter.recordDenied(entry);
         } catch (RuntimeException ex) {
+            auditWriteFailedCounter.increment();
             log.error(
                     "AUDIT_WRITE_FAILURE: failed to persist DENIED audit log for {} {} (actor={}, correlationId={})",
                     method,

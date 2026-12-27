@@ -6,18 +6,21 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
 import java.util.UUID;
+import java.util.regex.Pattern;
 import org.slf4j.MDC;
 import org.springframework.web.filter.OncePerRequestFilter;
 
 /**
- * Ensures every HTTP request has a correlation ID in request attributes, response headers, and SLF4J MDC.
+ * Ensures every HTTP request has a validated correlation ID in request attributes, response headers,
+ * and SLF4J MDC. Untrusted or malformed incoming {@code X-Correlation-Id} headers are replaced
+ * with an auto-generated ID and never reflected back.
  */
 public class CorrelationIdFilter extends OncePerRequestFilter {
 
     public static final String HEADER_NAME = "X-Correlation-Id";
     public static final String REQUEST_ATTRIBUTE = CorrelationIdFilter.class.getName() + ".CORRELATION_ID";
     public static final String MDC_KEY = "correlation_id";
-    private static final int MAX_LENGTH = 128;
+    private static final Pattern VALID_PATTERN = Pattern.compile("^[A-Za-z0-9._-]{1,128}$");
 
     @Override
     protected void doFilterInternal(
@@ -26,7 +29,7 @@ public class CorrelationIdFilter extends OncePerRequestFilter {
             FilterChain filterChain
     ) throws ServletException, IOException {
         String incoming = request.getHeader(HEADER_NAME);
-        String correlationId = sanitizeOrGenerate(incoming);
+        String correlationId = validateOrGenerate(incoming);
 
         request.setAttribute(REQUEST_ATTRIBUTE, correlationId);
         response.setHeader(HEADER_NAME, correlationId);
@@ -41,29 +44,30 @@ public class CorrelationIdFilter extends OncePerRequestFilter {
     public static String resolve(HttpServletRequest request) {
         if (request != null) {
             Object attr = request.getAttribute(REQUEST_ATTRIBUTE);
-            if (attr instanceof String s && !s.isBlank()) {
+            if (attr instanceof String s && isValid(s)) {
                 return s;
             }
             String header = request.getHeader(HEADER_NAME);
-            if (header != null && !header.isBlank()) {
-                return sanitizeOrGenerate(header);
+            if (isValid(header)) {
+                return header;
             }
         }
         String mdc = MDC.get(MDC_KEY);
-        if (mdc != null && !mdc.isBlank()) {
+        if (isValid(mdc)) {
             return mdc;
         }
-        return "req_" + UUID.randomUUID();
+        return generate();
     }
 
-    private static String sanitizeOrGenerate(String raw) {
-        if (raw == null || raw.isBlank()) {
-            return "req_" + UUID.randomUUID();
-        }
-        String trimmed = raw.trim().replaceAll("[\\r\\n]", "");
-        if (trimmed.isEmpty()) {
-            return "req_" + UUID.randomUUID();
-        }
-        return trimmed.length() > MAX_LENGTH ? trimmed.substring(0, MAX_LENGTH) : trimmed;
+    public static boolean isValid(String candidate) {
+        return candidate != null && VALID_PATTERN.matcher(candidate).matches();
+    }
+
+    private static String validateOrGenerate(String raw) {
+        return isValid(raw) ? raw : generate();
+    }
+
+    private static String generate() {
+        return "req_" + UUID.randomUUID();
     }
 }

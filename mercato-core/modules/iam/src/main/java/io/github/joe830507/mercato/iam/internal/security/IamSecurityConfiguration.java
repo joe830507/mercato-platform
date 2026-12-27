@@ -5,7 +5,13 @@ import io.github.joe830507.mercato.iam.api.MercatoRole;
 import io.github.joe830507.mercato.libs.outbox.OutboxFailedEventQuery;
 import io.github.joe830507.mercato.libs.outbox.OutboxProperties;
 import io.micrometer.core.instrument.MeterRegistry;
+import jakarta.servlet.FilterChain;
+import jakarta.servlet.ServletException;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
+import java.io.IOException;
 import java.time.Clock;
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -18,6 +24,7 @@ import org.springframework.core.env.Environment;
 import org.springframework.core.env.Profiles;
 import org.springframework.http.HttpMethod;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
+import org.springframework.security.authentication.AuthenticationServiceException;
 import org.springframework.security.config.annotation.method.configuration.EnableMethodSecurity;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
@@ -31,8 +38,10 @@ import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.security.oauth2.jwt.JwtIssuerValidator;
 import org.springframework.security.oauth2.jwt.JwtTimestampValidator;
 import org.springframework.security.oauth2.jwt.NimbusJwtDecoder;
+import org.springframework.security.oauth2.server.resource.web.authentication.BearerTokenAuthenticationFilter;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.context.SecurityContextHolderFilter;
+import org.springframework.web.filter.OncePerRequestFilter;
 import tools.jackson.databind.ObjectMapper;
 
 /**
@@ -88,9 +97,10 @@ public class IamSecurityConfiguration {
     @Bean
     public MercatoAccessDeniedHandler mercatoAccessDeniedHandler(
             AuditLogWriter auditLogWriter,
-            ObjectMapper objectMapper
+            ObjectMapper objectMapper,
+            MeterRegistry meterRegistry
     ) {
-        return new MercatoAccessDeniedHandler(auditLogWriter, objectMapper);
+        return new MercatoAccessDeniedHandler(auditLogWriter, objectMapper, meterRegistry);
     }
 
     @Bean
@@ -109,6 +119,10 @@ public class IamSecurityConfiguration {
                 .csrf(AbstractHttpConfigurer::disable)
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .addFilterBefore(new CorrelationIdFilter(), SecurityContextHolderFilter.class)
+                .addFilterBefore(
+                        authenticationServiceExceptionFilter(authenticationEntryPoint),
+                        BearerTokenAuthenticationFilter.class
+                )
                 .authorizeHttpRequests(auth -> {
                     auth.requestMatchers("/actuator/health", "/actuator/health/**").permitAll();
                     auth.requestMatchers(HttpMethod.GET, "/api/v1/products/**", "/api/v1/search/**").permitAll();
@@ -154,7 +168,7 @@ public class IamSecurityConfiguration {
             throw new IllegalStateException("expectedAudience must be configured for JWT validation");
         }
 
-        JwtTimestampValidator timestampValidator = new JwtTimestampValidator();
+        JwtTimestampValidator timestampValidator = new JwtTimestampValidator(Duration.ofSeconds(30));
         timestampValidator.setClock(clock);
 
         OAuth2TokenValidator<Jwt> audienceValidator = jwt -> {
@@ -170,6 +184,27 @@ public class IamSecurityConfiguration {
         return new DelegatingOAuth2TokenValidator<>(
                 List.of(timestampValidator, new JwtIssuerValidator(issuerUri), audienceValidator)
         );
+    }
+
+    private static OncePerRequestFilter authenticationServiceExceptionFilter(
+            MercatoAuthenticationEntryPoint entryPoint
+    ) {
+        return new OncePerRequestFilter() {
+            @Override
+            protected void doFilterInternal(
+                    HttpServletRequest request,
+                    HttpServletResponse response,
+                    FilterChain filterChain
+            ) throws ServletException, IOException {
+                try {
+                    filterChain.doFilter(request, response);
+                } catch (AuthenticationServiceException ex) {
+                    if (!response.isCommitted()) {
+                        entryPoint.commence(request, response, ex);
+                    }
+                }
+            }
+        };
     }
 
     private static JwtDecoder buildJwkSetDecoder(IamSecurityProperties.RealmProperties realm, Clock clock) {
