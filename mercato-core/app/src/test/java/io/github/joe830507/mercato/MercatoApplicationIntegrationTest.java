@@ -3,6 +3,11 @@ package io.github.joe830507.mercato;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import io.github.joe830507.mercato.libs.eventenvelope.Money;
+import io.github.joe830507.mercato.libs.outbox.EventPublisher;
+import io.github.joe830507.mercato.libs.outbox.InboxGuard;
+import io.github.joe830507.mercato.libs.outbox.OutboxRelay;
+import io.github.joe830507.mercato.libs.outbox.OutboxReplayService;
+import io.github.joe830507.mercato.libs.outbox.OutboxWriter;
 import io.github.joe830507.mercato.libs.testsupport.MercatoContainers;
 import io.opentelemetry.api.OpenTelemetry;
 import java.net.URI;
@@ -34,6 +39,7 @@ import tools.jackson.databind.ObjectMapper;
 @SpringBootTest(
         webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
         properties = {
+                "mercato.outbox.relay-scheduling-enabled=false",
                 "management.otlp.metrics.export.enabled=false",
                 "management.tracing.export.otlp.enabled=false",
                 "management.opentelemetry.logging.export.otlp.enabled=false"
@@ -82,6 +88,21 @@ class MercatoApplicationIntegrationTest {
 
     @Autowired
     private ConfigurableListableBeanFactory beanFactory;
+
+    @Autowired
+    private OutboxWriter outboxWriter;
+
+    @Autowired
+    private OutboxRelay outboxRelay;
+
+    @Autowired
+    private InboxGuard inboxGuard;
+
+    @Autowired
+    private OutboxReplayService outboxReplayService;
+
+    @Autowired
+    private EventPublisher eventPublisher;
 
     @Test
     void allDiscoveredModuleSchemasAndFlywayHistoriesExist() {
@@ -152,6 +173,26 @@ class MercatoApplicationIntegrationTest {
 
         stringRedisTemplate.opsForValue().set("mercato:smoke:key", "ok");
         assertThat(stringRedisTemplate.opsForValue().get("mercato:smoke:key")).isEqualTo("ok");
+    }
+
+    @Test
+    void outboxAutoConfigurationAndTablesInitializeCleanly() {
+        assertThat(outboxWriter).isNotNull();
+        assertThat(outboxRelay).isNotNull();
+        assertThat(inboxGuard).isNotNull();
+        assertThat(outboxReplayService).isNotNull();
+        assertThat(eventPublisher).isNotNull();
+
+        Integer outboxTables = jdbcTemplate.queryForObject(
+                """
+                SELECT COUNT(*)
+                FROM information_schema.tables
+                WHERE table_schema = 'mercato_outbox'
+                  AND table_name IN ('outbox_events', 'processed_events')
+                """,
+                Integer.class
+        );
+        assertThat(outboxTables).isEqualTo(2);
     }
 
     @Test

@@ -1,8 +1,12 @@
 package io.github.joe830507.mercato.libs.outbox;
 
 /**
- * Skeleton event publisher abstraction for P0a Item 1.
- * Transactional Outbox and Inbox implementation is deferred to P0a Item 2.
+ * Transport abstraction for delivering outbox events.
+ * P0a uses {@link InProcessEventPublisher}; P2 swaps in a Kafka/Redpanda adapter without
+ * changing callers, {@link OutboxWriter}, or {@link OutboxRelay}.
  */
+@FunctionalInterface
 public interface EventPublisher {
+
+    void publish(OutboxEvent event);
 }
