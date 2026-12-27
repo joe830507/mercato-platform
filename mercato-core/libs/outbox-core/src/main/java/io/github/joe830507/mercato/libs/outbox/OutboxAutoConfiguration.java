@@ -41,8 +41,11 @@ public class OutboxAutoConfiguration {
 
     @Bean
     @ConditionalOnMissingBean(EventPublisher.class)
-    public InProcessEventPublisher inProcessEventPublisher(PlatformTransactionManager transactionManager) {
-        return new InProcessEventPublisher(transactionManager);
+    public InProcessEventPublisher inProcessEventPublisher(
+            PlatformTransactionManager transactionManager,
+            NamedParameterJdbcTemplate jdbcTemplate
+    ) {
+        return new InProcessEventPublisher(transactionManager, jdbcTemplate);
     }
 
     @Bean

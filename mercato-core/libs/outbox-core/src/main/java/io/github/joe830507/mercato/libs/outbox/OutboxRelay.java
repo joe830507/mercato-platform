@@ -102,12 +102,9 @@ public class OutboxRelay {
                       WHERE earlier.topic = e.topic
                         AND earlier.partition_key = e.partition_key
                         AND earlier.status IN ('PENDING', 'FAILED')
-                        AND (
-                            earlier.occurred_at < e.occurred_at
-                            OR (earlier.occurred_at = e.occurred_at AND earlier.sequence_id < e.sequence_id)
-                        )
+                        AND earlier.sequence_id < e.sequence_id
                   )
-                ORDER BY e.next_retry_at ASC, e.occurred_at ASC, e.sequence_id ASC
+                ORDER BY e.sequence_id ASC
                 LIMIT 1
                 FOR UPDATE OF e SKIP LOCKED
                 """.formatted(table, table);
@@ -186,7 +183,19 @@ public class OutboxRelay {
         OutboxEvent event = candidates.getFirst();
         try {
             eventPublisher.publish(event);
-        } catch (Exception ex) {
+        } catch (Throwable ex) {
+            if (ex instanceof VirtualMachineError vmError) {
+                log.error(
+                        "Fatal VirtualMachineError while publishing outbox event: "
+                                + "event_id={}, partition_key={}, aggregate_id={}, event_type={}",
+                        event.eventId(),
+                        event.partitionKey(),
+                        event.aggregateId(),
+                        event.eventType(),
+                        vmError
+                );
+                throw vmError;
+            }
             return handlePublishFailure(event, now, ex);
         }
 
@@ -202,7 +211,7 @@ public class OutboxRelay {
         return PollOutcome.PROCESSED;
     }
 
-    private PollOutcome handlePublishFailure(OutboxEvent event, Instant now, Exception ex) {
+    private PollOutcome handlePublishFailure(OutboxEvent event, Instant now, Throwable ex) {
         String errorMessage = formatError(ex);
         if (event.retryCount() >= properties.getMaxAutoRetries()) {
             MapSqlParameterSource params = new MapSqlParameterSource()
@@ -267,11 +276,14 @@ public class OutboxRelay {
         // No-op in production
     }
 
-    private static String formatError(Exception ex) {
-        String message = ex.getMessage();
-        String combined = (message == null || message.isBlank())
-                ? ex.getClass().getName()
-                : ex.getClass().getSimpleName() + ": " + message;
+    private static String formatError(Throwable ex) {
+        String rawMessage = ex.getMessage();
+        String sanitizedMessage = rawMessage == null ? null : rawMessage.replace("\u0000", "");
+        String className = ex.getClass().getSimpleName().replace("\u0000", "");
+        String fullClassName = ex.getClass().getName().replace("\u0000", "");
+        String combined = (sanitizedMessage == null || sanitizedMessage.isBlank())
+                ? fullClassName
+                : className + ": " + sanitizedMessage;
         if (combined.length() > MAX_ERROR_LENGTH) {
             return combined.substring(0, MAX_ERROR_LENGTH);
         }

@@ -34,11 +34,11 @@ CREATE TABLE mercato_outbox.outbox_events (
 );
 
 CREATE INDEX idx_outbox_pending_poll
-    ON mercato_outbox.outbox_events (next_retry_at, occurred_at, sequence_id)
+    ON mercato_outbox.outbox_events (next_retry_at, sequence_id)
     WHERE status = 'PENDING';
 
 CREATE INDEX idx_outbox_partition_active
-    ON mercato_outbox.outbox_events (topic, partition_key, occurred_at, sequence_id)
+    ON mercato_outbox.outbox_events (topic, partition_key, sequence_id)
     WHERE status IN ('PENDING', 'FAILED');
 
 -- 2. Consumer side: Idempotent Inbox table

@@ -18,8 +18,18 @@ import tools.jackson.databind.ObjectMapper;
  * Writes domain event envelopes into {@code outbox_events} inside the caller's active PostgreSQL
  * transaction. Enforces {@link Propagation#MANDATORY} and verifies an active transaction so
  * business state changes and outbox writes always commit or roll back atomically.
+ *
+ * <p>Before inserting, acquires a transaction-scoped PostgreSQL advisory lock
+ * ({@code pg_advisory_xact_lock(hashtextextended(:lockKey, 0))}) keyed by {@code (topic, partition_key)}
+ * using a length-prefixed key ({@code topic.length() + ":" + topic + ":" + partitionKey}) so
+ * {@code sequence_id} allocation order strictly matches commit order per {@code (topic, partition_key)}.
+ * Callers emitting events for multiple distinct {@code (topic, partition_key)} pairs within a single
+ * transaction should emit them in a consistent order to avoid cross-lock deadlocks.
  */
 public class OutboxWriter {
+
+    private static final String ADVISORY_LOCK_SQL =
+            "SELECT pg_advisory_xact_lock(hashtextextended(:lockKey, 0))";
 
     private final NamedParameterJdbcTemplate jdbcTemplate;
     private final ObjectMapper objectMapper;
@@ -97,6 +107,13 @@ public class OutboxWriter {
             throw new IllegalArgumentException("topic must not be null or blank");
         }
         Objects.requireNonNull(envelope, "envelope must not be null");
+
+        String lockKey = topic.length() + ":" + topic + ":" + envelope.partitionKey();
+        jdbcTemplate.query(
+                ADVISORY_LOCK_SQL,
+                new MapSqlParameterSource("lockKey", lockKey),
+                rs -> null
+        );
 
         Instant now = clock.instant();
         String payloadJson = objectMapper.writeValueAsString(envelope);
