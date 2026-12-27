@@ -1,7 +1,7 @@
 # `mercato` P0a 測試計畫
 
 > **狀態**：已經 Tech Lead 審閱，並依 v1.2 更新。16 個情境尚未執行。
-> **依據**：[`mercato.md`](mercato.md) v1.2 第六、八、十、十一節。兩者不一致時以 `mercato.md` 為準。
+> **依據**：[`mercato.md`](mercato.md) v1.2 第六、八、十、十一節；事件順序範圍與重新保留庫存依 v1.3（[PR #3](https://github.com/joe830507/mercato-platform/pull/3)，撰寫時尚未合併）。兩者不一致時以 `mercato.md` 為準。
 > **日期**：2026-12-27
 
 ## 一、範圍
@@ -69,5 +69,12 @@
 | 項目 | 驗收內容 |
 | ----- | ----- |
 | **1 專案骨架與 CI** | 一個指令啟動本機環境；故意寫一個跨模組違規，建置必須失敗；`dependency:tree` 沒有 2.x 的 `jackson-databind` 與 `jackson-core`（`jackson-annotations` 不在此限） |
-| **2 Outbox／Inbox** | 任意時點中斷不遺失；重送只生效一次；同一 checkout 保持順序；兩個實例同時輪詢仍成立。首次投遞加 5 次自動重試仍失敗轉 `FAILED`，遞增 `mercato_outbox_failed_total` 並寫 `ERROR` 日誌，同一 `partition_key` 的後續事件等待。人工重送只接受 `FAILED`，重設為 `PENDING`、`retry_count = 0`、`next_retry_at` 取自 `Clock`，Inbox 去重。重送 API 與審計紀錄在第 4 項驗收 |
-| **3 庫存** | 情境 1、4；`Commit`、`Release`、`CancelRestock` 亂序與重送後庫存仍正確（情境 A 的庫存部分） |
+| **2 Outbox／Inbox** | 任意時點中斷不遺失；重送只生效一次；同一 `topic`、同一 `partition_key` 保持順序；兩個實例同時輪詢仍成立。首次投遞加 5 次自動重試仍失敗轉 `FAILED`，遞增 `mercato_outbox_failed_total` 並寫 `ERROR` 日誌，同一 `topic`、同一 `partition_key` 的後續事件等待。指標要掛在應用程式的 `MeterRegistry` 上。另含下方 O1、O2。人工重送只接受 `FAILED`，重設為 `PENDING`、`retry_count = 0`、`next_retry_at` 取自 `Clock`，Inbox 去重。重送 API 與審計紀錄在第 4 項驗收 |
+| **3 庫存** | 情境 1、4；`Commit`、`Release`、`CancelRestock` 亂序與重送後庫存仍正確（情境 A 的庫存部分）；`ReReserveAndCommit` 在 `RELEASED`（有貨轉 `COMMITTED`，缺貨回報且狀態不變）、`HELD`（轉 `COMMITTED`，遲到的 `Release` 不生效）、`COMMITTED`（回成功、不重扣）、`CANCELLED_RESTOCKED`（拒絕）四種狀態的結果 |
+
+### 第 2 項固定案例
+
+| # | 案例 | 步驟 | 通過條件 |
+| ----- | ----- | ----- | ----- |
+| O1 | 付款事件失敗不擋訂單事件 | 讓某筆結帳的付款事件重試超限轉 `FAILED`，再寫入同一 `checkoutId` 的訂單事件與下一筆付款事件 | 訂單事件正常送出且只生效一次；下一筆付款事件維持 `PENDING`；重送 `FAILED` 事件後，付款事件依序送出 |
+| O2 | 消費者拋出例外 | 消費者使用預設傳播行為（`REQUIRED`）的 `@Transactional`，寫入業務資料後拋出 `RuntimeException`；直接驅動 Relay，測試不另外包交易 | 消費者的業務資料與 Inbox 紀錄回滾；`retry_count`、`next_retry_at`、`last_error` 有保存；未到 `next_retry_at` 不重送；首次加 5 次重試後轉 `FAILED`、指標加 1，之後不再呼叫消費者 |
