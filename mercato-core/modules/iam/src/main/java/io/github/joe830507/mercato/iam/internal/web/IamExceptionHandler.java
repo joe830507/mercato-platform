@@ -1,15 +1,28 @@
 package io.github.joe830507.mercato.iam.internal.web;
 
+import io.github.joe830507.mercato.iam.api.ActorContext;
+import io.github.joe830507.mercato.iam.api.AuditLogEntry;
+import io.github.joe830507.mercato.iam.api.AuditLogWriter;
+import io.github.joe830507.mercato.iam.api.AuthenticatedActor;
 import io.github.joe830507.mercato.iam.api.ResourceNotFoundException;
 import io.github.joe830507.mercato.iam.internal.security.CorrelationIdFilter;
+import io.github.joe830507.mercato.iam.internal.security.LogSanitizer;
+import io.github.joe830507.mercato.iam.internal.security.MercatoAccessDeniedHandler;
 import io.github.joe830507.mercato.libs.outbox.OutboxEventNotFoundException;
 import io.github.joe830507.mercato.libs.outbox.OutboxReplayNotAllowedException;
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.MeterRegistry;
 import jakarta.servlet.http.HttpServletRequest;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.Set;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.core.Ordered;
 import org.springframework.core.annotation.Order;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ProblemDetail;
@@ -17,21 +30,125 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.core.AuthenticationException;
+import org.springframework.web.HttpMediaTypeNotAcceptableException;
+import org.springframework.web.HttpMediaTypeNotSupportedException;
+import org.springframework.web.HttpRequestMethodNotSupportedException;
 import org.springframework.web.bind.MissingServletRequestParameterException;
+import org.springframework.web.bind.ServletRequestBindingException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
+import org.springframework.web.servlet.NoHandlerFoundException;
+import org.springframework.web.servlet.resource.NoResourceFoundException;
 
 /**
- * Translates exceptions into RFC 9457 {@code application/problem+json} responses so controller
- * errors return clean {@code 400}/{@code 404}/{@code 409}/{@code 500} payloads instead of
- * falling through to {@code /error}. Spring Security exceptions are rethrown untouched.
+ * Translates MVC and domain exceptions into RFC 9457 {@code application/problem+json} responses.
+ * Spring Security exceptions are rethrown untouched; authenticated admin {@code 404}/{@code 405}
+ * rejections are audited via {@link AuditLogWriter#recordDenied(AuditLogEntry)}.
  */
 @RestControllerAdvice
 @Order(Ordered.LOWEST_PRECEDENCE)
 public class IamExceptionHandler {
 
     private static final Logger log = LoggerFactory.getLogger(IamExceptionHandler.class);
+    private static final String ADMIN_PATH_PREFIX = "/api/v1/admin";
+
+    private final AuditLogWriter auditLogWriter;
+    private final ActorContext actorContext;
+    private final Counter auditWriteFailedCounter;
+
+    public IamExceptionHandler(
+            AuditLogWriter auditLogWriter,
+            ActorContext actorContext,
+            MeterRegistry meterRegistry
+    ) {
+        this.auditLogWriter = Objects.requireNonNull(auditLogWriter, "auditLogWriter must not be null");
+        this.actorContext = Objects.requireNonNull(actorContext, "actorContext must not be null");
+        Objects.requireNonNull(meterRegistry, "meterRegistry must not be null");
+        this.auditWriteFailedCounter = Counter.builder(MercatoAccessDeniedHandler.AUDIT_WRITE_FAILED_METRIC)
+                .description("Total number of failed audit log writes")
+                .register(meterRegistry);
+    }
+
+    @ExceptionHandler({NoResourceFoundException.class, NoHandlerFoundException.class})
+    public ResponseEntity<ProblemDetail> handleNotFound(
+            Exception ex,
+            HttpServletRequest request
+    ) {
+        String correlationId = CorrelationIdFilter.resolve(request);
+        recordAdminDeniedIfAuthenticated(request, correlationId, "HTTP_NOT_FOUND", "Endpoint not found");
+
+        ProblemDetail problem = ProblemDetails.of(
+                HttpStatus.NOT_FOUND,
+                "NOT_FOUND",
+                "Not Found",
+                "Resource not found",
+                correlationId
+        );
+        return ResponseEntity.status(HttpStatus.NOT_FOUND)
+                .contentType(MediaType.APPLICATION_PROBLEM_JSON)
+                .body(problem);
+    }
+
+    @ExceptionHandler(HttpRequestMethodNotSupportedException.class)
+    public ResponseEntity<ProblemDetail> handleMethodNotSupported(
+            HttpRequestMethodNotSupportedException ex,
+            HttpServletRequest request
+    ) {
+        String correlationId = CorrelationIdFilter.resolve(request);
+        recordAdminDeniedIfAuthenticated(request, correlationId, "HTTP_METHOD_NOT_ALLOWED", "HTTP method not allowed");
+
+        ProblemDetail problem = ProblemDetails.of(
+                HttpStatus.METHOD_NOT_ALLOWED,
+                "METHOD_NOT_ALLOWED",
+                "Method Not Allowed",
+                "HTTP method not supported for this endpoint",
+                correlationId
+        );
+        ResponseEntity.BodyBuilder builder = ResponseEntity.status(HttpStatus.METHOD_NOT_ALLOWED)
+                .contentType(MediaType.APPLICATION_PROBLEM_JSON);
+        Set<HttpMethod> supported = ex.getSupportedHttpMethods();
+        if (supported != null && !supported.isEmpty()) {
+            HttpHeaders headers = new HttpHeaders();
+            headers.setAllow(supported);
+            builder.headers(headers);
+        }
+        return builder.body(problem);
+    }
+
+    @ExceptionHandler(HttpMediaTypeNotSupportedException.class)
+    public ResponseEntity<ProblemDetail> handleMediaTypeNotSupported(
+            HttpMediaTypeNotSupportedException ex,
+            HttpServletRequest request
+    ) {
+        ProblemDetail problem = ProblemDetails.of(
+                HttpStatus.UNSUPPORTED_MEDIA_TYPE,
+                "UNSUPPORTED_MEDIA_TYPE",
+                "Unsupported Media Type",
+                "Unsupported Content-Type",
+                CorrelationIdFilter.resolve(request)
+        );
+        return ResponseEntity.status(HttpStatus.UNSUPPORTED_MEDIA_TYPE)
+                .contentType(MediaType.APPLICATION_PROBLEM_JSON)
+                .body(problem);
+    }
+
+    @ExceptionHandler(HttpMediaTypeNotAcceptableException.class)
+    public ResponseEntity<ProblemDetail> handleMediaTypeNotAcceptable(
+            HttpMediaTypeNotAcceptableException ex,
+            HttpServletRequest request
+    ) {
+        ProblemDetail problem = ProblemDetails.of(
+                HttpStatus.NOT_ACCEPTABLE,
+                "NOT_ACCEPTABLE",
+                "Not Acceptable",
+                "Requested media type is not acceptable",
+                CorrelationIdFilter.resolve(request)
+        );
+        return ResponseEntity.status(HttpStatus.NOT_ACCEPTABLE)
+                .contentType(MediaType.APPLICATION_PROBLEM_JSON)
+                .body(problem);
+    }
 
     @ExceptionHandler(ResourceNotFoundException.class)
     public ResponseEntity<ProblemDetail> handleResourceNotFound(
@@ -124,6 +241,23 @@ public class IamExceptionHandler {
                 .body(problem);
     }
 
+    @ExceptionHandler(ServletRequestBindingException.class)
+    public ResponseEntity<ProblemDetail> handleRequestBinding(
+            ServletRequestBindingException ex,
+            HttpServletRequest request
+    ) {
+        ProblemDetail problem = ProblemDetails.of(
+                HttpStatus.BAD_REQUEST,
+                "INVALID_REQUEST",
+                "Bad Request",
+                "Missing or invalid request parameter or header",
+                CorrelationIdFilter.resolve(request)
+        );
+        return ResponseEntity.status(HttpStatus.BAD_REQUEST)
+                .contentType(MediaType.APPLICATION_PROBLEM_JSON)
+                .body(problem);
+    }
+
     @ExceptionHandler(IllegalArgumentException.class)
     public ResponseEntity<ProblemDetail> handleIllegalArgument(
             IllegalArgumentException ex,
@@ -172,10 +306,10 @@ public class IamExceptionHandler {
 
         String correlationId = CorrelationIdFilter.resolve(request);
         log.error(
-                "Unhandled exception for {} {} (correlationId={})",
-                request.getMethod(),
-                request.getRequestURI(),
-                correlationId,
+                "Unhandled exception for {} {} (correlation_id={})",
+                LogSanitizer.sanitize(request.getMethod()),
+                LogSanitizer.sanitize(request.getRequestURI()),
+                LogSanitizer.sanitize(correlationId),
                 ex
         );
 
@@ -189,5 +323,46 @@ public class IamExceptionHandler {
         return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
                 .contentType(MediaType.APPLICATION_PROBLEM_JSON)
                 .body(problem);
+    }
+
+    private void recordAdminDeniedIfAuthenticated(
+            HttpServletRequest request,
+            String correlationId,
+            String action,
+            String reason
+    ) {
+        String uri = request.getRequestURI();
+        if (uri == null || !(uri.equals(ADMIN_PATH_PREFIX) || uri.startsWith(ADMIN_PATH_PREFIX + "/"))) {
+            return;
+        }
+        Optional<AuthenticatedActor> maybeActor = actorContext.currentActor();
+        if (maybeActor.isEmpty()) {
+            return;
+        }
+        AuthenticatedActor actor = maybeActor.get();
+        String method = request.getMethod() != null ? request.getMethod() : "UNKNOWN";
+        String boundedPath = uri.length() > 1024 ? uri.substring(0, 1024) : uri;
+        try {
+            AuditLogEntry entry = AuditLogEntry.builder()
+                    .actor(actor)
+                    .correlationId(correlationId)
+                    .action(action)
+                    .resourceType("http_endpoint")
+                    .resourceId(method + " " + boundedPath)
+                    .reason(reason)
+                    .metadata(Map.of("method", method, "path", boundedPath))
+                    .build();
+            auditLogWriter.recordDenied(entry);
+        } catch (RuntimeException auditEx) {
+            auditWriteFailedCounter.increment();
+            log.error(
+                    "AUDIT_WRITE_FAILURE: failed to persist DENIED audit log for {} {} (actor={}, correlation_id={})",
+                    LogSanitizer.sanitize(method),
+                    LogSanitizer.sanitize(boundedPath),
+                    LogSanitizer.sanitize(actor.subjectId()),
+                    LogSanitizer.sanitize(correlationId),
+                    auditEx
+            );
+        }
     }
 }

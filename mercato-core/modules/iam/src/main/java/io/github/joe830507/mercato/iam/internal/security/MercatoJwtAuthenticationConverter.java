@@ -19,6 +19,7 @@ import org.springframework.security.core.GrantedAuthority;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.oauth2.jwt.BadJwtException;
 import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.security.oauth2.server.resource.InvalidBearerTokenException;
 import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
 
 /**
@@ -49,8 +50,8 @@ public class MercatoJwtAuthenticationConverter implements Converter<Jwt, Abstrac
             throw new BadJwtException("Verified JWT is missing iss claim");
         }
         String subject = jwt.getSubject();
-        if (subject == null || subject.isBlank()) {
-            throw new BadJwtException("Verified JWT is missing sub claim");
+        if (subject == null || subject.isBlank() || containsUnsafeSubjectChars(subject)) {
+            throw new InvalidBearerTokenException("Verified JWT has missing or invalid sub claim");
         }
 
         ActorRealm realm = resolveRealm(issuer);
@@ -126,6 +127,16 @@ public class MercatoJwtAuthenticationConverter implements Converter<Jwt, Abstrac
                     .collect(Collectors.toUnmodifiableSet());
         }
         return Set.of();
+    }
+
+    private static boolean containsUnsafeSubjectChars(String subject) {
+        for (int i = 0; i < subject.length(); i++) {
+            char c = subject.charAt(i);
+            if (c == '\u0000' || c == '\r' || c == '\n') {
+                return true;
+            }
+        }
+        return false;
     }
 
     static String currentTraceId() {

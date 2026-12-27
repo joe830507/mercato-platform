@@ -5,6 +5,7 @@ import io.github.joe830507.mercato.iam.api.AuditLogEntry;
 import io.github.joe830507.mercato.iam.api.AuditLogWriter;
 import io.github.joe830507.mercato.iam.api.AuthenticatedActor;
 import io.github.joe830507.mercato.iam.internal.outbox.AdminOutboxReplayService;
+import io.github.joe830507.mercato.iam.internal.security.LogSanitizer;
 import io.github.joe830507.mercato.iam.internal.security.MercatoAccessDeniedHandler;
 import io.github.joe830507.mercato.libs.outbox.OutboxEvent;
 import io.github.joe830507.mercato.libs.outbox.OutboxEventNotFoundException;
@@ -74,18 +75,18 @@ public class AdminOutboxReplayController {
     @PreAuthorize("hasAnyRole('ADMIN', 'OPERATOR')")
     public OutboxEventPageResponse listEvents(
             @RequestParam(required = false) String status,
-            @RequestParam(defaultValue = "20") int limit,
+            @RequestParam(defaultValue = "20") int size,
             @RequestParam(required = false) String cursor
     ) {
         if (!OutboxStatus.FAILED.name().equals(status)) {
             throw new IllegalArgumentException("status query parameter must be FAILED");
         }
-        if (limit < 1 || limit > OutboxFailedEventQuery.MAX_LIMIT) {
-            throw new IllegalArgumentException("limit must be between 1 and " + OutboxFailedEventQuery.MAX_LIMIT);
+        if (size < 1 || size > OutboxFailedEventQuery.MAX_LIMIT) {
+            throw new IllegalArgumentException("size must be between 1 and " + OutboxFailedEventQuery.MAX_LIMIT);
         }
         Long beforeSequenceId = decodeCursor(cursor);
 
-        OutboxFailedEventQuery.FailedEventPage page = outboxFailedEventQuery.findFailedEvents(beforeSequenceId, limit);
+        OutboxFailedEventQuery.FailedEventPage page = outboxFailedEventQuery.findFailedEvents(beforeSequenceId, size);
         List<OutboxEventSummary> items = page.items().stream()
                 .map(event -> new OutboxEventSummary(
                         event.eventId(),
@@ -117,8 +118,13 @@ public class AdminOutboxReplayController {
     ) {
         AuthenticatedActor actor = actorContext.requireStaff();
         String reason = request != null ? request.reason() : null;
-        if (reason != null && reason.length() > MAX_REASON_LENGTH) {
-            throw new IllegalArgumentException("reason must not exceed " + MAX_REASON_LENGTH + " characters");
+        if (reason != null) {
+            if (reason.indexOf('\u0000') >= 0) {
+                throw new IllegalArgumentException("reason must not contain NUL characters");
+            }
+            if (reason.length() > MAX_REASON_LENGTH) {
+                throw new IllegalArgumentException("reason must not exceed " + MAX_REASON_LENGTH + " characters");
+            }
         }
         try {
             OutboxEvent replayed = adminOutboxReplayService.replayFailedEvent(eventId, actor, reason);
@@ -168,10 +174,10 @@ public class AdminOutboxReplayController {
         } catch (RuntimeException auditEx) {
             auditWriteFailedCounter.increment();
             log.error(
-                    "AUDIT_WRITE_FAILURE: failed to persist DENIED audit log for outbox replay eventId={} (actor={}, correlationId={})",
+                    "AUDIT_WRITE_FAILURE: failed to persist DENIED audit log for outbox replay eventId={} (actor={}, correlation_id={})",
                     eventId,
-                    actor.subjectId(),
-                    actor.correlationId(),
+                    LogSanitizer.sanitize(actor.subjectId()),
+                    LogSanitizer.sanitize(actor.correlationId()),
                     auditEx
             );
         }

@@ -19,6 +19,8 @@ import org.springframework.web.bind.annotation.RestController;
 @RequestMapping("/api/v1/admin/audit-logs")
 public class AdminAuditLogController {
 
+    private static final int MAX_PAGE_SIZE = 100;
+
     private final AuditLogRepository repository;
 
     public AdminAuditLogController(AuditLogRepository repository) {
@@ -32,8 +34,11 @@ public class AdminAuditLogController {
             @RequestParam(required = false) String resourceType,
             @RequestParam(required = false) String resourceId,
             @RequestParam(required = false) AuditOutcome outcome,
-            @RequestParam(defaultValue = "50") int limit
+            @RequestParam(defaultValue = "20") int size
     ) {
-        return repository.findRecent(actorId, resourceType, resourceId, outcome, limit);
+        if (size < 1 || size > MAX_PAGE_SIZE) {
+            throw new IllegalArgumentException("size must be between 1 and " + MAX_PAGE_SIZE);
+        }
+        return repository.findRecent(actorId, resourceType, resourceId, outcome, size);
     }
 }

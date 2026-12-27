@@ -103,11 +103,11 @@ public class MercatoAccessDeniedHandler implements AccessDeniedHandler {
         } catch (RuntimeException ex) {
             auditWriteFailedCounter.increment();
             log.error(
-                    "AUDIT_WRITE_FAILURE: failed to persist DENIED audit log for {} {} (actor={}, correlationId={})",
-                    method,
-                    boundedPath,
-                    actorId,
-                    correlationId,
+                    "AUDIT_WRITE_FAILURE: failed to persist DENIED audit log for {} {} (actor={}, correlation_id={})",
+                    LogSanitizer.sanitize(method),
+                    LogSanitizer.sanitize(boundedPath),
+                    LogSanitizer.sanitize(actorId),
+                    LogSanitizer.sanitize(correlationId),
                     ex
             );
         }

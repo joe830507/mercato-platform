@@ -3,6 +3,9 @@ package io.github.joe830507.mercato;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import com.nimbusds.jose.JOSEException;
 import com.nimbusds.jose.JWSAlgorithm;
 import com.nimbusds.jose.JWSHeader;
@@ -16,6 +19,8 @@ import io.github.joe830507.mercato.iam.api.AuditLogWriter;
 import io.github.joe830507.mercato.iam.api.AuditOutcome;
 import io.github.joe830507.mercato.iam.api.AuthenticatedActor;
 import io.github.joe830507.mercato.iam.api.MercatoRole;
+import io.github.joe830507.mercato.iam.internal.audit.AuditLogRepository;
+import io.github.joe830507.mercato.iam.internal.audit.DefaultAuditLogWriter;
 import io.github.joe830507.mercato.iam.internal.outbox.AdminOutboxReplayService;
 import io.github.joe830507.mercato.iam.internal.security.CorrelationIdFilter;
 import io.github.joe830507.mercato.iam.internal.security.IamSecurityConfiguration;
@@ -26,6 +31,7 @@ import io.github.joe830507.mercato.libs.eventenvelope.EventEnvelope;
 import io.github.joe830507.mercato.libs.eventenvelope.EventTopics;
 import io.github.joe830507.mercato.libs.eventenvelope.UuidV7Generator;
 import io.github.joe830507.mercato.libs.outbox.OutboxEvent;
+import io.github.joe830507.mercato.libs.outbox.OutboxReplayService;
 import io.github.joe830507.mercato.libs.outbox.OutboxStatus;
 import io.github.joe830507.mercato.libs.outbox.OutboxWriter;
 import io.github.joe830507.mercato.libs.testsupport.MercatoContainers;
@@ -52,6 +58,8 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.jupiter.api.Test;
+import org.mockito.Mockito;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.TestConfiguration;
@@ -59,6 +67,7 @@ import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Primary;
 import org.springframework.dao.DataAccessException;
+import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
@@ -184,6 +193,9 @@ class IamSecurityAndAuditIntegrationTest {
 
     @Autowired
     private OutboxWriter outboxWriter;
+
+    @Autowired
+    private OutboxReplayService outboxReplayService;
 
     @Autowired
     private AuditLogWriter auditLogWriter;
@@ -374,10 +386,10 @@ class IamSecurityAndAuditIntegrationTest {
         UUID failed2 = insertOutboxEvent(OutboxStatus.FAILED);
         UUID failed3 = insertOutboxEvent(OutboxStatus.FAILED);
 
-        HttpResponse<String> auditListResp = get("/api/v1/admin/audit-logs?limit=5", operatorToken, "corr-op-audit-read");
+        HttpResponse<String> auditListResp = get("/api/v1/admin/audit-logs?size=5", operatorToken, "corr-op-audit-read");
         assertThat(auditListResp.statusCode()).isEqualTo(200);
 
-        // Non-FAILED status or missing status or limit > 100 -> 400 INVALID_REQUEST
+        // Non-FAILED status or missing status or size > 100 or size <= 0 -> 400 INVALID_REQUEST
         String badStatusCorr = "corr-bad-status-" + UUID.randomUUID();
         HttpResponse<String> badStatusResp = get("/api/v1/admin/outbox/events?status=PENDING", operatorToken, badStatusCorr);
         assertThat(badStatusResp.statusCode()).isEqualTo(400);
@@ -388,13 +400,18 @@ class IamSecurityAndAuditIntegrationTest {
         assertThat(missingStatusResp.statusCode()).isEqualTo(400);
         assertProblemDetail(missingStatusResp, 400, "INVALID_REQUEST", missingStatusCorr);
 
-        String badLimitCorr = "corr-bad-limit-" + UUID.randomUUID();
-        HttpResponse<String> badLimitResp = get("/api/v1/admin/outbox/events?status=FAILED&limit=101", operatorToken, badLimitCorr);
-        assertThat(badLimitResp.statusCode()).isEqualTo(400);
-        assertProblemDetail(badLimitResp, 400, "INVALID_REQUEST", badLimitCorr);
+        String badSizeCorr = "corr-bad-size-" + UUID.randomUUID();
+        HttpResponse<String> badSizeResp = get("/api/v1/admin/outbox/events?status=FAILED&size=101", operatorToken, badSizeCorr);
+        assertThat(badSizeResp.statusCode()).isEqualTo(400);
+        assertProblemDetail(badSizeResp, 400, "INVALID_REQUEST", badSizeCorr);
+
+        String zeroAuditSizeCorr = "corr-zero-audit-size-" + UUID.randomUUID();
+        HttpResponse<String> zeroAuditSizeResp = get("/api/v1/admin/audit-logs?size=0", operatorToken, zeroAuditSizeCorr);
+        assertThat(zeroAuditSizeResp.statusCode()).isEqualTo(400);
+        assertProblemDetail(zeroAuditSizeResp, 400, "INVALID_REQUEST", zeroAuditSizeCorr);
 
         // Cursor pagination newest-first without payload
-        HttpResponse<String> page1Resp = get("/api/v1/admin/outbox/events?status=FAILED&limit=2", operatorToken, "corr-op-page1");
+        HttpResponse<String> page1Resp = get("/api/v1/admin/outbox/events?status=FAILED&size=2", operatorToken, "corr-op-page1");
         assertThat(page1Resp.statusCode()).isEqualTo(200);
         assertThat(page1Resp.body()).doesNotContain("\"payload\"");
         JsonNode page1 = objectMapper.readTree(page1Resp.body());
@@ -408,7 +425,7 @@ class IamSecurityAndAuditIntegrationTest {
         assertThat(seq0).isGreaterThan(seq1);
 
         HttpResponse<String> page2Resp = get(
-                "/api/v1/admin/outbox/events?status=FAILED&limit=2&cursor=" + URLEncoder.encode(nextCursor, StandardCharsets.UTF_8),
+                "/api/v1/admin/outbox/events?status=FAILED&size=2&cursor=" + URLEncoder.encode(nextCursor, StandardCharsets.UTF_8),
                 operatorToken,
                 "corr-op-page2"
         );
@@ -448,7 +465,7 @@ class IamSecurityAndAuditIntegrationTest {
         UUID eventId = insertOutboxEvent(OutboxStatus.FAILED);
         String adminToken = signToken(STAFF_KEY_PAIR, STAFF_ISSUER, STAFF_AUDIENCE, "staff-admin-replay", List.of("ADMIN"), clock.instant().plusSeconds(300));
 
-        HttpResponse<String> listResp = get("/api/v1/admin/outbox/events?status=FAILED&limit=50", adminToken, "corr-admin-outbox-list");
+        HttpResponse<String> listResp = get("/api/v1/admin/outbox/events?status=FAILED&size=50", adminToken, "corr-admin-outbox-list");
         assertThat(listResp.statusCode()).isEqualTo(200);
         assertThat(listResp.body()).contains(eventId.toString()).doesNotContain("\"payload\"");
 
@@ -649,6 +666,196 @@ class IamSecurityAndAuditIntegrationTest {
         HttpResponse<String> postResp = post("/actuator/health", null, "{}", postCorr);
         assertThat(postResp.statusCode()).isEqualTo(401);
         assertProblemDetail(postResp, 401, "UNAUTHENTICATED", postCorr);
+    }
+
+    @Test
+    void mvc4xxHandlersReturnCleanProblemDetailAndAuditAuthenticatedAdmin404And405() throws Exception {
+        // Anonymous public path miss -> 404 NOT_FOUND (not 500)
+        String anon404Corr = "corr-anon-404-" + UUID.randomUUID();
+        HttpResponse<String> anon404 = get("/api/v1/products/none", null, anon404Corr);
+        assertThat(anon404.statusCode()).isEqualTo(404);
+        assertProblemDetail(anon404, 404, "NOT_FOUND", anon404Corr);
+        assertNoAuditLogForCorrelation(anon404Corr);
+
+        // Authenticated OPERATOR hitting unknown admin path -> 404 NOT_FOUND + DENIED audit row
+        String operatorToken = signToken(STAFF_KEY_PAIR, STAFF_ISSUER, STAFF_AUDIENCE, "staff-op-404", List.of("OPERATOR"), clock.instant().plusSeconds(300));
+        String admin404Corr = "corr-admin-404-" + UUID.randomUUID();
+        HttpResponse<String> admin404 = get("/api/v1/admin/does-not-exist", operatorToken, admin404Corr);
+        assertThat(admin404.statusCode()).isEqualTo(404);
+        assertProblemDetail(admin404, 404, "NOT_FOUND", admin404Corr);
+        assertDeniedAuditRecorded(admin404Corr, "staff-op-404", "OPERATOR", "mercato-staff", "GET /api/v1/admin/does-not-exist");
+
+        // Wrong HTTP method on admin route -> 405 METHOD_NOT_ALLOWED + Allow header + DENIED audit row
+        String adminToken = signToken(STAFF_KEY_PAIR, STAFF_ISSUER, STAFF_AUDIENCE, "staff-admin-405", List.of("ADMIN"), clock.instant().plusSeconds(300));
+        String admin405Corr = "corr-admin-405-" + UUID.randomUUID();
+        HttpRequest deleteReq = HttpRequest.newBuilder()
+                .uri(URI.create("http://localhost:" + port + "/api/v1/admin/audit-logs"))
+                .header("X-Correlation-Id", admin405Corr)
+                .header("Authorization", "Bearer " + adminToken)
+                .DELETE()
+                .build();
+        HttpResponse<String> admin405 = httpClient.send(deleteReq, HttpResponse.BodyHandlers.ofString());
+        assertThat(admin405.statusCode()).isEqualTo(405);
+        assertThat(admin405.headers().firstValue("Allow")).isPresent();
+        assertProblemDetail(admin405, 405, "METHOD_NOT_ALLOWED", admin405Corr);
+        assertDeniedAuditRecorded(admin405Corr, "staff-admin-405", "ADMIN", "mercato-staff", "DELETE /api/v1/admin/audit-logs");
+
+        // Unsupported Content-Type -> 415 UNSUPPORTED_MEDIA_TYPE
+        String admin415Corr = "corr-admin-415-" + UUID.randomUUID();
+        HttpRequest textPost = HttpRequest.newBuilder()
+                .uri(URI.create("http://localhost:" + port + "/api/v1/admin/outbox/" + UUID.randomUUID() + "/replay"))
+                .header("X-Correlation-Id", admin415Corr)
+                .header("Authorization", "Bearer " + adminToken)
+                .header("Content-Type", "text/plain")
+                .POST(HttpRequest.BodyPublishers.ofString("plain text"))
+                .build();
+        HttpResponse<String> admin415 = httpClient.send(textPost, HttpResponse.BodyHandlers.ofString());
+        assertThat(admin415.statusCode()).isEqualTo(415);
+        assertProblemDetail(admin415, 415, "UNSUPPORTED_MEDIA_TYPE", admin415Corr);
+    }
+
+    @Test
+    void longJwtSubjectTruncatesCleanlyInAuditLogsAndNulInSubjectReturns401() throws Exception {
+        String longSub = "staff-" + "x".repeat(194);
+        String longSubToken = signToken(STAFF_KEY_PAIR, STAFF_ISSUER, STAFF_AUDIENCE, longSub, List.of("ADMIN"), clock.instant().plusSeconds(300));
+
+        // 200 replay with 200-char sub
+        UUID failedEventId = insertOutboxEvent(OutboxStatus.FAILED);
+        String okCorr = "corr-long-sub-200-" + UUID.randomUUID();
+        HttpResponse<String> okResp = post("/api/v1/admin/outbox/" + failedEventId + "/replay", longSubToken, "{\"reason\":\"ok\"}", okCorr);
+        assertThat(okResp.statusCode()).isEqualTo(200);
+        Map<String, Object> okAudit = jdbcTemplate.queryForMap(
+                "SELECT actor_id, outcome FROM mercato_iam.audit_logs WHERE correlation_id = ?", okCorr
+        );
+        assertThat(okAudit.get("actor_id").toString()).hasSize(128);
+        assertThat(okAudit.get("outcome")).isEqualTo("SUCCESS");
+
+        // 409 replay with 200-char sub
+        UUID pendingEventId = insertOutboxEvent(OutboxStatus.PENDING);
+        String conflictCorr = "corr-long-sub-409-" + UUID.randomUUID();
+        HttpResponse<String> conflictResp = post("/api/v1/admin/outbox/" + pendingEventId + "/replay", longSubToken, "{\"reason\":\"pending\"}", conflictCorr);
+        assertThat(conflictResp.statusCode()).isEqualTo(409);
+        assertProblemDetail(conflictResp, 409, "EVENT_NOT_FAILED", conflictCorr);
+        Map<String, Object> conflictAudit = jdbcTemplate.queryForMap(
+                "SELECT actor_id, outcome FROM mercato_iam.audit_logs WHERE correlation_id = ?", conflictCorr
+        );
+        assertThat(conflictAudit.get("actor_id").toString()).hasSize(128);
+        assertThat(conflictAudit.get("outcome")).isEqualTo("DENIED");
+
+        // 404 replay with 200-char sub
+        String missingCorr = "corr-long-sub-404-" + UUID.randomUUID();
+        HttpResponse<String> missingResp = post("/api/v1/admin/outbox/" + UUID.randomUUID() + "/replay", longSubToken, "{\"reason\":\"missing\"}", missingCorr);
+        assertThat(missingResp.statusCode()).isEqualTo(404);
+        assertProblemDetail(missingResp, 404, "NOT_FOUND", missingCorr);
+        Map<String, Object> missingAudit = jdbcTemplate.queryForMap(
+                "SELECT actor_id, outcome FROM mercato_iam.audit_logs WHERE correlation_id = ?", missingCorr
+        );
+        assertThat(missingAudit.get("actor_id").toString()).hasSize(128);
+        assertThat(missingAudit.get("outcome")).isEqualTo("DENIED");
+
+        // NUL byte in sub -> clean 401 UNAUTHENTICATED with zero audit rows
+        String nulSubToken = signToken(STAFF_KEY_PAIR, STAFF_ISSUER, STAFF_AUDIENCE, "bad\u0000sub", List.of("ADMIN"), clock.instant().plusSeconds(300));
+        String nulCorr = "corr-nul-sub-" + UUID.randomUUID();
+        HttpResponse<String> nulResp = get("/api/v1/admin/audit-logs", nulSubToken, nulCorr);
+        assertThat(nulResp.statusCode()).isEqualTo(401);
+        assertProblemDetail(nulResp, 401, "UNAUTHENTICATED", nulCorr);
+        assertNoAuditLogForCorrelation(nulCorr);
+    }
+
+    @Test
+    void replayReasonRejectsNulAndSanitizesCrlfWhileLoggingCorrelationId() throws Exception {
+        String adminToken = signToken(STAFF_KEY_PAIR, STAFF_ISSUER, STAFF_AUDIENCE, "staff-admin-log", List.of("ADMIN"), clock.instant().plusSeconds(300));
+        UUID failedEventId = insertOutboxEvent(OutboxStatus.FAILED);
+
+        // NUL in reason -> 400 INVALID_REQUEST
+        String nulReasonCorr = "corr-nul-reason-" + UUID.randomUUID();
+        HttpResponse<String> nulReasonResp = post(
+                "/api/v1/admin/outbox/" + failedEventId + "/replay",
+                adminToken,
+                "{\"reason\":\"bad\\u0000reason\"}",
+                nulReasonCorr
+        );
+        assertThat(nulReasonResp.statusCode()).isEqualTo(400);
+        assertProblemDetail(nulReasonResp, 400, "INVALID_REQUEST", nulReasonCorr);
+
+        // CRLF in reason -> 200, logs include correlation_id and contain zero raw CR/LF
+        Logger serviceLogger = (Logger) LoggerFactory.getLogger(AdminOutboxReplayService.class);
+        Logger outboxLogger = (Logger) LoggerFactory.getLogger(OutboxReplayService.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        serviceLogger.addAppender(appender);
+        outboxLogger.addAppender(appender);
+        try {
+            String crlfCorr = "corr-crlf-reason-" + UUID.randomUUID();
+            HttpResponse<String> crlfResp = post(
+                    "/api/v1/admin/outbox/" + failedEventId + "/replay",
+                    adminToken,
+                    "{\"reason\":\"line1\\r\\nFORGED_LOG=true\"}",
+                    crlfCorr
+            );
+            assertThat(crlfResp.statusCode()).isEqualTo(200);
+
+            List<String> messages = appender.list.stream()
+                    .map(ILoggingEvent::getFormattedMessage)
+                    .toList();
+            assertThat(messages).anySatisfy(msg ->
+                    assertThat(msg).contains("correlation_id=" + crlfCorr)
+            );
+            assertThat(messages).allSatisfy(msg ->
+                    assertThat(msg).doesNotContain("\r").doesNotContain("\n")
+            );
+        } finally {
+            serviceLogger.detachAppender(appender);
+            outboxLogger.detachAppender(appender);
+            appender.stop();
+        }
+    }
+
+    @Test
+    void firewallRejectedPathReturnsUnified400InvalidRequestProblemDetail() throws Exception {
+        String corrId = "corr-firewall-400-" + UUID.randomUUID();
+        HttpResponse<String> response = get("/api/v1/admin/audit-logs;jsessionid=1", null, corrId);
+        assertThat(response.statusCode()).isEqualTo(400);
+        assertProblemDetail(response, 400, "INVALID_REQUEST", corrId);
+        assertThat(response.body()).doesNotContain("<html", "jsessionid");
+    }
+
+    @Test
+    void recordSuccessFailureIncrementsMetricAndRollsBackOuterReplayTransaction() {
+        UUID failedEventId = insertOutboxEvent(OutboxStatus.FAILED);
+        AuditLogRepository failingRepo = Mockito.mock(AuditLogRepository.class);
+        Mockito.when(failingRepo.insert(
+                Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any(),
+                Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any(),
+                Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any()
+        )).thenThrow(new DataAccessResourceFailureException("Simulated audit DB outage"));
+
+        DefaultAuditLogWriter failingAuditWriter = new DefaultAuditLogWriter(failingRepo, objectMapper, clock, meterRegistry);
+        AdminOutboxReplayService failingReplayService = new AdminOutboxReplayService(outboxReplayService, failingAuditWriter);
+
+        double before = meterRegistry.counter(MercatoAccessDeniedHandler.AUDIT_WRITE_FAILED_METRIC).count();
+        AuthenticatedActor actor = new AuthenticatedActor(
+                "staff-admin-fail",
+                ActorRealm.STAFF,
+                Set.of(MercatoRole.ADMIN),
+                "corr-record-success-fail-" + UUID.randomUUID(),
+                null
+        );
+
+        TransactionTemplate txTemplate = new TransactionTemplate(transactionManager);
+        assertThatThrownBy(() -> txTemplate.executeWithoutResult(status ->
+                failingReplayService.replayFailedEvent(failedEventId, actor, "should rollback")
+        )).isInstanceOf(DataAccessResourceFailureException.class);
+
+        double after = meterRegistry.counter(MercatoAccessDeniedHandler.AUDIT_WRITE_FAILED_METRIC).count();
+        assertThat(after).isEqualTo(before + 1.0);
+
+        String eventStatus = jdbcTemplate.queryForObject(
+                "SELECT status FROM mercato_outbox.outbox_events WHERE event_id = ?",
+                String.class,
+                failedEventId
+        );
+        assertThat(eventStatus).isEqualTo("FAILED");
     }
 
     @Test

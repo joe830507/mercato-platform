@@ -41,6 +41,7 @@ import org.springframework.security.oauth2.jwt.NimbusJwtDecoder;
 import org.springframework.security.oauth2.server.resource.web.authentication.BearerTokenAuthenticationFilter;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.context.SecurityContextHolderFilter;
+import org.springframework.security.web.firewall.RequestRejectedHandler;
 import org.springframework.web.filter.OncePerRequestFilter;
 import tools.jackson.databind.ObjectMapper;
 
@@ -101,6 +102,12 @@ public class IamSecurityConfiguration {
             MeterRegistry meterRegistry
     ) {
         return new MercatoAccessDeniedHandler(auditLogWriter, objectMapper, meterRegistry);
+    }
+
+    @Bean
+    @ConditionalOnWebApplication(type = ConditionalOnWebApplication.Type.SERVLET)
+    public RequestRejectedHandler mercatoRequestRejectedHandler(ObjectMapper objectMapper) {
+        return new MercatoRequestRejectedHandler(objectMapper);
     }
 
     @Bean

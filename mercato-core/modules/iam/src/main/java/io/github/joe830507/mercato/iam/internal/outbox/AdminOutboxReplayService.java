@@ -3,12 +3,15 @@ package io.github.joe830507.mercato.iam.internal.outbox;
 import io.github.joe830507.mercato.iam.api.AuditLogEntry;
 import io.github.joe830507.mercato.iam.api.AuditLogWriter;
 import io.github.joe830507.mercato.iam.api.AuthenticatedActor;
+import io.github.joe830507.mercato.iam.internal.security.LogSanitizer;
 import io.github.joe830507.mercato.libs.outbox.OutboxEvent;
 import io.github.joe830507.mercato.libs.outbox.OutboxReplayService;
 import io.github.joe830507.mercato.libs.outbox.OutboxStatus;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -21,6 +24,8 @@ public class AdminOutboxReplayService {
 
     public static final String ACTION_OUTBOX_EVENT_REPLAY = "OUTBOX_EVENT_REPLAY";
     public static final String RESOURCE_TYPE_OUTBOX_EVENT = "outbox_event";
+
+    private static final Logger log = LoggerFactory.getLogger(AdminOutboxReplayService.class);
 
     private final OutboxReplayService outboxReplayService;
     private final AuditLogWriter auditLogWriter;
@@ -38,7 +43,9 @@ public class AdminOutboxReplayService {
         Objects.requireNonNull(eventId, "eventId must not be null");
         Objects.requireNonNull(actor, "actor must not be null");
 
-        OutboxEvent replayed = outboxReplayService.replay(eventId, actor.subjectId(), reason);
+        String safeActorId = LogSanitizer.sanitize(actor.subjectId());
+        String safeReason = LogSanitizer.sanitize(reason);
+        OutboxEvent replayed = outboxReplayService.replay(eventId, safeActorId, safeReason);
 
         AuditLogEntry auditEntry = AuditLogEntry.builder()
                 .actor(actor)
@@ -60,6 +67,15 @@ public class AdminOutboxReplayService {
                 .build();
 
         auditLogWriter.recordSuccess(auditEntry);
+
+        log.info(
+                "Admin outbox replay succeeded: event_id={}, actor_id={}, correlation_id={}, reason={}",
+                replayed.eventId(),
+                safeActorId,
+                LogSanitizer.sanitize(actor.correlationId()),
+                safeReason
+        );
+
         return replayed;
     }
 }
