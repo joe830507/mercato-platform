@@ -38,7 +38,7 @@
 | 領域模組（P0 單體內模組） | `iam`、`catalog`、`search`、`cart`、`inventory`、`ordering`、`payment` | 以純 Bounded Context 命名；P2 拆為獨立服務時才加 `-service` 後綴 |
 | 共用技術庫 | `io.github.<user>.mercato.libs.*` | 僅限橫切技術與純契約（`event-envelope`、`outbox-core`、`observability-starter`、`test-support`），禁止承載業務邏輯 |
 | PostgreSQL Schema | `mercato_<module>`（7 個領域 Schema）＋ `mercato_outbox`（P0a 基礎設施 Schema） | Schema-per-Module 隔離領域資料所有權；`mercato_outbox` 僅由 `libs/outbox-core` 獨佔管理 |
-| Kafka Topic（P2 起） | `mercato.<domain>.events.v1`、`mercato.<domain>.events.v1.dlq.<consumer>` | 以 `專案.領域.事件.版本` 隔離演進版本與消費者 DLQ |
+| Kafka Topic（P2 起） | `mercato.<domain>.events.v1`、`mercato.<domain>.commands.v1`、`mercato.<domain>.events.v1.dlq.<consumer>` | 以 `專案.領域.事件/指令.版本` 隔離演進版本、指令通道與消費者 DLQ |
 | Redis Key | `mercato:inv:sku:{skuId}:soldout`、`mercato:ratelimit:{scope}:{id}` | 冒號階層＋固定前綴，明確區分用途且不承載交易真相 |
 | 容器與 K8s Namespace | `ghcr.io/<user>/mercato-core:<ver>`、`mercato-local` / `mercato-staging` | 清楚區分映像版本與部署環境 |
 
@@ -73,7 +73,7 @@
 - **動態探索領域模組**：`ModuleBoundaryRules.discoverDomainModules(...)` 自動掃描 `io.github.<user>.mercato.*` 下排除 `libs`、`app`、`arch` 後的所有頂層套件，並驗證涵蓋 7 個基準模組（`BASELINE_DOMAIN_MODULES`）。未來新增第 8 個模組（例如 `promotion`）時不需手動修改測試清單即可自動納入約束。
 - **跨模組僅允許存取 `<module>.api..` 白名單**：`onlyApiPackageMayBeAccessedFromOutsideModule` 禁止任何外部模組依賴目標模組的根套件、`internal..` 或任何非 `api..` 子套件；配合 Spring Modulith（2.2.0）要求子套件明確標註 `@NamedInterface("api")` 才對外暴露。
 - **`libs` 嚴格白名單**：`libsMustOnlyDependOnLibsAndExternalClasses` 僅允許 `libs..` 依賴其他 `libs..` 或外部函式庫，徹底阻斷共用技術庫反向依賴任何既有或未來領域模組與 `app`。
-- **防循環依賴與 API 洩漏**：`noCyclesBetweenDomainModules` 禁止領域模組間形成依賴環；`domainApiMustNotDependOnInternal` 禁止任何模組的 `api..` 套件引用或洩漏 `internal..` 型別。
+- **防循環依賴與 API 洩漏**：`noCyclesBetweenDomainModules` 禁止領域模組間形成依賴環；`domainApiMustNotDependOnInternal` 禁止任何模組的 `api..` 套件引用或洩漏 `internal..` 型別。例如第 9 項的孤兒預留清理（Orphan Reservation Sweeper）由 `ordering` 發起並單向呼叫 `inventory.api`，嚴格避免 `inventory` 反向依賴 `ordering` 形成循環。
 - **Negative Fixture 自我驗證**：`ModuleArchitectureTest` 內建三組違規夾具測試（跨模組存取 `internal`、跨模組存取模組根套件、假想第 8 模組被 `libs` 反向依賴），確保規則本身不會因重構而意外失效。
 
 ### 4. 多賣家資料模型預留（`seller_id` 與 `checkout_id`）
@@ -87,9 +87,9 @@
 
 為滿足後台管理操作的合規稽核需求，同時嚴格維持 Schema-per-Module 與 `.api` 白名單邊界，跨模組審計採以下設計：
 
-- **資料所有權與不可竄改保護**：`iam` 模組獨佔擁有 `mercato_iam.audit_logs`，並於 PostgreSQL 資料庫層建立 `BEFORE UPDATE OR DELETE` 觸發器強制 append-only，防止審計紀錄遭應用程式誤改或刪除。其他模組嚴禁直接存取 `mercato_iam` Schema，僅能透過 `iam.api`（標註 `@NamedInterface("api")`）對外暴露的 `AuditLogWriter` 介面寫入。
+- **資料所有權與不可竄改保護**：`iam` 模組獨佔擁有 `mercato_iam.audit_logs`，並於 PostgreSQL 資料庫層建立觸發器強制 append-only，明確阻擋 **`UPDATE`、`DELETE` 與 `TRUNCATE`**（防範應用程式與一般資料庫使用者誤改、刪除或清空；此機制針對應用與 DB 使用者層級，不防範資料庫管理者／DBA superuser）。其他模組嚴禁直接存取 `mercato_iam` Schema，僅能透過 `iam.api`（標註 `@NamedInterface("api")`）對外暴露的 `AuditLogWriter` 介面寫入。
 - **成功異動（`AuditLogWriter.recordSuccess(...)`）**：宣告 `Propagation.MANDATORY`，強制加入呼叫方業務寫入的本地 ACID 交易，確保後台業務異動與審計紀錄原子提交或共同回滾——既不會發生業務成功卻漏記審計，也不會在業務失敗回滾後殘留虛假的成功紀錄。
-- **拒絕操作（`AuditLogWriter.recordDenied(...)`）**：宣告 `Propagation.REQUIRES_NEW`，供 403 `AccessDeniedHandler`（權限攔截，無外層交易）或 409 業務規則拒絕（外層交易可能回滾）使用，確保未授權或被拒絕的後台操作在無交易或呼叫端回滾的情況下仍能獨立落盤，保留完整安全稽核軌跡。
+- **拒絕操作（`AuditLogWriter.recordDenied(...)`）與未登入區隔**：已登入者被拒絕的後台操作（`403` 權限不足、`404` 資源不存在或無權存取、`409` 業務規則／狀態拒絕）透過宣告 `Propagation.REQUIRES_NEW` 的 `AuditLogWriter.recordDenied(...)` 獨立寫入 `DENIED` 審計紀錄，確保在無外層交易（如 `403` `AccessDeniedHandler`）或外層交易回滾（如 `409`）的情況下仍能獨立落盤（若審計寫入本身失敗，仍維持拒絕回應並告警）；未登入或 Token 無效的 `401` 則僅寫入結構化日誌與指標，不寫入審計表。
 
 ---
 
@@ -127,7 +127,7 @@
 
 - **CI 強制門檻**：每次 PR 與主幹推送皆執行 `./mvnw -B verify`（見 `.github/workflows/ci.yml`），涵蓋 `ModuleArchitectureTest` 全部規則、Spring Modulith `ApplicationModules.of(MercatoApplication.class).verify()` 與三組負向違規夾具測試。
 - **啟動驗證**：執行整合測試時驗證 `ModuleFlywayConfiguration` 自動建立 7 個 `mercato_*` Schema（以及 `mercato_outbox`）與各自獨立的 `flyway_schema_history`，且在 JPA 初始化前完成；同時驗證 `db/migration/` 根目錄檔案與 `db/migrations/` 複數目錄於展開式 Classpath 與 `jar:nested:` 情境皆會快速失敗。
-- **人工與批次驗收（P0a 第 1、4 項）**：於 `p0a-test-plan.md` 第六節驗證「故意寫入跨模組違規，建置必須失敗」；並於 P0a 第 4 項驗證 `mercato_iam.audit_logs` 的 append-only 觸發器、`AuditLogWriter.recordSuccess` 與業務交易同提交／同回滾，以及 `AuditLogWriter.recordDenied` 在 403／409 拒絕情境下獨立落盤。
+- **人工與批次驗收（P0a 第 1、4 項）**：於 `p0a-test-plan.md` 第六節驗證「故意寫入跨模組違規，建置必須失敗」；並於 P0a 第 4 項驗證 `mercato_iam.audit_logs` 的 append-only 觸發器阻擋 `UPDATE`／`DELETE`／`TRUNCATE`、`AuditLogWriter.recordSuccess` 與業務交易同提交／同回滾，以及已登入者 `403`／`404`／`409` 透過 `AuditLogWriter.recordDenied` 獨立落盤（未登入 `401` 僅寫日誌與指標）。
 
 ### 重新評估門檻
 

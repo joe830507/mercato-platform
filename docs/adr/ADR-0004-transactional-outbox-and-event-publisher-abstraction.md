@@ -46,7 +46,9 @@
     - `StackOverflowError` 視為可重試失敗，走正常退避重試直至 `FAILED` 而不向上重拋，避免卡死佇列或中斷排程。
     - 非 `StackOverflowError` 的致命 `VirtualMachineError`（例如 `OutOfMemoryError`）：先於交易內盡力執行 `handlePublishFailure()`，透過 `PollResult` 優先提交 `Tx1` 確保失敗計數或 `FAILED` 狀態落盤，接著在交易外遞增 `failedCounter` 後再向上重拋，兼顧資料不遺失與不吞掉 JVM 致命錯誤。
     - `formatError()` 主動剝除 `\u0000` 空字元（防止 PostgreSQL `TEXT` 欄位拒絕寫入）並截斷至 4,000 字元。
-  - **不可重試消費端錯誤（`NonRetryableEventException`，批次二）**：當消費者遇到無法透過重試自癒的永久性錯誤（如資料契約損毀、業務規則永久拒絕）時拋出 `NonRetryableEventException`，`OutboxRelay` 立即將事件轉為 `FAILED`（搭配分區標記 `BLOCKED`）並觸發告警，不再浪費 5 次自動重試。
+  - **不可重試消費端錯誤（`NonRetryableEventException`）與庫存指令業務拒絕之區隔（批次二）**：
+    - 在專屬指令 Topic（如 `mercato.inventory.commands.v1`）上，消費者遇到無法透過重試自癒的契約或格式錯誤——包含**不認得的事件類型、未知的 `schemaVersion` 或格式損毀的 Payload**——時拋出 `NonRetryableEventException`，`OutboxRelay` 立即將事件轉為 `FAILED`（同時將 `outbox_partitions.status` 標記為 `BLOCKED`）並觸發告警，不再浪費 5 次自動重試，待修正後可透過人工重送恢復（註：訂閱領域事件 Topic 的消費者遇到與自身無關的事件類型則安全略過）。
+    - 相對地，當 `mercato.inventory.commit_reservation` 指令命中已釋放（`RELEASED`）或找不到預留（`NOT_FOUND`）時，屬於狀態已分歧的業務拒絕，重送也不會改變結果（恢復須改走重新保留 `ReReserveAndCommit`）：消費者須**將該事件視為處理完成（不拋 `NonRetryableEventException`、不轉 `FAILED`）**，避免對同一 `checkoutId` 後續的 `mercato.inventory.cancel_restock` 造成 Head-of-Line 阻塞；同時寫入 `ERROR` 日誌、遞增 Prometheus 指標 `mercato_inventory_command_rejected_total` 並觸發告警，揭露訂單與庫存不一致。
 - **P2 演進**：導入 Kafka/Redpanda 時，只需新增 Kafka 版 `EventPublisher` 實作並抽換 Spring Bean，將 `eventId`、`eventType`、`schemaVersion`、`traceparent` 同步抄寫至 Kafka Message Headers，所有領域模組程式碼維持零修改。未來若 DB Polling 成為瓶頸，亦可平滑升級為 Debezium CDC 讀取 WAL。
 
 ### 3. CloudEvents 1.0 標準跨語言事件信封
@@ -82,18 +84,23 @@
     - `OutboxRelay`：僅於 `Tx1a`、`Tx1b` 短暫鎖定 `outbox_partitions`（**絕不取得 advisory lock**）。
     - `OutboxReplayService`：鎖定 `outbox_partitions` 並將 `BLOCKED` 翻回 `ACTIVE`（連同 `FAILED -> PENDING` 重設）。
     - **消費途中崩潰**：`lease_until` 依注入的 `Clock` 確定性過期後，由其他 Relay 實例自動重新認領；重複投遞由 `InboxGuard` 確保冪等；`Tx1b` 的 `lease_owner` fencing token 驗證防止遲來的舊實例覆寫已被接管的分區狀態。
-- **順序保證的精確邊界（P0a 與 P2 完全對齊）**：
-  - **保證範圍**：排序與分區皆以 `(topic, partition_key)` 為作用域，直接對應 P2 Kafka 的「單一 Topic 內單一 Partition 保序」語意（例如 `mercato.order.events.v1` 內對同一 `checkout_id` 發出的 `CommitReservation` 一定早於後續的 `CancelRestock`）。
-  - **避免跨 Topic 誤阻斷**：加上 `topic` 維度後，單一 Topic（例如 `payment`）的 `FAILED`／`BLOCKED` 事件不會對同一 `checkout_id` 的另一個 Topic（例如 `ordering`）造成 Head-of-Line 阻塞。
+- **順序保證的精確邊界（P0a 與 P2 完全對齊）與專屬庫存指令 Topic（`mercato.inventory.commands.v1`）**：
+  - **專屬庫存指令 Topic**：將庫存指令自領域事件 Topic `mercato.order.events.v1` 獨立拆出至 **`mercato.inventory.commands.v1`**（`partitionKey = checkoutId`，發布者 `ordering`，消費者 `inventory`），承載三種指令事件（`data` 皆為 `{ checkoutId }`，由訂單狀態轉換在同一本地交易寫出）：
+    - `mercato.inventory.commit_reservation`（訂單由待付款轉已付款）
+    - `mercato.inventory.release_reservation`（未付款的訂單逾時或取消）
+    - `mercato.inventory.cancel_restock`（已付款的訂單進入取消中）
+  - **拆分理由（隔離 Head-of-Line 阻塞）**：`mercato.order.events.v1` 由 `cart`、`payment` 及 P3 後的下游服務消費；將庫存指令隔離到專屬的 `mercato.inventory.commands.v1` 後，即使 `cart` 或其他下游消費者在 `mercato.order.events.v1` 上發生 `FAILED`／`BLOCKED`，也絕不會對同一 `checkoutId` 的庫存指令造成 Head-of-Line 阻塞。
+  - **保證範圍**：排序與分區皆以 `(topic, partition_key)` 為作用域，直接對應 P2 Kafka 的「單一 Topic 內單一 Partition 保序」語意（例如 `mercato.inventory.commands.v1` 內對同一 `checkoutId` 發出的 `mercato.inventory.commit_reservation` 一定早於後續的 `mercato.inventory.cancel_restock`）。
+  - **避免跨 Topic 誤阻斷**：加上 `topic` 維度後，單一 Topic（例如 `mercato.order.events.v1` 或 `mercato.payment.events.v1`）的 `FAILED`／`BLOCKED` 事件不會對同一 `checkoutId` 的另一個 Topic（例如 `mercato.inventory.commands.v1`）造成 Head-of-Line 阻塞。
   - **不保證跨模組／跨 Topic 順序**：無論是 P0a 共用表依 `(topic, partition_key)` 輪詢，或 P2 切換至 Kafka/Redpanda 的獨立 Topic，**跨模組／跨 Topic 之間絕不保證到達順序**。跨模組的一致性與最終收斂完全仰賴 **Order 單一本地交易狀態 CAS**、**消費端冪等 Inbox（`processed_events`）**，以及 **`inventory` 單向收斂狀態機**（見 [ADR-0005](ADR-0005-payment-expiry-cancel-arbitration-and-inventory-fsm.md)）。
 
 ### 5. `FAILED` 阻塞告警與兩階段人工重送交付
 
-- **失敗升級與告警**：每筆事件在首次投遞加上最多 **5 次自動重試**（可設定、採指數退避）仍失敗後，狀態轉為 `FAILED`，同時遞增 Prometheus 指標 `mercato_outbox_failed_total` 並輸出 `ERROR` 結構化日誌觸發告警。
+- **失敗升級與告警（P0a 告警定義）**：每筆事件在首次投遞加上最多 **5 次自動重試**（可設定、採指數退避）仍失敗後，狀態轉為 `FAILED`，同時遞增 Prometheus 指標 `mercato_outbox_failed_total` 並輸出 `ERROR` 結構化日誌觸發告警。在 P0a 階段，**告警**明確定義為：該筆 `ERROR` 日誌可在 Loki 查詢得到，且 Grafana 已配置依 `mercato_outbox_failed_total` 指標或 `FAILED` 筆數觸發的告警規則。
 - **刻意維持同 `(topic, partition_key)` 阻塞**：事件轉為 `FAILED` 後，同一 `(topic, partition_key)` 的後續事件持續等待而不跳過，以防止因果順序錯亂（不同 `topic` 或不同 `partition_key` 的事件完全不受影響）。
 - **兩階段重送交付**：
   1. **P0a 批次一（第 2 項）**：完成領域層人工重送邏輯——僅允許將 `FAILED` 狀態的事件重設為 `PENDING`、`retry_count = 0`，並由注入的 `Clock` 寫入新的 `next_retry_at`；任何重複投遞由消費端 Inbox 去重兜底。
-  2. **P0a 批次二（第 4 項）**：待 Keycloak 員工身份認證、RBAC 權限與後台審計紀錄就緒後，才正式對外開放 `POST /api/admin/outbox/{eventId}/replay`，避免未授權存取或缺乏操作軌跡。
+  2. **P0a 批次二（第 4 項）**：待 Keycloak 員工身份認證、RBAC 權限與後台審計紀錄就緒後，才正式對外開放 `GET /api/v1/admin/outbox/events?status=FAILED`（`ADMIN` 與 `OPERATOR` 皆可查詢）與 `POST /api/v1/admin/outbox/{eventId}/replay`（限 `ADMIN`；僅接受 `FAILED`，其他狀態回 `409`，不存在回 `404`），避免未授權存取或缺乏操作軌跡。
 
 ### 6. 全面注入 `Clock`，業務條件 SQL 禁止使用 `NOW()`
 
@@ -144,8 +151,8 @@
   - 驗證人工重送僅接受 `FAILED`、重設 `retry_count = 0` 與 `next_retry_at` 取自 `Clock`，且重送後 Inbox 正確去重。
 - **P0a 批次二 Outbox 強化與第 4 項驗收**：
   - 驗證 `V2` `outbox_partitions` 租約式三段短交易：在 5,000 筆受阻事件與過期統計下認領維持毫秒級（解除 `B1`）；消費者於 `Tx2` 寫入同 `(topic, partition_key)` 無死鎖；`Tx2` 當機後租約依 `Clock` 過期可被他實例接管，且舊實例以過期 `lease_owner` 寫回時遭 fencing 拒絕。
-  - 驗證 `NonRetryableEventException` 不耗費 5 次重試即轉為 `FAILED`／`BLOCKED` 並觸發告警。
-  - 驗證買家呼叫 `POST /api/admin/outbox/{eventId}/replay` 被拒絕（403 並寫入 `recordDenied` 審計），員工呼叫成功並寫入 `recordSuccess` 審計紀錄。
+  - 驗證 `mercato.inventory.commands.v1` 專屬指令通道隔離：`mercato.order.events.v1` 上 `cart` 等消費者 `FAILED` 不阻斷同一 `checkoutId` 的庫存指令；未知事件類型／版本／格式損毀拋出 `NonRetryableEventException` 不耗費 5 次重試即轉為 `FAILED`／`BLOCKED` 並觸發告警（Loki 可查得 `ERROR` 日誌且 Grafana 具備 `mercato_outbox_failed_total`／`FAILED` 筆數告警規則）；`mercato.inventory.commit_reservation` 命中 `RELEASED` 或 `NOT_FOUND` 時完成事件不阻塞後續 `cancel_restock`，並記錄 `ERROR` 日誌與遞增 `mercato_inventory_command_rejected_total`。
+  - 驗證重送與查詢 API 權限：買家呼叫 `POST /api/v1/admin/outbox/{eventId}/replay` 與 `OPERATOR` 呼叫皆回 `403` 並寫入 `DENIED` 審計，只有 `ADMIN` 呼叫成功並寫入 `recordSuccess` 審計紀錄（非 `FAILED` 回 `409`、不存在回 `404`）；`GET /api/v1/admin/outbox/events?status=FAILED` 則開放 `ADMIN` 與 `OPERATOR` 查詢。
 
 ### 重新評估門檻
 
