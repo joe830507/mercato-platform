@@ -1249,6 +1249,54 @@ class OutboxInboxIntegrationTest {
         assertThat(consumerInvocations.get()).isEqualTo(1);
     }
 
+    @Test
+    void nonRetryableExceptionWrappingOutOfMemoryErrorRetriesSixAttemptsBeforeFailed() {
+        OutboxEvent stored = writeInTx(
+                EventTopics.ORDER_EVENTS_V1,
+                sampleEnvelope("order", "ord_nr_oom", "chk_nr_oom", 1L, "mercato.order.created")
+        );
+
+        AtomicInteger consumerInvocations = new AtomicInteger(0);
+        TransactionTemplate requiredTx = new TransactionTemplate(txManager);
+        requiredTx.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRED);
+
+        InProcessEventPublisher publisher = new InProcessEventPublisher(txManager, namedJdbcTemplate);
+        publisher.subscribe(EventTopics.ORDER_EVENTS_V1, event -> requiredTx.executeWithoutResult(status ->
+                inboxGuard.executeOnce("nr-oom-consumer", event, () -> {
+                    consumerInvocations.incrementAndGet();
+                    throw new NonRetryableEventException("x", new OutOfMemoryError("transient"));
+                })
+        ));
+
+        OutboxRelay relay = new OutboxRelay(
+                namedJdbcTemplate, txManager, publisher, clock, meterRegistry, properties
+        );
+
+        // Must NOT fast-fail on attempt 1: retries through 1 initial + 5 auto-retries = 6 attempts,
+        // committing retry/FAILED state and rethrowing the cause-chain OutOfMemoryError post-commit on each attempt
+        for (int attempt = 1; attempt <= 6; attempt++) {
+            assertThatThrownBy(relay::pollOnce)
+                    .isInstanceOf(OutOfMemoryError.class)
+                    .hasMessageContaining("transient");
+            OutboxEvent row = loadEvent(stored.eventId());
+            if (attempt < 6) {
+                assertThat(row.status()).isEqualTo(OutboxStatus.PENDING);
+                assertThat(row.retryCount()).isEqualTo(attempt);
+                assertThat(row.lastError()).contains("transient");
+                assertThat(meterRegistry.get(OutboxRelay.FAILED_METRIC_NAME).counter().count()).isZero();
+                clock.set(row.nextRetryAt());
+            } else {
+                assertThat(row.status()).isEqualTo(OutboxStatus.FAILED);
+                assertThat(row.retryCount()).isEqualTo(5);
+                assertThat(row.lastError()).contains("transient");
+            }
+        }
+
+        assertThat(consumerInvocations.get()).isEqualTo(6);
+        assertThat(meterRegistry.get(OutboxRelay.FAILED_METRIC_NAME).counter().count()).isEqualTo(1.0);
+        assertThat(relay.pollOnce()).isZero();
+    }
+
     private OutboxEvent writeInTx(String topic, EventEnvelope<Map<String, String>> envelope) {
         return txTemplate.execute(status -> outboxWriter.write(topic, envelope));
     }
