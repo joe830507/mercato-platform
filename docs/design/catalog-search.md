@@ -155,6 +155,8 @@ Execution Time: 2.026 ms
 
 都不需登入。錯誤為 `application/problem+json`，附 `type`、`code`、`correlationId` 與 `details`，由 `iam` 的全域例外處理統一產生：`catalog` 以 `iam.api.ResourceNotFoundException` 表示找不到商品，`search` 不自行處理例外。
 
+P0a 沒有上傳功能，因此以 `spring.servlet.multipart.enabled=false` 關閉 multipart 解析。開啟時，任何人對任何 `GET` 路徑送出損壞的 multipart 內容，都會讓 Tomcat 的解析器丟出種類不定的執行期例外而回 500，無法逐一辨認。關閉後，`GET` 會忽略這類內容，只收 JSON 的 API 回 `415`。日後要做上傳時，須重新處理這個問題。
+
 | 路徑 | 說明 |
 | ----- | ----- |
 | `GET /api/v1/search/products` | 搜尋，參數見下表 |

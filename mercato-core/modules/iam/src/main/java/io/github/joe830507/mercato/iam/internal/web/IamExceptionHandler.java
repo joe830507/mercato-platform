@@ -38,7 +38,6 @@ import org.springframework.web.bind.ServletRequestBindingException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
-import org.springframework.web.multipart.MultipartException;
 import org.springframework.web.servlet.NoHandlerFoundException;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
 
@@ -59,11 +58,6 @@ public class IamExceptionHandler {
      */
     private static final String TOMCAT_INVALID_PARAMETER_EXCEPTION =
             "org.apache.tomcat.util.http.InvalidParameterException";
-    /** Tomcat's multipart parser; matched by name for the same reason. */
-    private static final String TOMCAT_MULTIPART_PACKAGE = "org.apache.tomcat.util.http.fileupload.";
-    /** Wraps any I/O error, including those of the server's own disk, so by itself it proves nothing. */
-    private static final String TOMCAT_MULTIPART_IO_EXCEPTION =
-            TOMCAT_MULTIPART_PACKAGE + "impl.IOFileUploadException";
 
     private final AuditLogWriter auditLogWriter;
     private final ActorContext actorContext;
@@ -318,10 +312,16 @@ public class IamExceptionHandler {
 
         String correlationId = CorrelationIdFilter.resolve(request);
         if (TOMCAT_INVALID_PARAMETER_EXCEPTION.equals(ex.getClass().getName())) {
-            return badRequest("Malformed request parameters", correlationId);
-        }
-        if (ex instanceof MultipartException multipartEx && isCausedByRequest(multipartEx)) {
-            return badRequest("Invalid multipart request", correlationId);
+            ProblemDetail problem = ProblemDetails.of(
+                    HttpStatus.BAD_REQUEST,
+                    "INVALID_REQUEST",
+                    "Bad Request",
+                    "Malformed request parameters",
+                    correlationId
+            );
+            return ResponseEntity.status(HttpStatus.BAD_REQUEST)
+                    .contentType(MediaType.APPLICATION_PROBLEM_JSON)
+                    .body(problem);
         }
 
         log.error(
@@ -340,33 +340,6 @@ public class IamExceptionHandler {
                 correlationId
         );
         return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
-                .contentType(MediaType.APPLICATION_PROBLEM_JSON)
-                .body(problem);
-    }
-
-    /**
-     * A multipart request the parser rejected (no boundary, truncated, over a limit) is the client's
-     * fault; one that failed for another reason, such as an unwritable temporary directory, is not.
-     */
-    private static boolean isCausedByRequest(MultipartException ex) {
-        for (Throwable cause = ex.getCause(); cause != null; cause = cause.getCause()) {
-            String name = cause.getClass().getName();
-            if (name.startsWith(TOMCAT_MULTIPART_PACKAGE) && !name.equals(TOMCAT_MULTIPART_IO_EXCEPTION)) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private static ResponseEntity<ProblemDetail> badRequest(String detail, String correlationId) {
-        ProblemDetail problem = ProblemDetails.of(
-                HttpStatus.BAD_REQUEST,
-                "INVALID_REQUEST",
-                "Bad Request",
-                detail,
-                correlationId
-        );
-        return ResponseEntity.status(HttpStatus.BAD_REQUEST)
                 .contentType(MediaType.APPLICATION_PROBLEM_JSON)
                 .body(problem);
     }
