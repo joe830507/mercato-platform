@@ -36,7 +36,8 @@ class ProductIndexerFailureTest extends SearchTestBase {
 
     @BeforeEach
     void emptyOutbox() {
-        JDBC.sql("TRUNCATE mercato_outbox.outbox_events, mercato_outbox.processed_events").update();
+        JDBC.sql("TRUNCATE mercato_outbox.outbox_events, mercato_outbox.outbox_partitions, mercato_outbox.processed_events")
+                .update();
     }
 
     /** Each value is an SQL expression that breaks the stored event. */
@@ -120,6 +121,8 @@ class ProductIndexerFailureTest extends SearchTestBase {
         assertThat(meters.get(OutboxRelay.FAILED_METRIC_NAME).counter().count()).isZero();
 
         JDBC.sql("UPDATE mercato_outbox.outbox_events SET next_retry_at = ?")
+                .param(T0.atOffset(ZoneOffset.UTC)).update();
+        JDBC.sql("UPDATE mercato_outbox.outbox_partitions SET next_retry_at = ?")
                 .param(T0.atOffset(ZoneOffset.UTC)).update();
         relay.pollOnce();
         assertState(event, "PUBLISHED", 1);

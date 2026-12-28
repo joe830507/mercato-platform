@@ -37,9 +37,9 @@ import org.springframework.transaction.support.TransactionTemplate;
  *   <li>If multiple consumers subscribe to the same topic and consumer B fails after consumer A
  *       has already committed, {@link OutboxRelay} retries the event and redelivers to both;
  *       consumer A's {@link InboxGuard} ensures its side effect is applied at most once.</li>
- *   <li>While invoking a consumer, a single relay thread temporarily holds 2 JDBC connections
- *       ({@code REQUIRES_NEW} inside {@code REQUIRES_NEW}). Configure HikariCP
- *       {@code maximum-pool-size} strictly greater than {@code 2 * relayConcurrency + webConcurrency}.</li>
+ *   <li>Because {@link OutboxRelay} commits its lease-claim transaction (Tx1a) before calling
+ *       {@link #publish(OutboxEvent)}, each relay thread holds at most 1 JDBC connection during
+ *       consumer execution.</li>
  * </ul>
  */
 public class InProcessEventPublisher implements EventPublisher {
