@@ -12,7 +12,7 @@
 | ADR-0001 | 統一命名規範、Schema-per-Module 與邊界強制把關 | Accepted | P0a（v1.5，批次一已合併／批次二定稿） | [ADR-0001-naming-schema-per-module-and-boundary-enforcement.md](ADR-0001-naming-schema-per-module-and-boundary-enforcement.md) |
 | ADR-0002 | 模組化單體起步與微服務拆分觸發條件 | Accepted | P0a / P2（v1.3） | [ADR-0002-modular-monolith-first-and-split-criteria.md](ADR-0002-modular-monolith-first-and-split-criteria.md) |
 | ADR-0003 | 防超賣採 PostgreSQL 條件式原子更新與排序防死鎖 | Accepted | P0a / P0b（v1.3） | [ADR-0003-postgresql-conditional-update-for-inventory.md](ADR-0003-postgresql-conditional-update-for-inventory.md) |
-| ADR-0004 | Transactional Outbox、Idempotent Inbox 與 EventPublisher 抽象 | Accepted | P0a / P2（v1.5，PR #5 與 PR #17 已合併／重送 API 定稿） | [ADR-0004-transactional-outbox-and-event-publisher-abstraction.md](ADR-0004-transactional-outbox-and-event-publisher-abstraction.md) |
+| ADR-0004 | Transactional Outbox、Idempotent Inbox 與 EventPublisher 抽象 | Accepted | P0a / P2（v1.5，PR #5、PR #15、PR #17 已合併） | [ADR-0004-transactional-outbox-and-event-publisher-abstraction.md](ADR-0004-transactional-outbox-and-event-publisher-abstraction.md) |
 | ADR-0005 | 支付、逾時與取消競態仲裁及庫存單向收斂狀態機 | Accepted | P0a（v1.3） | [ADR-0005-payment-expiry-cancel-arbitration-and-inventory-fsm.md](ADR-0005-payment-expiry-cancel-arbitration-and-inventory-fsm.md) |
 | ADR-0006 | PostgreSQL 與 OpenSearch 百萬 SKU 搜尋壓測對比 | Planned | P0b | 待 P0b 壓測數據產出後補齊 |
 | ADR-0007 | Mock PSP 故障注入與 Stripe 測試模式雙金流適配設計 | Planned | P0a / P1 | 待 P0a/P1 金流適配完成後補齊 |
