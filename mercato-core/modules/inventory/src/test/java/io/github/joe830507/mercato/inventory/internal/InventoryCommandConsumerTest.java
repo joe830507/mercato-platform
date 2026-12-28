@@ -78,7 +78,7 @@ class InventoryCommandConsumerTest extends InventoryTestBase {
 
     @BeforeEach
     void emptyOutbox() {
-        JDBC.sql("TRUNCATE mercato_outbox.outbox_events, mercato_outbox.processed_events").update();
+        JDBC.sql("TRUNCATE mercato_outbox.outbox_events, mercato_outbox.outbox_partitions, mercato_outbox.processed_events").update();
     }
 
     @ParameterizedTest
@@ -199,6 +199,7 @@ class InventoryCommandConsumerTest extends InventoryTestBase {
         assertThat(outboxRow(event)).containsEntry("status", "PENDING").containsEntry("retry_count", 0);
         assertState(checkoutId, ReservationStatus.CANCELLED_RESTOCKED, sku, 5, 0);
 
+        advanceClock();
         assertPublishedAfterPoll(event);
         assertThat(inboxCount(event)).isEqualTo(1);
         assertState(checkoutId, ReservationStatus.CANCELLED_RESTOCKED, sku, 5, 0);

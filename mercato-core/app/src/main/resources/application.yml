@@ -27,6 +27,8 @@ mercato:
     batch-size: 50
     relay-scheduling-enabled: ${MERCATO_OUTBOX_RELAY_ENABLED:true}
     poll-interval: 500ms
+    # Partition claim lease duration (computed from injected Clock)
+    lease-duration: 30s
   sample-data:
     # Demo products for local use; never enable in production
     enabled: ${MERCATO_SAMPLE_DATA_ENABLED:false}

@@ -15,7 +15,10 @@ import org.springframework.scheduling.annotation.Scheduled;
  *
  * <p>Gates automatic polling behind {@link ApplicationReadyEvent} so all
  * {@code ApplicationRunner} / {@code CommandLineRunner} event subscribers finish registering
- * before scheduled ticks begin polling.
+ * before scheduled ticks begin polling. Runs {@link OutboxRelay#reconcileMissingPartitions()}
+ * once at startup before enabling polling and periodically thereafter as an orphan-event safety
+ * net (e.g., manual DB fixes or detecting an unstopped {@code V1} instance; mixed {@code V1}/{@code V2}
+ * concurrent writes are not supported).
  */
 final class OutboxRelayScheduler {
 
@@ -30,6 +33,14 @@ final class OutboxRelayScheduler {
 
     @EventListener(ApplicationReadyEvent.class)
     void onApplicationReady() {
+        try {
+            int reconciled = outboxRelay.reconcileMissingPartitions();
+            if (reconciled > 0) {
+                log.warn("Reconciled {} missing or idle outbox partition(s) on startup", reconciled);
+            }
+        } catch (Exception ex) {
+            log.error("Startup outbox partition reconciliation failed: error={}", ex.getMessage(), ex);
+        }
         applicationReady.set(true);
     }
 
@@ -47,6 +58,25 @@ final class OutboxRelayScheduler {
                 throw vmError;
             }
             log.error("Scheduled outbox relay poll failed: error={}", ex.getMessage(), ex);
+        }
+    }
+
+    @Scheduled(fixedDelayString = "${mercato.outbox.reconcile-interval:5m}")
+    void reconcile() {
+        if (!applicationReady.get()) {
+            return;
+        }
+        try {
+            int reconciled = outboxRelay.reconcileMissingPartitions();
+            if (reconciled > 0) {
+                log.warn("Reconciled {} missing or idle outbox partition(s) during periodic check", reconciled);
+            }
+        } catch (Throwable ex) {
+            if (ex instanceof VirtualMachineError vmError && !(ex instanceof StackOverflowError)) {
+                log.error("Fatal VirtualMachineError during scheduled outbox partition reconciliation", vmError);
+                throw vmError;
+            }
+            log.error("Scheduled outbox partition reconciliation failed: error={}", ex.getMessage(), ex);
         }
     }
 }
