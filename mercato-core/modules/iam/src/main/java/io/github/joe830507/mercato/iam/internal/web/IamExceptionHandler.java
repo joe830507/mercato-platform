@@ -52,6 +52,12 @@ public class IamExceptionHandler {
 
     private static final Logger log = LoggerFactory.getLogger(IamExceptionHandler.class);
     private static final String ADMIN_PATH_PREFIX = "/api/v1/admin";
+    /**
+     * Thrown by Tomcat 11 while reading parameters it cannot decode (e.g. {@code %zz}). Matched by name so
+     * that this module does not depend on the servlet container.
+     */
+    private static final String TOMCAT_INVALID_PARAMETER_EXCEPTION =
+            "org.apache.tomcat.util.http.InvalidParameterException";
 
     private final AuditLogWriter auditLogWriter;
     private final ActorContext actorContext;
@@ -305,6 +311,19 @@ public class IamExceptionHandler {
         }
 
         String correlationId = CorrelationIdFilter.resolve(request);
+        if (TOMCAT_INVALID_PARAMETER_EXCEPTION.equals(ex.getClass().getName())) {
+            ProblemDetail problem = ProblemDetails.of(
+                    HttpStatus.BAD_REQUEST,
+                    "INVALID_REQUEST",
+                    "Bad Request",
+                    "Malformed request parameters",
+                    correlationId
+            );
+            return ResponseEntity.status(HttpStatus.BAD_REQUEST)
+                    .contentType(MediaType.APPLICATION_PROBLEM_JSON)
+                    .body(problem);
+        }
+
         log.error(
                 "Unhandled exception for {} {} (correlation_id={})",
                 LogSanitizer.sanitize(request.getMethod()),

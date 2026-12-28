@@ -7,6 +7,7 @@ Distributed e-commerce platform architecture blueprint and modular monolith impl
 - Architecture & roadmap: [`docs/mercato.md`](docs/mercato.md)
 - P0a test plan: [`docs/p0a-test-plan.md`](docs/p0a-test-plan.md)
 - Architecture Decision Records: `docs/adr/`
+- Module design notes: `docs/design/`
 - Local infrastructure guide: [`mercato-infra/local/README.md`](mercato-infra/local/README.md)
 
 ## Repository Layout
@@ -94,4 +95,11 @@ Verify the application is healthy:
 
 ```bash
 curl -fsS http://127.0.0.1:8080/actuator/health
+```
+
+To try the catalog and search APIs, start the application with `MERCATO_SAMPLE_DATA_ENABLED=true` (off by default, for local use only):
+
+```bash
+curl -fsS "http://127.0.0.1:8080/api/v1/search/products?categoryId=cat_electronics&sort=PRICE_ASC"
+curl -fsS "http://127.0.0.1:8080/api/v1/products/prd_bt_headphones"
 ```

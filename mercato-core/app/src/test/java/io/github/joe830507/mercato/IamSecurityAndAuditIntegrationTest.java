@@ -3,6 +3,7 @@ package io.github.joe830507.mercato;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
@@ -36,6 +37,7 @@ import io.github.joe830507.mercato.libs.outbox.OutboxStatus;
 import io.github.joe830507.mercato.libs.outbox.OutboxWriter;
 import io.github.joe830507.mercato.libs.testsupport.MercatoContainers;
 import io.micrometer.core.instrument.MeterRegistry;
+import jakarta.servlet.http.HttpServletRequest;
 import java.io.IOException;
 import java.net.URI;
 import java.net.URLEncoder;
@@ -51,12 +53,15 @@ import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Date;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Random;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
+import org.assertj.core.api.SoftAssertions;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
 import org.slf4j.LoggerFactory;
@@ -174,6 +179,16 @@ class IamSecurityAndAuditIntegrationTest {
         @GetMapping("/api/v1/admin/test-boom")
         String boom() {
             throw new RuntimeException("secret-db-password-leak");
+        }
+
+        @GetMapping("/api/v1/admin/test-illegal-state")
+        String illegalState() {
+            throw new IllegalStateException("server-side bug");
+        }
+
+        @GetMapping("/api/v1/admin/test-parameter")
+        String parameter(HttpServletRequest request) {
+            return "query=" + request.getParameter("query") + " body=" + request.getParameter("body");
         }
     }
 
@@ -672,7 +687,7 @@ class IamSecurityAndAuditIntegrationTest {
     void mvc4xxHandlersReturnCleanProblemDetailAndAuditAuthenticatedAdmin404And405() throws Exception {
         // Anonymous public path miss -> 404 NOT_FOUND (not 500)
         String anon404Corr = "corr-anon-404-" + UUID.randomUUID();
-        HttpResponse<String> anon404 = get("/api/v1/products/none", null, anon404Corr);
+        HttpResponse<String> anon404 = get("/api/v1/products/none/unregistered", null, anon404Corr);
         assertThat(anon404.statusCode()).isEqualTo(404);
         assertProblemDetail(anon404, 404, "NOT_FOUND", anon404Corr);
         assertNoAuditLogForCorrelation(anon404Corr);
@@ -818,6 +833,127 @@ class IamSecurityAndAuditIntegrationTest {
         assertThat(response.statusCode()).isEqualTo(400);
         assertProblemDetail(response, 400, "INVALID_REQUEST", corrId);
         assertThat(response.body()).doesNotContain("<html", "jsessionid");
+    }
+
+    @Test
+    void malformedPercentEncodingInQueryReturns400InsteadOf500() throws Exception {
+        String adminToken = signToken(STAFF_KEY_PAIR, STAFF_ISSUER, STAFF_AUDIENCE, "staff-admin-encoding", List.of("ADMIN"), clock.instant().plusSeconds(300));
+        List<String> paths = List.of(
+                "/api/v1/admin/outbox/events?status=%zz",
+                "/api/v1/admin/outbox/events?status=FAILED&cursor=%zz",
+                "/api/v1/admin/audit-logs?actorId=%zz",
+                "/actuator/health?unknown=%zz"
+        );
+        for (String path : paths) {
+            String corrId = "corr-bad-encoding-" + UUID.randomUUID();
+            RawHttp.Response response = RawHttp.get(port, path, Map.of(
+                    "Authorization", "Bearer " + adminToken,
+                    "X-Correlation-Id", corrId
+            ));
+            assertThat(response.status()).as(path).isEqualTo(400);
+            assertProblemDetail(response.contentType(), response.body(), 400, "INVALID_REQUEST", corrId);
+        }
+    }
+
+    @Test
+    void multipartBodiesAreNeverParsed() throws Exception {
+        // If it were parsed, the malformed size would be refused.
+        HttpResponse<String> response = sendMultipart(
+                "GET", "/api/v1/search/products?keyword=x", null, "multipart/form-data; boundary=B", formField("size", "x"));
+        assertThat(response.statusCode()).isEqualTo(200);
+
+        String adminToken = signToken(STAFF_KEY_PAIR, STAFF_ISSUER, STAFF_AUDIENCE, "staff-admin-parts", List.of("ADMIN"), clock.instant().plusSeconds(300));
+        response = sendMultipart("GET", "/api/v1/admin/test-parameter?query=1", adminToken, "multipart/form-data; boundary=B", formField("body", "1"));
+        assertThat(response.body()).isEqualTo("query=1 body=null");
+    }
+
+    @Test
+    void malformedMultipartNeverCausesAServerError() throws Exception {
+        String part = formField("f", "abc").replace("name=\"f\"", "name=\"f\"; filename=\"f\"");
+        Map<String, List<String>> requests = Map.of(
+                "no boundary", List.of("multipart/form-data", ""),
+                "boundary too long", List.of("multipart/form-data; boundary=" + "B".repeat(7000), "x"),
+                "truncated", List.of("multipart/form-data; boundary=B", part.substring(0, part.length() - 8)),
+                "file too large", List.of("multipart/form-data; boundary=B", part.replace("abc", "a".repeat(1_100_000))),
+                "too many parts", List.of("multipart/form-data; boundary=B", part.replace("--B--\r\n", "").repeat(200) + "--B--\r\n"),
+                "unclosed file name quote", List.of("multipart/form-data; boundary=B",
+                        "--B\r\nContent-Disposition: form-data; name=\"size\"; filename=\"\r\n\r\nx\r\n--B--\r\n"),
+                "nested multipart without boundary", List.of("multipart/form-data; boundary=B",
+                        "--B\r\nContent-Disposition: form-data; name=\"size\"\r\nContent-Type: multipart/mixed\r\n\r\nx\r\n--B--\r\n")
+        );
+        assertNoServerErrors(requests);
+    }
+
+    @Test
+    void randomlyDamagedMultipartNeverCausesAServerError() throws Exception {
+        String body = "--B\r\nContent-Disposition: form-data; name=\"size\"; filename=\"f.txt\"\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n1\r\n"
+                + "--B\r\nContent-Disposition: form-data; name=\"m\"\r\nContent-Type: multipart/mixed; boundary=C\r\n\r\n"
+                + "--C\r\nContent-Disposition: attachment; filename*=utf-8''%41\r\nContent-Transfer-Encoding: base64\r\n\r\nQQ==\r\n--C--\r\n--B--\r\n";
+        String[] fragments = {"\"", "\r\n", "\r", "\n", "--B", "--C", "--", ";", "=", "%zz", "\u0000", "\u00ff", ":", " ", "=?utf-8?B?!?=", "boundary=", ""};
+        Random random = new Random(20261228);
+        Map<String, List<String>> requests = new LinkedHashMap<>();
+        for (int i = 0; i < 300; i++) {
+            StringBuilder damaged = new StringBuilder(body);
+            for (int edits = 1 + random.nextInt(4); edits > 0; edits--) {
+                int start = random.nextInt(damaged.length() + 1);
+                int end = Math.min(damaged.length(), start + random.nextInt(random.nextInt(10) == 0 ? 200 : 12));
+                damaged.replace(start, end, fragments[random.nextInt(fragments.length)]);
+            }
+            requests.put("#" + i + " " + damaged, List.of("multipart/form-data; boundary=B", damaged.toString()));
+        }
+        assertNoServerErrors(requests);
+    }
+
+    /** Sends each request (content type and body) to public and admin endpoints alike. */
+    private void assertNoServerErrors(Map<String, List<String>> requests) throws Exception {
+        String adminToken = signToken(STAFF_KEY_PAIR, STAFF_ISSUER, STAFF_AUDIENCE, "staff-admin-multipart", List.of("ADMIN"), clock.instant().plusSeconds(300));
+        Logger rootLogger = (Logger) LoggerFactory.getLogger(org.slf4j.Logger.ROOT_LOGGER_NAME);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        rootLogger.addAppender(appender);
+        try {
+            SoftAssertions softly = new SoftAssertions();
+            for (Map.Entry<String, List<String>> request : requests.entrySet()) {
+                for (String path : List.of("/actuator/health", "/api/v1/products/categories", "/api/v1/search/products",
+                        "/api/v1/admin/audit-logs", "/api/v1/admin/outbox/events?status=FAILED")) {
+                    HttpResponse<String> response = sendMultipart("GET", path, path.contains("/admin/") ? adminToken : null,
+                            request.getValue().getFirst(), request.getValue().getLast());
+                    softly.assertThat(response.statusCode()).as("%s: %s", path, request.getKey()).isEqualTo(200);
+                }
+                HttpResponse<String> response = sendMultipart("POST", "/api/v1/admin/outbox/" + UUID.randomUUID() + "/replay",
+                        adminToken, request.getValue().getFirst(), request.getValue().getLast());
+                softly.assertThat(response.statusCode()).as("replay: %s", request.getKey()).isEqualTo(415);
+            }
+            softly.assertAll();
+            assertThat(appender.list).noneMatch(event -> event.getLevel().isGreaterOrEqual(Level.ERROR));
+        } finally {
+            rootLogger.detachAppender(appender);
+            appender.stop();
+        }
+    }
+
+    private static String formField(String name, String value) {
+        return "--B\r\nContent-Disposition: form-data; name=\"" + name + "\"\r\n\r\n" + value + "\r\n--B--\r\n";
+    }
+
+    private HttpResponse<String> sendMultipart(
+            String method, String path, String bearerToken, String contentType, String body) throws Exception {
+        HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create("http://localhost:" + port + path))
+                .header("Content-Type", contentType)
+                .method(method, HttpRequest.BodyPublishers.ofString(body, StandardCharsets.ISO_8859_1));
+        if (bearerToken != null) {
+            builder.header("Authorization", "Bearer " + bearerToken);
+        }
+        return httpClient.send(builder.build(), HttpResponse.BodyHandlers.ofString());
+    }
+
+    @Test
+    void otherIllegalStateExceptionsStillReturn500() throws Exception {
+        String adminToken = signToken(STAFF_KEY_PAIR, STAFF_ISSUER, STAFF_AUDIENCE, "staff-admin-state", List.of("ADMIN"), clock.instant().plusSeconds(300));
+        String corrId = "corr-illegal-state-" + UUID.randomUUID();
+        HttpResponse<String> response = get("/api/v1/admin/test-illegal-state", adminToken, corrId);
+        assertThat(response.statusCode()).isEqualTo(500);
+        assertProblemDetail(response, 500, "INTERNAL_ERROR", corrId);
     }
 
     @Test
@@ -1021,9 +1157,24 @@ class IamSecurityAndAuditIntegrationTest {
             String expectedCode,
             String expectedCorrelationId
     ) throws Exception {
-        String contentType = response.headers().firstValue("Content-Type").orElse("");
+        assertProblemDetail(
+                response.headers().firstValue("Content-Type").orElse(""),
+                response.body(),
+                expectedStatus,
+                expectedCode,
+                expectedCorrelationId
+        );
+    }
+
+    private void assertProblemDetail(
+            String contentType,
+            String responseBody,
+            int expectedStatus,
+            String expectedCode,
+            String expectedCorrelationId
+    ) throws Exception {
         assertThat(contentType).startsWith("application/problem+json");
-        JsonNode body = objectMapper.readTree(response.body());
+        JsonNode body = objectMapper.readTree(responseBody);
         assertThat(body.get("status").asInt()).isEqualTo(expectedStatus);
         assertThat(body.get("type").asText()).startsWith("https://mercato.dev/problems/");
         assertThat(body.get("title").asText()).isNotBlank();
@@ -1031,7 +1182,7 @@ class IamSecurityAndAuditIntegrationTest {
         assertThat(body.get("code").asText()).isEqualTo(expectedCode);
         assertThat(body.get("correlationId").asText()).isEqualTo(expectedCorrelationId);
         assertThat(body.has("details")).isTrue();
-        assertThat(response.body()).doesNotContain("Exception", "java.");
+        assertThat(responseBody).doesNotContain("Exception", "java.");
     }
 
     private void assertNoAuditLogForCorrelation(String correlationId) {
