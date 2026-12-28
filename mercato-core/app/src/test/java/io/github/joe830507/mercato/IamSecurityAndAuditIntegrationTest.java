@@ -1052,6 +1052,54 @@ class IamSecurityAndAuditIntegrationTest {
     }
 
     @Test
+    void requestsTheFirewallRejectsLateReturn400WithoutErrorLogOrAudit() throws Exception {
+        Logger rootLogger = (Logger) LoggerFactory.getLogger(org.slf4j.Logger.ROOT_LOGGER_NAME);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        rootLogger.addAppender(appender);
+        try {
+            for (String method : List.of("GET", "HEAD")) {
+                for (String name : List.of("a%0a", "a%0d", "a%00", "a%7f", "a%C2%85")) {
+                    assertRejected(method, "/actuator/health?" + name + "=1", Map.of(), "");
+                }
+                assertRejected(method, "/actuator/health", Map.of("Content-Type", "text/plain\u0085"), "");
+                assertRejected(method, "/api/v1/products/none/unregistered", Map.of("Accept-Encoding", "gzip\u0085"), "");
+            }
+
+            String authorization = "Bearer " + signToken(STAFF_KEY_PAIR, STAFF_ISSUER, STAFF_AUDIENCE, "staff-admin-firewall", List.of("ADMIN"), clock.instant().plusSeconds(300));
+            String replay = "/api/v1/admin/outbox/" + UUID.randomUUID() + "/replay";
+            String form = "application/x-www-form-urlencoded";
+            for (String name : List.of("a%0a", "a%00")) {
+                assertRejected("POST", replay,
+                        Map.of("Authorization", authorization, "Content-Type", form, "Content-Length", "6"), name + "=1");
+            }
+            assertRejected("POST", replay,
+                    Map.of("Authorization", authorization, "Content-Type", "application/json\u0085", "Content-Length", "2"), "{}");
+            assertRejected("GET", "/api/v1/admin/does-not-exist",
+                    Map.of("Authorization", authorization, "Accept-Encoding", "gzip\u0085"), "");
+            assertThat(appender.list).noneMatch(event -> event.getLevel().isGreaterOrEqual(Level.ERROR));
+        } finally {
+            rootLogger.detachAppender(appender);
+            appender.stop();
+        }
+    }
+
+    private void assertRejected(String method, String target, Map<String, String> headers, String body) throws Exception {
+        String corrId = "corr-rejected-" + UUID.randomUUID();
+        Map<String, String> allHeaders = new LinkedHashMap<>(headers);
+        allHeaders.put("X-Correlation-Id", corrId);
+        RawHttp.Response response = RawHttp.send(port, method, target, allHeaders, body);
+        assertThat(response.status()).as("%s %s %s", method, target, headers.keySet()).isEqualTo(400);
+        if (method.equals("HEAD")) {
+            assertThat(response.contentType()).startsWith("application/problem+json");
+            assertThat(response.body()).isEmpty();
+        } else {
+            assertProblemDetail(response.contentType(), response.body(), 400, "INVALID_REQUEST", corrId);
+        }
+        assertNoAuditLogForCorrelation(corrId);
+    }
+
+    @Test
     void otherIllegalStateExceptionsStillReturn500() throws Exception {
         String adminToken = signToken(STAFF_KEY_PAIR, STAFF_ISSUER, STAFF_AUDIENCE, "staff-admin-state", List.of("ADMIN"), clock.instant().plusSeconds(300));
         String corrId = "corr-illegal-state-" + UUID.randomUUID();

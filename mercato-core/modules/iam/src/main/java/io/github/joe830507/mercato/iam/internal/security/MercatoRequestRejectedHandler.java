@@ -43,13 +43,17 @@ public class MercatoRequestRejectedHandler implements RequestRejectedHandler {
         response.setStatus(HttpStatus.BAD_REQUEST.value());
         response.setCharacterEncoding(StandardCharsets.UTF_8.name());
         response.setContentType(MediaType.APPLICATION_PROBLEM_JSON_VALUE);
-        ProblemDetail problem = ProblemDetails.of(
+        objectMapper.writeValue(response.getWriter(), problem(correlationId));
+    }
+
+    /** The answer to every request the firewall rejects, wherever the rejection surfaces. */
+    public static ProblemDetail problem(String correlationId) {
+        return ProblemDetails.of(
                 HttpStatus.BAD_REQUEST,
                 "INVALID_REQUEST",
                 "Bad Request",
                 "The request was rejected due to invalid characters or structure",
                 correlationId
         );
-        objectMapper.writeValue(response.getWriter(), problem);
     }
 }
