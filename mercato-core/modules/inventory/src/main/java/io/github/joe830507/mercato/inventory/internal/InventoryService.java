@@ -16,6 +16,7 @@ import io.github.joe830507.mercato.inventory.api.StockLevel;
 import java.time.Clock;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashSet;
@@ -61,16 +62,25 @@ class InventoryService implements InventoryModuleApi {
             if (!repository.insertReservationIfAbsent(checkoutId, HELD, now)) {
                 return replayReserve(checkoutId, lines);
             }
+            // After a shortage the remaining lines are still tried, only to report every short SKU;
+            // the rollback then returns whatever they took.
+            List<String> unavailableSkuIds = new ArrayList<>();
             for (ReservationLine line : inLockOrder(lines)) {
                 Optional<String> sellerId =
                         repository.changeStock(line.skuId(), -line.quantity(), line.quantity(), now);
                 if (sellerId.isEmpty()) {
-                    tx.setRollbackOnly();
-                    return ReserveResult.outOfStock(line.skuId());
+                    unavailableSkuIds.add(line.skuId());
+                }
+                if (!unavailableSkuIds.isEmpty()) {
+                    continue;
                 }
                 repository.insertLine(checkoutId, line, sellerId.get());
                 repository.insertCheckoutMovement(MovementType.RESERVE, checkoutId, line.skuId(),
                         sellerId.get(), -line.quantity(), line.quantity(), now);
+            }
+            if (!unavailableSkuIds.isEmpty()) {
+                tx.setRollbackOnly();
+                return ReserveResult.outOfStock(unavailableSkuIds);
             }
             return ReserveResult.of(ReserveResult.Outcome.RESERVED);
         });
