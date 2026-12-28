@@ -11,6 +11,7 @@ import io.opentelemetry.context.Context;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicReference;
 import org.slf4j.event.KeyValuePair;
 
 /**
@@ -20,33 +21,48 @@ import org.slf4j.event.KeyValuePair;
  */
 public class OtlpLogbackAppender extends UnsynchronizedAppenderBase<ILoggingEvent> {
 
-    private static volatile OpenTelemetry installedOpenTelemetry;
+    private static final String OTEL_INTERNAL_LOGGER_PREFIX = "io.opentelemetry.";
+
+    private static final AtomicReference<OpenTelemetry> INSTALLED_OPEN_TELEMETRY =
+            new AtomicReference<>();
 
     /** Installs the application's {@link OpenTelemetry} instance for log export. */
     public static void install(OpenTelemetry openTelemetry) {
-        installedOpenTelemetry = openTelemetry;
+        INSTALLED_OPEN_TELEMETRY.set(openTelemetry);
+    }
+
+    /**
+     * Uninstalls {@code expected} only if it is still the active {@link OpenTelemetry} instance.
+     * Prevents a shutting-down {@code ApplicationContext} from clearing a newer context's SDK.
+     */
+    public static boolean uninstall(OpenTelemetry expected) {
+        return INSTALLED_OPEN_TELEMETRY.compareAndSet(expected, null);
     }
 
     /** Returns the currently installed {@link OpenTelemetry} instance, or {@code null} if unset. */
     public static OpenTelemetry installed() {
-        return installedOpenTelemetry;
+        return INSTALLED_OPEN_TELEMETRY.get();
     }
 
     @Override
     protected void append(ILoggingEvent event) {
-        OpenTelemetry otel = installedOpenTelemetry;
+        OpenTelemetry otel = INSTALLED_OPEN_TELEMETRY.get();
         if (otel == null || event == null) {
             return;
         }
         String loggerName = event.getLoggerName();
-        if (loggerName != null && loggerName.startsWith("io.opentelemetry.exporter")) {
+        if (loggerName != null && loggerName.startsWith(OTEL_INTERNAL_LOGGER_PREFIX)) {
             return;
         }
+
+        Instant timestamp = event.getInstant() != null
+                ? event.getInstant()
+                : Instant.ofEpochMilli(event.getTimeStamp());
 
         LogRecordBuilder record = otel.getLogsBridge()
                 .get(loggerName != null ? loggerName : "root")
                 .logRecordBuilder()
-                .setTimestamp(Instant.ofEpochMilli(event.getTimeStamp()))
+                .setTimestamp(timestamp)
                 .setObservedTimestamp(Instant.now())
                 .setContext(Context.current())
                 .setSeverity(mapSeverity(event.getLevel()))
