@@ -54,6 +54,14 @@ management:
   endpoint:
     health:
       show-details: when-authorized
+  logging:
+    export:
+      otlp:
+        enabled: ${MERCATO_OTLP_LOGS_ENABLED:true}
+  tracing:
+    export:
+      otlp:
+        enabled: ${MERCATO_OTLP_TRACES_ENABLED:true}
   opentelemetry:
     tracing:
       export:
@@ -66,4 +74,6 @@ management:
   otlp:
     metrics:
       export:
+        enabled: ${MERCATO_OTLP_METRICS_ENABLED:true}
         url: ${MERCATO_OTLP_METRICS_ENDPOINT:http://localhost:4318/v1/metrics}
+        step: ${MERCATO_OTLP_METRICS_STEP:15s}

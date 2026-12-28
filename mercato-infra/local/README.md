@@ -59,3 +59,26 @@ curl -fsS http://localhost:9000/health/ready
 # Grafana LGTM health
 curl -fsS http://localhost:3000/api/health
 ```
+
+## Observability & Alerting Verification (P0a)
+
+`mercato-app` exports OTLP logs, metrics, and traces to `http://localhost:4318` by default, and `otel-lgtm` mounts three provisioned Grafana alert rules from `mercato-infra/local/grafana/provisioning/alerting/mercato-p0a-alerts.yaml` under folder `Mercato P0a`:
+
+| Alert Rule | Metric (`increase(...[5m]) > 0`) | Loki Query Hint |
+| :--- | :--- | :--- |
+| `MercatoOutboxEventFailed` | `mercato_outbox_failed_total` | `{service_name="mercato-core"} \| severity_text="ERROR" \|= "Outbox event transitioned"` |
+| `MercatoInventoryCommandRejected` | `mercato_inventory_command_rejected_total` | `{service_name="mercato-core"} \| severity_text="ERROR" \|= "Inventory command rejected"` |
+| `MercatoAuditWriteFailed` | `mercato_audit_write_failed_total` | `{service_name="mercato-core"} \| severity_text="ERROR" \|= "AUDIT_WRITE_FAILURE"` |
+
+```bash
+# 1. Verify all 3 Grafana alert rules are provisioned
+curl -fsS -u admin:admin http://localhost:3000/api/v1/provisioning/alert-rules
+
+# 2. Verify rule evaluation health (no datasource/query errors)
+curl -fsS -u admin:admin http://localhost:3000/api/prometheus/grafana/api/v1/rules
+
+# 3. Query ERROR logs in Loki (via Grafana datasource proxy)
+curl -fsS -u admin:admin -G http://localhost:3000/api/datasources/proxy/uid/loki/loki/api/v1/query_range \
+  --data-urlencode 'query={service_name="mercato-core"} | severity_text="ERROR"' \
+  --data-urlencode 'limit=20'
+```
