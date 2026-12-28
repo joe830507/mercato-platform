@@ -47,6 +47,19 @@ import org.springframework.transaction.support.TransactionTemplate;
  * unchanged. A non-{@link StackOverflowError} {@link VirtualMachineError} (top-level or in the
  * cause chain) takes precedence over {@link NonRetryableEventException}, following normal retry
  * progression (6 total attempts) and rethrowing the {@link VirtualMachineError} post-commit.
+ *
+ * <p>Operational notes:
+ * <ul>
+ *   <li>Mixed {@code V1}/{@code V2} concurrent writes are <strong>not supported</strong>: stop all
+ *       old instances first, apply {@code V2}, then start new instances (zero-downtime migration
+ *       would require two-phase Expand-Contract). {@link #reconcileMissingPartitions()} is an
+ *       orphan-event safety net (e.g., manual DB fixes or detecting an unstopped old instance),
+ *       not rolling-upgrade support.</li>
+ *   <li>Transaction isolation: project standard is {@code READ COMMITTED}. Under PostgreSQL
+ *       {@code REPEATABLE READ}, a concurrent write does NOT raise {@code 40001}; the transaction
+ *       commits successfully and the event may be delayed up to the low-frequency reconcile
+ *       interval (~5 minutes).</li>
+ * </ul>
  */
 public class OutboxRelay {
 
@@ -309,22 +322,31 @@ public class OutboxRelay {
                     lease_owner,
                     updated_at
                 )
-                SELECT DISTINCT ON (e.topic, e.partition_key)
-                    e.topic,
-                    e.partition_key,
-                    e.sequence_id AS head_sequence_id,
-                    CASE WHEN e.status = 'FAILED' THEN 'BLOCKED' ELSE 'ACTIVE' END AS status,
-                    CASE WHEN e.status = 'FAILED' THEN NULL ELSE e.next_retry_at END AS next_retry_at,
-                    NULL AS lease_until,
-                    NULL AS lease_owner,
-                    :updatedAt AS updated_at
-                FROM %s e
-                LEFT JOIN %s p
-                  ON p.topic = e.topic
-                 AND p.partition_key = e.partition_key
-                WHERE e.status IN ('PENDING', 'FAILED')
-                  AND (p.topic IS NULL OR p.status = 'IDLE')
-                ORDER BY e.topic, e.partition_key, e.sequence_id ASC
+                SELECT
+                    topic,
+                    partition_key,
+                    head_sequence_id,
+                    status,
+                    next_retry_at,
+                    NULL,
+                    NULL,
+                    :updatedAt
+                FROM (
+                    SELECT DISTINCT ON (e.topic, e.partition_key)
+                        e.topic,
+                        e.partition_key,
+                        e.sequence_id AS head_sequence_id,
+                        CASE WHEN e.status = 'FAILED' THEN 'BLOCKED' ELSE 'ACTIVE' END AS status,
+                        CASE WHEN e.status = 'FAILED' THEN NULL ELSE e.next_retry_at END AS next_retry_at
+                    FROM %s e
+                    LEFT JOIN %s p
+                      ON p.topic = e.topic
+                     AND p.partition_key = e.partition_key
+                    WHERE e.status IN ('PENDING', 'FAILED')
+                      AND (p.topic IS NULL OR p.status = 'IDLE')
+                    ORDER BY e.topic, e.partition_key, e.sequence_id ASC
+                ) orphans
+                ORDER BY topic, partition_key
                 ON CONFLICT (topic, partition_key) DO UPDATE
                 SET head_sequence_id = EXCLUDED.head_sequence_id,
                     status = EXCLUDED.status,
@@ -370,9 +392,12 @@ public class OutboxRelay {
     }
 
     /**
-     * Idempotently reconciles any {@code PENDING} or {@code FAILED} events in {@code outbox_events}
-     * whose {@code outbox_partitions} row is missing or {@code IDLE} (for example after a rolling
-     * upgrade from V1 to V2). Kept completely off the hot {@code Tx1a} claim path.
+     * Orphan-event safety net: idempotently reconciles any {@code PENDING} or {@code FAILED}
+     * events in {@code outbox_events} whose {@code outbox_partitions} row is missing or
+     * {@code IDLE} (for example after manual DB fixes or to detect an unstopped {@code V1}
+     * instance). Not intended for rolling {@code V1 -> V2} upgrades (mixed concurrent writes are
+     * unsupported; stop all old instances first, apply {@code V2}, then start new instances).
+     * Kept completely off the hot {@code Tx1a} claim path.
      *
      * @return number of partitions inserted or woken from {@code IDLE}
      */
@@ -384,7 +409,15 @@ public class OutboxRelay {
                     new MapSqlParameterSource("updatedAt", nowUtc)
             );
         });
-        return count != null ? count : 0;
+        int reconciled = count != null ? count : 0;
+        if (reconciled > 0) {
+            log.warn(
+                    "Outbox orphan-event safety net reconciled missing/IDLE partitions: "
+                            + "reconciled_count={} (investigate manual DB edits or unstopped V1 instances)",
+                    reconciled
+            );
+        }
+        return reconciled;
     }
 
     private PollOutcome executeSinglePoll() {

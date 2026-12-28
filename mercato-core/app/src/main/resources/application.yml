@@ -1,6 +1,11 @@
 spring:
   application:
     name: mercato-core
+  servlet:
+    multipart:
+      # No endpoint accepts uploads. While enabled, any request with a damaged multipart body, even an
+      # anonymous one, makes Tomcat's parser throw arbitrary runtime exceptions (500).
+      enabled: false
   datasource:
     url: ${MERCATO_DB_URL:jdbc:postgresql://localhost:5432/mercato}
     username: ${MERCATO_DB_USERNAME:mercato}
@@ -24,6 +29,24 @@ mercato:
     poll-interval: 500ms
     # Partition claim lease duration (computed from injected Clock)
     lease-duration: 30s
+  sample-data:
+    # Demo products for local use; never enable in production
+    enabled: ${MERCATO_SAMPLE_DATA_ENABLED:false}
+  search:
+    # Set for one start to rebuild the whole search index from the catalog module
+    rebuild-on-startup: ${MERCATO_SEARCH_REBUILD_ON_STARTUP:false}
+  security:
+    role-claim-path: realm_access.roles
+    # Access token TTL is 5 minutes (300s) in Keycloak; account disablement/role revocation
+    # takes effect at most at access token expiry.
+    buyer:
+      issuer-uri: ${MERCATO_BUYER_ISSUER_URI:http://localhost:8180/realms/mercato-buyer}
+      jwk-set-uri: ${MERCATO_BUYER_JWK_SET_URI:}
+      expected-audience: ${MERCATO_BUYER_AUDIENCE:mercato-buyer}
+    staff:
+      issuer-uri: ${MERCATO_STAFF_ISSUER_URI:http://localhost:8180/realms/mercato-staff}
+      jwk-set-uri: ${MERCATO_STAFF_JWK_SET_URI:}
+      expected-audience: ${MERCATO_STAFF_AUDIENCE:mercato-staff}
 
 management:
   endpoints:

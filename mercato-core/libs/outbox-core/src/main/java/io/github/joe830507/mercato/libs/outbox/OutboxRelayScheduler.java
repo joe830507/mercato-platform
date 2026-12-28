@@ -16,8 +16,9 @@ import org.springframework.scheduling.annotation.Scheduled;
  * <p>Gates automatic polling behind {@link ApplicationReadyEvent} so all
  * {@code ApplicationRunner} / {@code CommandLineRunner} event subscribers finish registering
  * before scheduled ticks begin polling. Runs {@link OutboxRelay#reconcileMissingPartitions()}
- * once at startup before enabling polling and periodically thereafter to self-heal any
- * rolling-upgrade gaps.
+ * once at startup before enabling polling and periodically thereafter as an orphan-event safety
+ * net (e.g., manual DB fixes or detecting an unstopped {@code V1} instance; mixed {@code V1}/{@code V2}
+ * concurrent writes are not supported).
  */
 final class OutboxRelayScheduler {
 
