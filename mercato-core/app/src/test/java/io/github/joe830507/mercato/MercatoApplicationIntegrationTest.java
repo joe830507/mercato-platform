@@ -196,11 +196,21 @@ class MercatoApplicationIntegrationTest {
                 SELECT COUNT(*)
                 FROM information_schema.tables
                 WHERE table_schema = 'mercato_outbox'
-                  AND table_name IN ('outbox_events', 'processed_events')
+                  AND table_name IN ('outbox_events', 'processed_events', 'outbox_partitions')
                 """,
                 Integer.class
         );
-        assertThat(outboxTables).isEqualTo(2);
+        assertThat(outboxTables).isEqualTo(3);
+
+        Integer outboxV2Applied = jdbcTemplate.queryForObject(
+                """
+                SELECT COUNT(*)
+                FROM mercato_outbox.flyway_schema_history
+                WHERE version = '2' AND success = true
+                """,
+                Integer.class
+        );
+        assertThat(outboxV2Applied).isEqualTo(1);
     }
 
     @Test
