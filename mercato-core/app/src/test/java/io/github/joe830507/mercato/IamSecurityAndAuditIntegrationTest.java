@@ -27,6 +27,7 @@ import io.github.joe830507.mercato.iam.internal.security.IamSecurityConfiguratio
 import io.github.joe830507.mercato.iam.internal.security.MercatoAccessDeniedHandler;
 import io.github.joe830507.mercato.iam.internal.security.MercatoAuthenticationEntryPoint;
 import io.github.joe830507.mercato.iam.internal.security.MercatoJwtDecoderRegistry;
+import io.github.joe830507.mercato.iam.internal.web.IamExceptionHandler;
 import io.github.joe830507.mercato.libs.eventenvelope.EventEnvelope;
 import io.github.joe830507.mercato.libs.eventenvelope.EventTopics;
 import io.github.joe830507.mercato.libs.eventenvelope.UuidV7Generator;
@@ -57,6 +58,8 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.stream.Stream;
+import org.apache.tomcat.util.http.fileupload.impl.IOFileUploadException;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
 import org.slf4j.LoggerFactory;
@@ -77,6 +80,7 @@ import org.springframework.security.oauth2.jwt.JwtException;
 import org.springframework.security.oauth2.jwt.NimbusJwtDecoder;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.multipart.MultipartException;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.transaction.IllegalTransactionStateException;
@@ -179,6 +183,12 @@ class IamSecurityAndAuditIntegrationTest {
         @GetMapping("/api/v1/admin/test-illegal-state")
         String illegalState() {
             throw new IllegalStateException("server-side bug");
+        }
+
+        @GetMapping("/api/v1/admin/test-multipart-storage")
+        String multipartStorage() {
+            throw new MultipartException("Failed to parse multipart servlet request",
+                    new IOFileUploadException("Processing of multipart/form-data request failed", new IOException("disk full")));
         }
     }
 
@@ -843,6 +853,61 @@ class IamSecurityAndAuditIntegrationTest {
             assertThat(response.status()).as(path).isEqualTo(400);
             assertProblemDetail(response.contentType(), response.body(), 400, "INVALID_REQUEST", corrId);
         }
+    }
+
+    @Test
+    void invalidMultipartRequestsReturn400InsteadOf500() throws Exception {
+        String adminToken = signToken(STAFF_KEY_PAIR, STAFF_ISSUER, STAFF_AUDIENCE, "staff-admin-multipart", List.of("ADMIN"), clock.instant().plusSeconds(300));
+        String part = "--B\r\nContent-Disposition: form-data; name=\"f\"; filename=\"f\"\r\n\r\n";
+        Map<String, HttpRequest.Builder> requests = Map.of(
+                "no boundary", multipart("multipart/form-data", ""),
+                "boundary too long", multipart("multipart/form-data; boundary=" + "B".repeat(7000), "x"),
+                "truncated", multipart("multipart/form-data; boundary=B", part + "abc"),
+                "file too large", multipart("multipart/form-data; boundary=B", part + "a".repeat(1_100_000) + "\r\n--B--\r\n"),
+                "too many parts", multipart("multipart/form-data; boundary=B", (part + "x\r\n").repeat(200) + "--B--\r\n")
+        );
+        List<String> publicPaths = List.of("/actuator/health", "/api/v1/products/categories", "/api/v1/search/products");
+        List<String> adminPaths = List.of("/api/v1/admin/audit-logs", "/api/v1/admin/outbox/events");
+
+        Logger handlerLogger = (Logger) LoggerFactory.getLogger(IamExceptionHandler.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        handlerLogger.addAppender(appender);
+        try {
+            for (Map.Entry<String, HttpRequest.Builder> request : requests.entrySet()) {
+                for (String path : Stream.concat(publicPaths.stream(), adminPaths.stream()).toList()) {
+                    String corrId = "corr-multipart-" + UUID.randomUUID();
+                    HttpRequest.Builder builder = request.getValue().copy()
+                            .uri(URI.create("http://localhost:" + port + path))
+                            .header("X-Correlation-Id", corrId);
+                    if (adminPaths.contains(path)) {
+                        builder.header("Authorization", "Bearer " + adminToken);
+                    }
+                    HttpResponse<String> response = httpClient.send(builder.build(), HttpResponse.BodyHandlers.ofString());
+                    assertThat(response.statusCode()).as("%s: %s", request.getKey(), path).isEqualTo(400);
+                    assertProblemDetail(response, 400, "INVALID_REQUEST", corrId);
+                }
+            }
+            assertThat(appender.list).isEmpty();
+        } finally {
+            handlerLogger.detachAppender(appender);
+            appender.stop();
+        }
+    }
+
+    private static HttpRequest.Builder multipart(String contentType, String body) {
+        return HttpRequest.newBuilder()
+                .header("Content-Type", contentType)
+                .method("GET", HttpRequest.BodyPublishers.ofString(body));
+    }
+
+    @Test
+    void multipartFailureOnTheServerSideStillReturns500() throws Exception {
+        String adminToken = signToken(STAFF_KEY_PAIR, STAFF_ISSUER, STAFF_AUDIENCE, "staff-admin-storage", List.of("ADMIN"), clock.instant().plusSeconds(300));
+        String corrId = "corr-multipart-storage-" + UUID.randomUUID();
+        HttpResponse<String> response = get("/api/v1/admin/test-multipart-storage", adminToken, corrId);
+        assertThat(response.statusCode()).isEqualTo(500);
+        assertProblemDetail(response, 500, "INTERNAL_ERROR", corrId);
     }
 
     @Test
