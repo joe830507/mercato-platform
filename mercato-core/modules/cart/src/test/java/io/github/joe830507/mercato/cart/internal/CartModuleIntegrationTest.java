@@ -49,8 +49,11 @@ import java.util.concurrent.atomic.AtomicInteger;
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.jdbc.support.JdbcTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
 /**
@@ -310,6 +313,95 @@ class CartModuleIntegrationTest {
         // Updating non-existent item throws ResourceNotFoundException
         assertThatThrownBy(() -> cartService.updateItemQuantity(buyer, skuRemovedBeforeDeduct, 1))
                 .isInstanceOf(ResourceNotFoundException.class);
+    }
+
+    @Test
+    void deductItemsRollsBackWithCallerTransaction() {
+        String buyer = newId("buyer_rollback");
+        String partial = registerActiveSku("sku_rb_partial", 10_000L, 50);
+        String full = registerActiveSku("sku_rb_full", 10_000L, 50);
+        cartService.addItem(buyer, partial, 5);
+        cartService.addItem(buyer, full, 2);
+
+        assertThatThrownBy(() -> new TransactionTemplate(TRANSACTIONS).executeWithoutResult(status -> {
+            cartService.deductItems(buyer, List.of(
+                    new CartDeductionLine(partial, 3),
+                    new CartDeductionLine(full, 2)
+            ));
+            // The deduction is visible inside the caller's transaction before it fails
+            assertThat(quantities(cartService.getCart(buyer))).containsOnly(Map.entry(partial, 2));
+            throw new IllegalStateException("caller failed");
+        })).isInstanceOf(IllegalStateException.class).hasMessage("caller failed");
+
+        assertThat(quantities(cartService.getCart(buyer)))
+                .containsOnly(Map.entry(partial, 5), Map.entry(full, 2));
+    }
+
+    @Test
+    void cartAboveLoweredSkuLimitCannotGrowButCanShrink() {
+        String buyer = newId("buyer_above");
+        String first = registerActiveSku("sku_above_1", 10_000L, 50);
+        String second = registerActiveSku("sku_above_2", 10_000L, 50);
+        String third = registerActiveSku("sku_above_3", 10_000L, 50);
+        for (String sku : List.of(first, second, third)) {
+            cartService.addItem(buyer, sku, 5);
+        }
+        properties.setMaxDistinctSkus(2);
+        CartView before = cartService.getCart(buyer);
+
+        String extra = registerActiveSku("sku_above_extra", 10_000L, 50);
+        assertSkuLimitExceeded(() -> cartService.addItem(buyer, first, 1));
+        assertSkuLimitExceeded(() -> cartService.addItem(buyer, extra, 1));
+        assertSkuLimitExceeded(() -> cartService.updateItemQuantity(buyer, first, 6));
+        assertThat(cartService.getCart(buyer)).isEqualTo(before);
+
+        // Unchanged and lower quantities are not increases
+        cartService.updateItemQuantity(buyer, first, 5);
+        assertThat(quantities(cartService.updateItemQuantity(buyer, first, 4))).containsEntry(first, 4);
+        assertThat(quantities(cartService.removeItem(buyer, third))).containsOnlyKeys(first, second);
+    }
+
+    @Test
+    void cartExactlyAtLoweredSkuLimitCanGrowExistingLinesOnly() {
+        String buyer = newId("buyer_at");
+        String first = registerActiveSku("sku_at_1", 10_000L, 50);
+        String second = registerActiveSku("sku_at_2", 10_000L, 50);
+        cartService.addItem(buyer, first, 5);
+        cartService.addItem(buyer, second, 5);
+        properties.setMaxDistinctSkus(2);
+
+        cartService.addItem(buyer, first, 1);
+        cartService.updateItemQuantity(buyer, second, 9);
+        String extra = registerActiveSku("sku_at_extra", 10_000L, 50);
+        assertSkuLimitExceeded(() -> cartService.addItem(buyer, extra, 1));
+
+        assertThat(quantities(cartService.getCart(buyer)))
+                .containsOnly(Map.entry(first, 6), Map.entry(second, 9));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"", "sku\u0000bad", "sku/bad", "sku bad", "sku_bad\n",
+            "a2345678901234567890123456789012345678901234567890123456789012345"})
+    void malformedSkuIdIsRejectedByEveryModuleOperation(String skuId) {
+        String buyer = newId("buyer_bad_sku");
+        assertThatThrownBy(() -> cartService.addItem(buyer, skuId, 1))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> cartService.updateItemQuantity(buyer, skuId, 1))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> cartService.removeItem(buyer, skuId))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> cartService.deductItems(buyer, List.of(new CartDeductionLine(skuId, 1))))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    private static void assertSkuLimitExceeded(org.assertj.core.api.ThrowableAssert.ThrowingCallable call) {
+        assertThatThrownBy(call).isInstanceOfSatisfying(CartLimitExceededException.class, ex ->
+                assertThat(ex.getLimitType()).isEqualTo(CartLimitExceededException.LimitType.MAX_DISTINCT_SKUS));
+    }
+
+    private static Map<String, Integer> quantities(CartView cart) {
+        return cart.items().stream()
+                .collect(java.util.stream.Collectors.toMap(CartItemView::skuId, CartItemView::quantity));
     }
 
     private String registerActiveSku(String prefix, long priceMinor, int availableQty) {

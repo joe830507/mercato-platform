@@ -12,6 +12,7 @@ import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
+import tools.jackson.databind.annotation.JsonDeserialize;
 
 /**
  * Buyer-facing shopping cart REST API ({@code /api/v1/cart/**}, strictly {@code ROLE_BUYER}).
@@ -31,10 +32,15 @@ class CartController {
         this.actorContext = Objects.requireNonNull(actorContext, "actorContext must not be null");
     }
 
-    record AddCartItemRequest(String skuId, Integer quantity) {
+    record AddCartItemRequest(
+            String skuId,
+            @JsonDeserialize(using = StrictIntegerDeserializer.class) Integer quantity
+    ) {
     }
 
-    record UpdateCartItemRequest(Integer quantity) {
+    record UpdateCartItemRequest(
+            @JsonDeserialize(using = StrictIntegerDeserializer.class) Integer quantity
+    ) {
     }
 
     @GetMapping
@@ -51,6 +57,7 @@ class CartController {
         if (request.quantity() == null) {
             throw new IllegalArgumentException("quantity must not be null");
         }
+        CartService.validateSkuId(request.skuId());
         String buyerId = actorContext.requireBuyer().subjectId();
         return cart.addItem(buyerId, request.skuId(), request.quantity());
     }
@@ -63,12 +70,14 @@ class CartController {
         if (request.quantity() == null) {
             throw new IllegalArgumentException("quantity must not be null");
         }
+        CartService.validateSkuId(skuId);
         String buyerId = actorContext.requireBuyer().subjectId();
         return cart.updateItemQuantity(buyerId, skuId, request.quantity());
     }
 
     @DeleteMapping("/items/{skuId}")
     CartView removeItem(@PathVariable String skuId) {
+        CartService.validateSkuId(skuId);
         String buyerId = actorContext.requireBuyer().subjectId();
         return cart.removeItem(buyerId, skuId);
     }

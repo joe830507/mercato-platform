@@ -50,9 +50,14 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Primary;
@@ -310,6 +315,71 @@ class CartIntegrationTest {
         assertThat(send("PUT", "/api/v1/cart/items/" + sku, buyerToken, "{\"quantity\":99}").statusCode()).isEqualTo(200);
         assertProblem(send("PUT", "/api/v1/cart/items/" + sku, buyerToken, "{\"quantity\":0}"), 400, "INVALID_REQUEST");
         assertProblem(send("PUT", "/api/v1/cart/items/" + sku, buyerToken, "{\"quantity\":100}"), 400, "INVALID_REQUEST");
+    }
+
+    @Test
+    @ExtendWith(OutputCaptureExtension.class)
+    void malformedSkuIdReturns400WithoutErrorLog(CapturedOutput output) throws Exception {
+        String buyerToken = signBuyerToken("buyer_bad_sku_" + UUID.randomUUID());
+        String tooLong = "s".repeat(65);
+
+        // "\\u0000" is sent as a JSON escape, so the parsed skuId contains a real NUL character
+        for (String skuId : List.of("sku\\u0000bad", "sku/bad", "sku bad", tooLong)) {
+            assertProblem(send("POST", "/api/v1/cart/items", buyerToken,
+                    "{\"skuId\":\"" + skuId + "\",\"quantity\":1}"), 400, "INVALID_REQUEST");
+        }
+        for (String pathSkuId : List.of("sku%20bad", tooLong)) {
+            String path = "/api/v1/cart/items/" + pathSkuId;
+            assertProblem(send("PUT", path, buyerToken, "{\"quantity\":1}"), 400, "INVALID_REQUEST");
+            assertProblem(send("DELETE", path, buyerToken, null), 400, "INVALID_REQUEST");
+        }
+
+        assertThat(output.getAll()).doesNotContain("Unhandled exception for", " ERROR ", "\"ERROR\"");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"1.5", "1.0", "1e0", "\"1\"", "true", "null", "[1]", "{}", "2147483648", "9999999999999"})
+    void nonIntegerQuantityReturns400AndLeavesCartUnchanged(String quantity) throws Exception {
+        String buyerToken = signBuyerToken("buyer_bad_qty_" + UUID.randomUUID());
+        String sku = createActiveProduct("Strict Quantity Item", "Default", 10_000L, 20).skus().getFirst().skuId();
+        assertThat(send("POST", "/api/v1/cart/items", buyerToken,
+                "{\"skuId\":\"" + sku + "\",\"quantity\":3}").statusCode()).isEqualTo(200);
+
+        assertProblem(send("POST", "/api/v1/cart/items", buyerToken,
+                "{\"skuId\":\"" + sku + "\",\"quantity\":" + quantity + "}"), 400, "INVALID_REQUEST");
+        assertProblem(send("PUT", "/api/v1/cart/items/" + sku, buyerToken,
+                "{\"quantity\":" + quantity + "}"), 400, "INVALID_REQUEST");
+
+        JsonNode cart = json.readTree(send("GET", "/api/v1/cart", buyerToken, null).body());
+        assertThat(findItem(cart, sku).get("quantity").asInt()).isEqualTo(3);
+    }
+
+    @Test
+    void amountOverflowIsCappedAndCartStaysUsable() throws Exception {
+        String buyerToken = signBuyerToken("buyer_overflow_" + UUID.randomUUID());
+        long maxPrice = Long.MAX_VALUE / 100 * 100;
+        String sku1 = createActiveProduct("Priceless Vase", "Blue", maxPrice, 20).skus().getFirst().skuId();
+        String sku2 = createActiveProduct("Priceless Bowl", "Green", 10_000L, 20).skus().getFirst().skuId();
+        String itemPath = "/api/v1/cart/items/" + sku1;
+
+        // Line total overflows on add and on update
+        assertCartTotal(send("POST", "/api/v1/cart/items", buyerToken,
+                "{\"skuId\":\"" + sku1 + "\",\"quantity\":2}"), Long.MAX_VALUE);
+        assertCartTotal(send("PUT", itemPath, buyerToken, "{\"quantity\":3}"), Long.MAX_VALUE);
+        assertCartTotal(send("PUT", itemPath, buyerToken, "{\"quantity\":1}"), maxPrice);
+
+        // Sum of lines overflows, including after a price rise the buyer did not cause
+        assertCartTotal(send("POST", "/api/v1/cart/items", buyerToken,
+                "{\"skuId\":\"" + sku2 + "\",\"quantity\":1}"), Long.MAX_VALUE);
+        catalog.changePrice(sku2, Money.twd(maxPrice));
+        assertCartTotal(send("GET", "/api/v1/cart", buyerToken, null), Long.MAX_VALUE);
+
+        assertCartTotal(send("DELETE", itemPath, buyerToken, null), maxPrice);
+    }
+
+    private void assertCartTotal(HttpResponse<String> response, long expectedTotalMinor) {
+        assertThat(response.statusCode()).isEqualTo(200);
+        assertThat(json.readTree(response.body()).get("totalAmountMinor").asLong()).isEqualTo(expectedTotalMinor);
     }
 
     @Test

@@ -23,7 +23,8 @@ public interface CartModuleApi {
 
     /**
      * Sets the exact {@code quantity} for an existing line without changing its price baseline.
-     * Throws {@code ResourceNotFoundException} when the SKU is not in the buyer's cart.
+     * Throws {@code ResourceNotFoundException} when the SKU is not in the buyer's cart, and
+     * {@link CartLimitExceededException} when increasing a line of a cart above the SKU limit.
      */
     CartView updateItemQuantity(String buyerId, String skuId, int quantity);
 
@@ -39,7 +40,7 @@ public interface CartModuleApi {
      * when present so order-event consumers can commit deduction and Inbox records atomically.
      *
      * @throws IllegalArgumentException if {@code buyerId} is blank or {@code lines} contains
-     *     duplicate SKUs or non-positive quantities
+     *     malformed or duplicate SKUs or non-positive quantities
      */
     void deductItems(String buyerId, List<CartDeductionLine> lines);
 }

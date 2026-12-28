@@ -7,7 +7,8 @@ import java.util.Objects;
 /**
  * Buyer-facing cart snapshot enriched with current catalog prices and inventory availability.
  *
- * <p>All monetary amounts are in integer minor units (e.g. TWD cents).
+ * <p>All monetary amounts are in integer minor units (e.g. TWD cents). Line and cart totals that
+ * would overflow are capped at {@link Long#MAX_VALUE}.
  */
 public record CartView(
         String cartId,

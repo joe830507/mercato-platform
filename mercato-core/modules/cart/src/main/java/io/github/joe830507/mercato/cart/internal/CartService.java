@@ -27,6 +27,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -44,7 +45,7 @@ class CartService implements CartModuleApi {
 
     private static final String DEFAULT_CURRENCY = "TWD";
     private static final int MAX_BUYER_ID_LENGTH = 128;
-    private static final int MAX_SKU_ID_LENGTH = 64;
+    private static final Pattern SKU_ID = Pattern.compile("^[A-Za-z0-9_-]{1,64}$");
 
     private final CartRepository repository;
     private final CatalogModuleApi catalog;
@@ -93,7 +94,6 @@ class CartService implements CartModuleApi {
         validateBuyerId(buyerId);
         validateSkuId(skuId);
         int maxItemQty = properties.getMaxItemQuantity();
-        int maxDistinctSkus = properties.getMaxDistinctSkus();
         validateSingleInputQuantity(quantity, maxItemQty);
 
         SkuOffer offer = catalog.findSkus(List.of(skuId)).stream()
@@ -110,6 +110,7 @@ class CartService implements CartModuleApi {
 
             CartRow cart = ensureCartAndLock(buyerId, now);
             Optional<CartItemRow> existing = repository.findItem(cart.cartId(), skuId);
+            requireWithinDistinctSkuLimit(cart.cartId(), skuId, existing.isEmpty());
 
             if (existing.isPresent()) {
                 int currentQty = existing.get().quantity();
@@ -134,17 +135,6 @@ class CartService implements CartModuleApi {
                         now
                 );
             } else {
-                int distinctCount = repository.countItems(cart.cartId());
-                if (distinctCount >= maxDistinctSkus) {
-                    throw new CartLimitExceededException(
-                            skuId,
-                            CartLimitExceededException.LimitType.MAX_DISTINCT_SKUS,
-                            maxDistinctSkus,
-                            distinctCount + 1,
-                            "Cart already has " + distinctCount
-                                    + " distinct SKUs (limit " + maxDistinctSkus + ")"
-                    );
-                }
                 repository.insertItem(
                         cart.cartId(),
                         skuId,
@@ -172,15 +162,16 @@ class CartService implements CartModuleApi {
             if (cart.isEmpty()) {
                 throw new ResourceNotFoundException("Cart item not found");
             }
+            CartItemRow existing = repository.findItem(cart.get().cartId(), skuId)
+                    .orElseThrow(() -> new ResourceNotFoundException("Cart item not found"));
+            if (quantity > existing.quantity()) {
+                requireWithinDistinctSkuLimit(cart.get().cartId(), skuId, false);
+            }
 
             Instant nowInstant = clock.instant();
             OffsetDateTime now = OffsetDateTime.ofInstant(nowInstant, ZoneOffset.UTC);
 
-            int updated = repository.updateItemQuantity(cart.get().cartId(), skuId, quantity, now);
-            if (updated == 0) {
-                throw new ResourceNotFoundException("Cart item not found");
-            }
-
+            repository.updateItemQuantity(cart.get().cartId(), skuId, quantity, now);
             repository.touchCart(cart.get().cartId(), now);
             return buildCartView(cart.get().cartId(), buyerId, nowInstant);
         });
@@ -287,6 +278,25 @@ class CartService implements CartModuleApi {
                 .orElseThrow(() -> new IllegalStateException("Cart row missing after insert for buyer"));
     }
 
+    /**
+     * Guards every quantity increase: a cart left above a lowered limit cannot grow at all, while a
+     * cart exactly at the limit can still grow its existing lines.
+     */
+    private void requireWithinDistinctSkuLimit(String cartId, String skuId, boolean newLine) {
+        int limit = properties.getMaxDistinctSkus();
+        int distinctCount = repository.countItems(cartId);
+        int attempted = newLine ? distinctCount + 1 : distinctCount;
+        if (attempted > limit) {
+            throw new CartLimitExceededException(
+                    skuId,
+                    CartLimitExceededException.LimitType.MAX_DISTINCT_SKUS,
+                    limit,
+                    attempted,
+                    "Cart already has " + distinctCount + " distinct SKUs (limit " + limit + ")"
+            );
+        }
+    }
+
     private CartView buildCartView(String cartId, String buyerId, Instant updatedAt) {
         List<CartItemRow> rows = repository.findItems(cartId);
         if (rows.isEmpty()) {
@@ -337,9 +347,9 @@ class CartService implements CartModuleApi {
                 hasWarnings = true;
             }
 
-            long lineTotalMinor = Math.multiplyExact(currentPriceMinor, (long) row.quantity());
+            long lineTotalMinor = saturatedMultiply(currentPriceMinor, row.quantity());
             totalQuantity = Math.addExact(totalQuantity, row.quantity());
-            totalAmountMinor = Math.addExact(totalAmountMinor, lineTotalMinor);
+            totalAmountMinor = saturatedAdd(totalAmountMinor, lineTotalMinor);
 
             items.add(new CartItemView(
                     row.skuId(),
@@ -381,15 +391,25 @@ class CartService implements CartModuleApi {
         return new CartView(cartId, buyerId, DEFAULT_CURRENCY, List.of(), 0, 0, 0L, false, updatedAt);
     }
 
+    // Prices can rise after an add, so amounts saturate rather than throw: the buyer must always be
+    // able to view and shrink the cart. Operands are never negative.
+    private static long saturatedMultiply(long priceMinor, int quantity) {
+        return priceMinor > Long.MAX_VALUE / quantity ? Long.MAX_VALUE : priceMinor * quantity;
+    }
+
+    private static long saturatedAdd(long left, long right) {
+        return left > Long.MAX_VALUE - right ? Long.MAX_VALUE : left + right;
+    }
+
     private static void validateBuyerId(String buyerId) {
         if (buyerId == null || buyerId.isBlank() || buyerId.length() > MAX_BUYER_ID_LENGTH) {
             throw new IllegalArgumentException("buyerId must be between 1 and " + MAX_BUYER_ID_LENGTH + " characters");
         }
     }
 
-    private static void validateSkuId(String skuId) {
-        if (skuId == null || skuId.isBlank() || skuId.length() > MAX_SKU_ID_LENGTH) {
-            throw new IllegalArgumentException("skuId must be between 1 and " + MAX_SKU_ID_LENGTH + " characters");
+    static void validateSkuId(String skuId) {
+        if (skuId == null || !SKU_ID.matcher(skuId).matches()) {
+            throw new IllegalArgumentException("skuId must match " + SKU_ID.pattern());
         }
     }
 
