@@ -35,6 +35,9 @@ mercato:
   search:
     # Set for one start to rebuild the whole search index from the catalog module
     rebuild-on-startup: ${MERCATO_SEARCH_REBUILD_ON_STARTUP:false}
+  cart:
+    max-item-quantity: ${MERCATO_CART_MAX_ITEM_QUANTITY:99}
+    max-distinct-skus: ${MERCATO_CART_MAX_DISTINCT_SKUS:50}
   security:
     role-claim-path: realm_access.roles
     # Access token TTL is 5 minutes (300s) in Keycloak; account disablement/role revocation
