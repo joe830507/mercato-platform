@@ -1,7 +1,7 @@
 # ADR-0005：支付、逾時與取消競態仲裁及庫存單向收斂狀態機
 
 - **狀態**：Accepted
-- **日期**：2026-12-27
+- **日期**：2026-12-28
 - **對應版本 / 階段**：`mercato` v1.3 / P0a（批次一第 3 項、批次三第 8–9 項、批次四第 10 項）
 - **相關文件**：
   - [mercato.md](../mercato.md)（第六、十、十一節）
@@ -66,6 +66,7 @@ HELD ──────────────┼─── Release ────
 | **`CancelRestockIfCommitted`** | **不動（No-Op）**（尚未 Commit，不觸發回補） | 轉 `CANCELLED_RESTOCKED`（`available_qty += qty`） | 冪等略過（No-Op） | 冪等略過（No-Op） |
 
 - **天然抗亂序（情境 A）**：即使付款後秒取消導致 `CancelRestock` 先於 `Commit` 抵達，`HELD` 會直接轉入 `CANCELLED_RESTOCKED` 並回補庫存；隨後遲到的 `Commit` 碰到吸收終態直接安全忽略；反之若 `Commit` 先到再收到 `CancelRestock`，也會從 `COMMITTED` 轉入 `CANCELLED_RESTOCKED` 並回補一次。無論到達順序與重送次數，最終狀態與庫存量完全一致。
+- **`CancelRestockIfCommitted` 契約澄清**：`CancelRestockIfCommitted` **並非**獨立的指令或事件類型——既有的 **`mercato.inventory.cancel_restock`** 指令本身即完整具備相同語意（`COMMITTED` → 回補 `available_qty`、`RELEASED` → 僅狀態轉移至 `CANCELLED_RESTOCKED` 而不重複加回庫存、`HELD` → 釋放並轉為 `CANCELLED_RESTOCKED`）。因此 `mercato.inventory.commands.v1` 的庫存指令契約嚴格維持 3 個標準指令（`commit_reservation`、`release_reservation`、`cancel_restock`），不另外新增第四種指令事件。
 - **消除 `RELEASED` 恢復語意矛盾**：一般 `Commit` 絕不反向操作 `RELEASED`，只有寬限期晚到付款路徑能顯式呼叫 `ReReserveAndCommit(checkout_id)`，並統一處理 `RELEASED`（重新條件扣庫）、`HELD`（直接收斂為 `COMMITTED` 且令遲到 `Release` 失效）、`COMMITTED`（當機重試冪等成功）與 `CANCELLED_RESTOCKED`（拒絕）四種狀態。
 
 ### 3. 孤兒預留掃描反查 `Ordering`（含 Fail-Safe 跳過，覆蓋情境 B）
