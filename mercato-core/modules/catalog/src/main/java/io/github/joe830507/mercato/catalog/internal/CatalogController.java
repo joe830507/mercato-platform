@@ -2,11 +2,8 @@ package io.github.joe830507.mercato.catalog.internal;
 
 import io.github.joe830507.mercato.catalog.api.CatalogModuleApi;
 import io.github.joe830507.mercato.catalog.api.ProductSnapshot;
-import io.github.joe830507.mercato.libs.observability.CorrelationId;
+import io.github.joe830507.mercato.iam.api.ResourceNotFoundException;
 import java.util.List;
-import org.springframework.http.HttpStatus;
-import org.springframework.http.ProblemDetail;
-import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -41,6 +38,7 @@ class CatalogController {
                 .toList();
     }
 
+    /** The same answer for drafts, delisted and unknown products, so none of them can be told apart. */
     @GetMapping("/{productId}")
     ProductResponse product(@PathVariable String productId) {
         List<ProductSnapshot> found =
@@ -49,7 +47,7 @@ class CatalogController {
                 .filter(p -> !p.listedSkus().isEmpty())
                 .map(CatalogController::response)
                 .findFirst()
-                .orElseThrow(ProductNotFoundException::new);
+                .orElseThrow(() -> new ResourceNotFoundException("Product not found"));
     }
 
     private static ProductResponse response(ProductSnapshot product) {
@@ -59,17 +57,5 @@ class CatalogController {
                         .map(sku -> new SkuResponse(sku.skuId(), sku.sellerId(), sku.specName(),
                                 sku.priceMinor(), sku.currency(), sku.priceVersion()))
                         .toList());
-    }
-
-    /** The same answer for drafts, delisted and unknown products, so none of them can be told apart. */
-    @ExceptionHandler(ProductNotFoundException.class)
-    ProblemDetail productNotFound() {
-        ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.NOT_FOUND, "Product not found");
-        problem.setProperty("code", "NOT_FOUND");
-        problem.setProperty("correlationId", CorrelationId.current());
-        return problem;
-    }
-
-    private static final class ProductNotFoundException extends RuntimeException {
     }
 }

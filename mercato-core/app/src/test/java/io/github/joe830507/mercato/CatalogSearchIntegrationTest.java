@@ -28,6 +28,7 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -173,9 +174,27 @@ class CatalogSearchIntegrationTest {
     void invalidInputIsAClientError(String query) throws Exception {
         JsonNode problem = get("/api/v1/search/products?" + query, 400);
 
+        assertInvalidRequest(problem);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"keyword=%zz", "keyword=%", "keyword=%FF", "categoryId=%zz", "size=%zz", "other=%zz"})
+    void malformedPercentEncodingIsAClientError(String query) throws Exception {
+        RawHttp.Response response = RawHttp.get(port, "/api/v1/search/products?" + query, Map.of());
+
+        assertThat(response.status()).as(response.body()).isEqualTo(400);
+        assertThat(response.contentType()).startsWith("application/problem+json");
+        assertInvalidRequest(json.readTree(response.body()));
+    }
+
+    private static void assertInvalidRequest(JsonNode problem) {
+        assertThat(problem.get("type").asString()).isEqualTo("https://mercato.dev/problems/invalid-request");
+        assertThat(problem.get("title").asString()).isEqualTo("Bad Request");
+        assertThat(problem.get("status").asInt()).isEqualTo(400);
+        assertThat(problem.get("detail").asString()).isNotBlank();
         assertThat(problem.get("code").asString()).isEqualTo("INVALID_REQUEST");
         assertThat(problem.get("correlationId").asString()).isNotBlank();
-        assertThat(problem.get("status").asInt()).isEqualTo(400);
+        assertThat(problem.get("details").isObject()).isTrue();
     }
 
     @ParameterizedTest
@@ -212,7 +231,8 @@ class CatalogSearchIntegrationTest {
 
             assertThat(problem.remove("correlationId").asString()).isNotBlank();
             assertThat(problem).isEqualTo(json.readTree("""
-                    {"title": "Not Found", "status": 404, "detail": "Product not found", "code": "NOT_FOUND"}
+                    {"type": "https://mercato.dev/problems/not-found", "title": "Not Found", "status": 404,
+                     "detail": "Product not found", "code": "NOT_FOUND", "details": {}}
                     """));
         }
     }

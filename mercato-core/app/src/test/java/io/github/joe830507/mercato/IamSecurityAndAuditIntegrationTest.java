@@ -175,6 +175,11 @@ class IamSecurityAndAuditIntegrationTest {
         String boom() {
             throw new RuntimeException("secret-db-password-leak");
         }
+
+        @GetMapping("/api/v1/admin/test-illegal-state")
+        String illegalState() {
+            throw new IllegalStateException("server-side bug");
+        }
     }
 
     private final HttpClient httpClient = HttpClient.newHttpClient();
@@ -672,7 +677,7 @@ class IamSecurityAndAuditIntegrationTest {
     void mvc4xxHandlersReturnCleanProblemDetailAndAuditAuthenticatedAdmin404And405() throws Exception {
         // Anonymous public path miss -> 404 NOT_FOUND (not 500)
         String anon404Corr = "corr-anon-404-" + UUID.randomUUID();
-        HttpResponse<String> anon404 = get("/api/v1/products/none", null, anon404Corr);
+        HttpResponse<String> anon404 = get("/api/v1/products/none/unregistered", null, anon404Corr);
         assertThat(anon404.statusCode()).isEqualTo(404);
         assertProblemDetail(anon404, 404, "NOT_FOUND", anon404Corr);
         assertNoAuditLogForCorrelation(anon404Corr);
@@ -818,6 +823,35 @@ class IamSecurityAndAuditIntegrationTest {
         assertThat(response.statusCode()).isEqualTo(400);
         assertProblemDetail(response, 400, "INVALID_REQUEST", corrId);
         assertThat(response.body()).doesNotContain("<html", "jsessionid");
+    }
+
+    @Test
+    void malformedPercentEncodingInQueryReturns400InsteadOf500() throws Exception {
+        String adminToken = signToken(STAFF_KEY_PAIR, STAFF_ISSUER, STAFF_AUDIENCE, "staff-admin-encoding", List.of("ADMIN"), clock.instant().plusSeconds(300));
+        List<String> paths = List.of(
+                "/api/v1/admin/outbox/events?status=%zz",
+                "/api/v1/admin/outbox/events?status=FAILED&cursor=%zz",
+                "/api/v1/admin/audit-logs?actorId=%zz",
+                "/actuator/health?unknown=%zz"
+        );
+        for (String path : paths) {
+            String corrId = "corr-bad-encoding-" + UUID.randomUUID();
+            RawHttp.Response response = RawHttp.get(port, path, Map.of(
+                    "Authorization", "Bearer " + adminToken,
+                    "X-Correlation-Id", corrId
+            ));
+            assertThat(response.status()).as(path).isEqualTo(400);
+            assertProblemDetail(response.contentType(), response.body(), 400, "INVALID_REQUEST", corrId);
+        }
+    }
+
+    @Test
+    void otherIllegalStateExceptionsStillReturn500() throws Exception {
+        String adminToken = signToken(STAFF_KEY_PAIR, STAFF_ISSUER, STAFF_AUDIENCE, "staff-admin-state", List.of("ADMIN"), clock.instant().plusSeconds(300));
+        String corrId = "corr-illegal-state-" + UUID.randomUUID();
+        HttpResponse<String> response = get("/api/v1/admin/test-illegal-state", adminToken, corrId);
+        assertThat(response.statusCode()).isEqualTo(500);
+        assertProblemDetail(response, 500, "INTERNAL_ERROR", corrId);
     }
 
     @Test
@@ -1021,9 +1055,24 @@ class IamSecurityAndAuditIntegrationTest {
             String expectedCode,
             String expectedCorrelationId
     ) throws Exception {
-        String contentType = response.headers().firstValue("Content-Type").orElse("");
+        assertProblemDetail(
+                response.headers().firstValue("Content-Type").orElse(""),
+                response.body(),
+                expectedStatus,
+                expectedCode,
+                expectedCorrelationId
+        );
+    }
+
+    private void assertProblemDetail(
+            String contentType,
+            String responseBody,
+            int expectedStatus,
+            String expectedCode,
+            String expectedCorrelationId
+    ) throws Exception {
         assertThat(contentType).startsWith("application/problem+json");
-        JsonNode body = objectMapper.readTree(response.body());
+        JsonNode body = objectMapper.readTree(responseBody);
         assertThat(body.get("status").asInt()).isEqualTo(expectedStatus);
         assertThat(body.get("type").asText()).startsWith("https://mercato.dev/problems/");
         assertThat(body.get("title").asText()).isNotBlank();
@@ -1031,7 +1080,7 @@ class IamSecurityAndAuditIntegrationTest {
         assertThat(body.get("code").asText()).isEqualTo(expectedCode);
         assertThat(body.get("correlationId").asText()).isEqualTo(expectedCorrelationId);
         assertThat(body.has("details")).isTrue();
-        assertThat(response.body()).doesNotContain("Exception", "java.");
+        assertThat(responseBody).doesNotContain("Exception", "java.");
     }
 
     private void assertNoAuditLogForCorrelation(String correlationId) {

@@ -153,7 +153,7 @@ Execution Time: 2.026 ms
 
 ## 五、買家 API
 
-都不需登入。錯誤為 `application/problem+json`，附 `code` 與 `correlationId`。
+都不需登入。錯誤為 `application/problem+json`，附 `type`、`code`、`correlationId` 與 `details`，由 `iam` 的全域例外處理統一產生：`catalog` 以 `iam.api.ResourceNotFoundException` 表示找不到商品，`search` 不自行處理例外。
 
 | 路徑 | 說明 |
 | ----- | ----- |
@@ -170,9 +170,9 @@ Execution Time: 2.026 ms
 | `size` | 1 至 100，預設 20 |
 | `cursor` | 上一頁回傳的 `nextCursor`；最後一頁為 `null` |
 
-輸入不合法時回 `400 INVALID_REQUEST`，不會自動修正。
+輸入不合法時回 `400 INVALID_REQUEST`，不會自動修正；包含無法解碼的參數，例如 `keyword=%zz`。
 
-`correlationId` 取自日誌 MDC 的 `correlation_id`，由請求入口（第 4 項）設定；沒有時自動產生。
+回應與 `X-Correlation-Id` 標頭的 `correlationId` 由 `iam` 的請求入口決定；商品事件從日誌 MDC 的 `correlation_id` 取得同一個值，沒有時自動產生。
 
 ## 六、範例資料
 
@@ -189,6 +189,7 @@ Execution Time: 2.026 ms
 | 單字、兩字詞、不分大小寫、全部符合 | `ProductSearchTest`、`SearchTextTest`、`SearchPlanTest` |
 | 相關度順序、最近一次上架時間 | `ProductSearchTest`、`CatalogServiceTest` |
 | 游標分頁、超過 100 筆回 `400` | `ProductSearchTest`：500 筆同值資料；`CatalogSearchIntegrationTest` |
+| 錯誤格式、無法解碼的參數回 `400` | `CatalogSearchIntegrationTest`；後台端點見 `IamSecurityAndAuditIntegrationTest` |
 | 事件重複、亂序 | `ProductIndexerTest`：4 個版本的 24 種順序，各送兩次 |
 | 更新中斷、`FAILED` 後重送 | `CatalogSearchIntegrationTest` |
 | 不合規格的事件直接轉 `FAILED`，暫時性錯誤仍重試 | `ProductIndexerFailureTest`：25 種不合規格的事件、資料庫錯誤、舊版本、其他類型 |
