@@ -90,6 +90,71 @@ class ReservationConcurrencyTest extends InventoryTestBase {
         assertStock(b, 0, 2);
     }
 
+    /** Buyers of both last items: each loser must see both as short, never only the first. */
+    @RepeatedTest(5)
+    void everyLoserOfTheLastItemsSeesAllShortSkus() throws Exception {
+        String a = newSku("a", 1);
+        String b = newSku("b", 10_000);
+        String c = newSku("c", 1);
+
+        List<ReserveResult> results = runTogether(IntStream.range(0, 200)
+                .<Callable<ReserveResult>>mapToObj(i -> () -> inventory.reserve(newId("chk"), i % 2 == 0
+                        ? List.of(line(a, 1), line(b, 1), line(c, 1))
+                        : List.of(line(c, 1), line(b, 1), line(a, 1))))
+                .toList());
+
+        assertThat(Collections.frequency(results, ReserveResult.of(Outcome.RESERVED))).isEqualTo(1);
+        assertThat(Collections.frequency(results, ReserveResult.outOfStock(List.of(a, c)))).isEqualTo(199);
+        assertStock(a, 0, 1);
+        assertStock(b, 9_999, 1);
+        assertStock(c, 0, 1);
+    }
+
+    /** A refused checkout briefly takes stock before rolling back; that must not cost others a sale. */
+    @Test
+    void refusedCheckoutsNeverMakeAvailableStockLookShort() throws Exception {
+        String scarce = newSku("a", 1);
+        String alsoScarce = newSku("c", 1);
+        for (int round = 0; round < 50; round++) {
+            String wanted = newSku("b", 1);
+
+            List<Callable<ReserveResult>> tasks = new ArrayList<>(Collections.nCopies(10,
+                    () -> inventory.reserve(newId("chk"),
+                            List.of(line(alsoScarce, 2), line(wanted, 1), line(scarce, 2)))));
+            tasks.add(() -> inventory.reserve(newId("chk"), List.of(line(wanted, 1))));
+            List<ReserveResult> results = runTogether(tasks);
+
+            assertThat(results.getLast()).isEqualTo(ReserveResult.of(Outcome.RESERVED));
+            assertThat(results.subList(0, 10)).allSatisfy(result ->
+                    assertThat(result.unavailableSkuIds()).contains(scarce, alsoScarce));
+            assertStock(wanted, 0, 1);
+        }
+    }
+
+    /** Test plan K13: restocking and releasing while shortages are being collected. */
+    @Test
+    void restockingDuringTheAttemptStillGivesAConsistentAnswer() throws Exception {
+        for (int round = 0; round < 100; round++) {
+            String a = newSku("a", 1);
+            String b = newSku("b", 1);
+            String c = newSku("c", 1);
+            String holder = reserved(line(b, 1));
+
+            List<Object> results = runTogether(List.<Callable<Object>>of(
+                    () -> inventory.reserve(newId("chk"), List.of(line(c, 2), line(b, 1), line(a, 2))),
+                    () -> adjust(a, 1),
+                    () -> inventory.release(holder)));
+
+            // C is never restocked, so the attempt always fails and always names C.
+            ReserveResult result = (ReserveResult) results.getFirst();
+            assertThat(result.outcome()).isEqualTo(Outcome.OUT_OF_STOCK);
+            assertThat(result.unavailableSkuIds()).contains(c).isSubsetOf(a, b, c);
+            assertStock(a, 2, 0);
+            assertStock(b, 1, 0);
+            assertStock(c, 1, 0);
+        }
+    }
+
     @Test
     void resubmittedCheckoutReservesOnce() throws Exception {
         String sku = newSku("retry", 100);

@@ -33,12 +33,13 @@ Schema 為 `mercato_inventory`，migration 為 `V2__create_stock_and_reservation
 | `adjustStock` | 增減可售庫存，第一次調整會建立 SKU；以 `adjustmentId` 冪等 |
 | `findStock`、`findReservationStatus` | 查詢，只供顯示或判斷流程，不能用來決定能否售出 |
 
-缺貨、重複、衝突都以回傳值表示，不丟例外。缺貨時會回報第一個不足的 SKU。
+缺貨、重複、衝突都以回傳值表示，不丟例外。`reserve` 缺貨時以 `unavailableSkuIds` 列出全部不足的 SKU（依 `sku_id` 排序，含沒有庫存紀錄的），其他結果為空清單。清單來自同一次預留嘗試的逐項檢查，只反映當下。`reacquire` 只回報缺貨，不列出 SKU。
 
 ## 三、防超賣與死鎖
 
 * **條件式原子更新**：檢查與扣減在同一個 `UPDATE ... WHERE available_qty + :delta >= 0`。並行交易等到列鎖後，PostgreSQL 會用最新值重新檢查條件，所以不會超賣。沒有先讀後寫，也不依賴 Redis。
 * **全有或全無**：任一項不足就回滾整次預留，連 `reservation` 都不留下，同一個 `checkout_id` 之後可以再試。
+* **列出全部缺貨**：遇到缺貨後，仍以同樣的條件更新與鎖順序檢查其餘商品，最後整次回滾，列鎖隨之釋放。其他結帳若正好在等這些列，會在回滾後以原本的數量重新檢查，不會被誤判為缺貨。
 * **避免死鎖**：鎖的順序固定為先 `reservation`，再依 `sku_id` 排序的 `stock`。所有多商品操作都用同一個排序，且在 Java 排序，不受資料庫 collation 影響。
 
 ## 四、預留狀態
@@ -115,6 +116,7 @@ Schema 為 `mercato_inventory`，migration 為 `V2__create_stock_and_reservation
 | ----- | ----- |
 | 情境 1 | 1,000 個執行緒同時搶 1 件，連續 5 輪：1 筆成功、999 筆缺貨 |
 | 情境 4 | 缺貨商品分別排在第一、中間、最後；相反順序併發 100 輪；另用鎖強制重現會死鎖的交錯順序 |
+| 列出全部缺貨 | 5 個 SKU 的全部 31 種缺貨組合，含沒有庫存紀錄的；200 筆併發搶兩個最後一件，落敗者都列出兩項；被拒的結帳不會讓別人誤判缺貨；檢查同時補貨與釋放 |
 | 情境 A（庫存） | `Commit`、`Release`、`CancelRestock` 各兩次的全部 90 種順序；`Commit` 與 `CancelRestock` 併發 100 輪 |
 | 狀態表 | 4 種狀態乘 4 種指令，共 16 格 |
 | 事件指令 | 經由真實的 Outbox、Relay 與 Inbox：重複、亂序、消費端提交前後中斷、發送端回滾；被拒絕的指令不擋後續指令，格式錯誤直接轉 `FAILED` |
