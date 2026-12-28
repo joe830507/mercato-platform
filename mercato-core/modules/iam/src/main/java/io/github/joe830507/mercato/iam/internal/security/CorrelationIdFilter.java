@@ -1,12 +1,11 @@
 package io.github.joe830507.mercato.iam.internal.security;
 
+import io.github.joe830507.mercato.libs.observability.CorrelationId;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
-import java.util.UUID;
-import java.util.regex.Pattern;
 import org.slf4j.MDC;
 import org.springframework.web.filter.OncePerRequestFilter;
 
@@ -17,10 +16,9 @@ import org.springframework.web.filter.OncePerRequestFilter;
  */
 public class CorrelationIdFilter extends OncePerRequestFilter {
 
-    public static final String HEADER_NAME = "X-Correlation-Id";
+    public static final String HEADER_NAME = CorrelationId.HEADER_NAME;
     public static final String REQUEST_ATTRIBUTE = CorrelationIdFilter.class.getName() + ".CORRELATION_ID";
-    public static final String MDC_KEY = "correlation_id";
-    private static final Pattern VALID_PATTERN = Pattern.compile("^[A-Za-z0-9._-]{1,128}$");
+    public static final String MDC_KEY = CorrelationId.MDC_KEY;
 
     @Override
     protected void doFilterInternal(
@@ -60,7 +58,7 @@ public class CorrelationIdFilter extends OncePerRequestFilter {
     }
 
     public static boolean isValid(String candidate) {
-        return candidate != null && VALID_PATTERN.matcher(candidate).matches();
+        return CorrelationId.isValid(candidate);
     }
 
     private static String validateOrGenerate(String raw) {
@@ -68,6 +66,6 @@ public class CorrelationIdFilter extends OncePerRequestFilter {
     }
 
     private static String generate() {
-        return "req_" + UUID.randomUUID();
+        return CorrelationId.generate();
     }
 }

@@ -39,6 +39,16 @@ public class AdminAuditLogController {
         if (size < 1 || size > MAX_PAGE_SIZE) {
             throw new IllegalArgumentException("size must be between 1 and " + MAX_PAGE_SIZE);
         }
+        requireNoNul(actorId, "actorId");
+        requireNoNul(resourceType, "resourceType");
+        requireNoNul(resourceId, "resourceId");
         return repository.findRecent(actorId, resourceType, resourceId, outcome, size);
+    }
+
+    /** PostgreSQL refuses text containing NUL, which would otherwise surface as a server error. */
+    private static void requireNoNul(String value, String parameter) {
+        if (value != null && value.indexOf('\u0000') >= 0) {
+            throw new IllegalArgumentException(parameter + " must not contain NUL characters");
+        }
     }
 }

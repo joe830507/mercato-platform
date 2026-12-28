@@ -5,6 +5,7 @@ import io.github.joe830507.mercato.iam.api.MercatoRole;
 import io.github.joe830507.mercato.libs.outbox.OutboxFailedEventQuery;
 import io.github.joe830507.mercato.libs.outbox.OutboxProperties;
 import io.micrometer.core.instrument.MeterRegistry;
+import jakarta.servlet.DispatcherType;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
@@ -131,8 +132,13 @@ public class IamSecurityConfiguration {
                         BearerTokenAuthenticationFilter.class
                 )
                 .authorizeHttpRequests(auth -> {
-                    auth.requestMatchers(HttpMethod.GET, "/actuator/health", "/actuator/health/**").permitAll();
-                    auth.requestMatchers(HttpMethod.GET, "/api/v1/products/**", "/api/v1/search/**").permitAll();
+                    // Only the container dispatches here, to report a request that already failed (see
+                    // ProblemErrorController). Requesting /error directly is still denied.
+                    auth.dispatcherTypeMatchers(DispatcherType.ERROR).permitAll();
+                    for (HttpMethod method : List.of(HttpMethod.GET, HttpMethod.HEAD)) {
+                        auth.requestMatchers(method, "/actuator/health", "/actuator/health/**").permitAll();
+                        auth.requestMatchers(method, "/api/v1/products/**", "/api/v1/search/**").permitAll();
+                    }
                     if (localProfileActive) {
                         auth.requestMatchers("/v3/api-docs/**", "/swagger-ui/**", "/swagger-ui.html").permitAll();
                     }

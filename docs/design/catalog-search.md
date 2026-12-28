@@ -82,7 +82,7 @@ Schema 為 `mercato_search`，只有一張表 `product_index`，每個商品一�
 ### 3. 索引更新
 
 * Inbox 擋掉重複的事件；`version` 比較擋掉較舊的事件。
-* **事件本身不合規格**時，消費者拋出 `NonRetryableEventException`，直接轉 `FAILED`，不重試。包含內容不是合法格式（含 JSON `null`）、不支援的 `schemaVersion`、缺少必填欄位，以及內容的商品 ID 或版本與事件不符。修正後可重送。同一商品的後續事件會等待，其他商品不受影響。
+* **事件本身不合規格**時，消費者拋出 `NonRetryableEventException`，直接轉 `FAILED`，不重試。包含內容不是合法格式（含 JSON `null`）、不支援的 `schemaVersion`、缺少必填欄位、欄位超過 `catalog` 允許的長度，以及內容的商品 ID 或版本與事件不符。修正後可重送。同一商品的後續事件會等待，其他商品不受影響。
 * 寫入索引時的錯誤（例如資料庫中斷）照常重試。較舊的版本不是錯誤，事件正常完成。
 * `mercato.catalog.events.v1` 上其他類型的事件與索引無關，直接略過。
 * 草稿與下架的商品也留在索引表並標為不可見，才能保住版本，避免遲到的舊事件讓下架商品重新出現。
@@ -153,9 +153,9 @@ Execution Time: 2.026 ms
 
 ## 五、買家 API
 
-都不需登入。錯誤為 `application/problem+json`，附 `type`、`code`、`correlationId` 與 `details`，由 `iam` 的全域例外處理統一產生：`catalog` 以 `iam.api.ResourceNotFoundException` 表示找不到商品，`search` 不自行處理例外。
+都不需登入，`HEAD` 與 `GET` 相同，`OPTIONS` 不開放。錯誤為 `application/problem+json`，附 `type`、`code`、`correlationId` 與 `details`，由 `iam` 的全域例外處理統一產生：`catalog` 以 `iam.api.ResourceNotFoundException` 表示找不到商品，`search` 不自行處理例外。進不到全域例外處理的錯誤也是同一格式：請求內容讀取失敗等由 `iam` 的 `ProblemErrorController` 回應；Tomcat 直接拒絕的請求（例如路徑含 `%zz`、網址過長）由 `app` 的 `ProblemReportValve` 回應。
 
-P0a 沒有上傳功能，因此以 `spring.servlet.multipart.enabled=false` 關閉 multipart 解析。開啟時，任何人對任何 `GET` 路徑送出損壞的 multipart 內容，都會讓 Tomcat 的解析器丟出種類不定的執行期例外而回 500，無法逐一辨認。關閉後，`GET` 會忽略這類內容，只收 JSON 的 API 回 `415`。日後要做上傳時，須重新處理這個問題。
+P0a 沒有上傳功能，因此以 `spring.servlet.multipart.enabled=false` 關閉 multipart 解析。開啟時，任何人對任何 `GET` 路徑送出損壞的 multipart 內容，都會讓 Tomcat 的解析器丟出種類不定的執行期例外而回 500，無法逐一辨認。關閉後，`GET` 會忽略這類內容，只收 JSON 的 API 回 `415`。日後要做上傳時，須重新處理這個問題。`PUT`、`PATCH`、`DELETE` 的 form 內容也以 `spring.mvc.formcontent.filter.enabled=false` 關閉解析，因為它在驗證身分之前執行，遇到損壞內容就失敗。
 
 | 路徑 | 說明 |
 | ----- | ----- |
@@ -194,7 +194,7 @@ P0a 沒有上傳功能，因此以 `spring.servlet.multipart.enabled=false` 關�
 | 錯誤格式、無法解碼的參數回 `400` | `CatalogSearchIntegrationTest`；後台端點見 `IamSecurityAndAuditIntegrationTest` |
 | 事件重複、亂序 | `ProductIndexerTest`：4 個版本的 24 種順序，各送兩次 |
 | 更新中斷、`FAILED` 後重送 | `CatalogSearchIntegrationTest` |
-| 不合規格的事件直接轉 `FAILED`，暫時性錯誤仍重試 | `ProductIndexerFailureTest`：25 種不合規格的事件、資料庫錯誤、舊版本、其他類型 |
+| 不合規格的事件直接轉 `FAILED`，暫時性錯誤仍重試 | `ProductIndexerFailureTest`：33 種不合規格的事件、資料庫錯誤、舊版本、其他類型 |
 | 重建期間可查詢，完成後一致 | `IndexRebuildTest`；`CatalogSearchIntegrationTest`：重建時持續改價與上下架 |
 
 `CatalogSearchIntegrationTest` 每個案例結束後，都比對搜尋結果與 `catalog` 全部上架商品的內容，並比對兩邊所有商品的版本。

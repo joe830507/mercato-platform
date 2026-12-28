@@ -948,6 +948,110 @@ class IamSecurityAndAuditIntegrationTest {
     }
 
     @Test
+    void nulInQueryParametersReturns400() throws Exception {
+        for (String role : List.of("ADMIN", "OPERATOR")) {
+            String token = signToken(STAFF_KEY_PAIR, STAFF_ISSUER, STAFF_AUDIENCE, "staff-nul", List.of(role), clock.instant().plusSeconds(300));
+            for (String query : List.of(
+                    "audit-logs?actorId=%00", "audit-logs?resourceType=a%00", "audit-logs?resourceId=%00b",
+                    "outbox/events?status=%00", "outbox/events?status=FAILED&cursor=%00"
+            )) {
+                String corrId = "corr-nul-query-" + UUID.randomUUID();
+                HttpResponse<String> response = get("/api/v1/admin/" + query, token, corrId);
+                assertThat(response.statusCode()).as(query).isEqualTo(400);
+                assertProblemDetail(response, 400, "INVALID_REQUEST", corrId);
+            }
+        }
+    }
+
+    @Test
+    void headIsPublicWhereGetIsButOptionsIsNot() throws Exception {
+        for (String path : List.of("/actuator/health", "/api/v1/products/categories", "/api/v1/search/products")) {
+            RawHttp.Response get = RawHttp.get(port, path, Map.of());
+            RawHttp.Response head = RawHttp.send(port, "HEAD", path, Map.of(), "");
+            assertThat(head.status()).as(path).isEqualTo(200);
+            assertThat(head.contentType()).isEqualTo(get.contentType());
+            assertThat(head.body()).isEmpty();
+            assertThat(RawHttp.send(port, "OPTIONS", path, Map.of(), "").status()).as(path).isEqualTo(401);
+        }
+        assertThat(RawHttp.send(port, "HEAD", "/api/v1/products/none", Map.of(), "").status()).isEqualTo(404);
+        for (String path : List.of("/api/v1/me", "/api/v1/admin/audit-logs", "/error", "/actuator/info")) {
+            assertThat(RawHttp.send(port, "HEAD", path, Map.of(), "").status()).as(path).isEqualTo(401);
+        }
+    }
+
+    @Test
+    void unreadableRequestBodyReturns400WithoutFakeDeniedAudit() throws Exception {
+        String adminToken = signToken(STAFF_KEY_PAIR, STAFF_ISSUER, STAFF_AUDIENCE, "staff-admin-body", List.of("ADMIN"), clock.instant().plusSeconds(300));
+        String path = "/api/v1/admin/outbox/" + UUID.randomUUID() + "/replay";
+        Map<String, List<String>> bodies = Map.of(
+                "bad chunk", List.of("Transfer-Encoding", "chunked", "ZZ\r\n"),
+                "chunk cut short", List.of("Transfer-Encoding", "chunked", "5\r\n{\"r"),
+                "shorter than announced", List.of("Content-Length", "100", "{\"re")
+        );
+        for (Map.Entry<String, List<String>> body : bodies.entrySet()) {
+            String corrId = "corr-unreadable-" + UUID.randomUUID();
+            RawHttp.Response response = RawHttp.send(port, "POST", path, Map.of(
+                    "Authorization", "Bearer " + adminToken,
+                    "X-Correlation-Id", corrId,
+                    "Content-Type", "application/json",
+                    body.getValue().get(0), body.getValue().get(1)
+            ), body.getValue().get(2));
+            assertThat(response.status()).as(body.getKey()).isEqualTo(400);
+            assertProblemDetail(response.contentType(), response.body(), 400, "INVALID_REQUEST", corrId);
+            assertThat(response.header("X-Correlation-Id")).hasValue(corrId);
+            assertNoAuditLogForCorrelation(corrId);
+        }
+    }
+
+    @Test
+    void formBodiesAreNeverParsedOutsidePost() throws Exception {
+        String adminToken = signToken(STAFF_KEY_PAIR, STAFF_ISSUER, STAFF_AUDIENCE, "staff-admin-form", List.of("ADMIN"), clock.instant().plusSeconds(300));
+        for (String method : List.of("PUT", "PATCH", "DELETE")) {
+            String corrId = "corr-form-" + UUID.randomUUID();
+            RawHttp.Response response = RawHttp.send(port, method, "/api/v1/admin/audit-logs", Map.of(
+                    "Authorization", "Bearer " + adminToken,
+                    "X-Correlation-Id", corrId,
+                    "Content-Type", "application/x-www-form-urlencoded",
+                    "Content-Length", "5"
+            ), "x=%zz");
+            assertThat(response.status()).as(method).isEqualTo(405);
+            assertProblemDetail(response.contentType(), response.body(), 405, "METHOD_NOT_ALLOWED", corrId);
+        }
+    }
+
+    @Test
+    void requestsRefusedByTheContainerReturnProblemDetail() throws Exception {
+        assertContainerError("GET", "/api/v1/products/%zz", Map.of(), 400, "INVALID_REQUEST");
+        assertContainerError("GET", "/api/v1/products/%00", Map.of(), 400, "INVALID_REQUEST");
+        assertContainerError("GET", "/api/v1/products/a%2Fb", Map.of(), 400, "INVALID_REQUEST");
+        assertContainerError("GET", "/api/v1/products/{id}", Map.of(), 400, "INVALID_REQUEST");
+        assertContainerError("GET", "/api/v1/products", Map.of("Content-Length", "abc"), 400, "INVALID_REQUEST");
+        assertContainerError("GET", "/api/v1/products", Map.of("X-Large", "a".repeat(20_000)), 400, "INVALID_REQUEST");
+        assertContainerError("GET", "/api/v1/products", Map.of("Expect", "something"), 417, "EXPECTATION_FAILED");
+        assertContainerError("GET", "/api/v1/products", Map.of("Transfer-Encoding", "unknown"), 501, "NOT_IMPLEMENTED");
+        assertContainerError("GET", "/api/v1/products?" + "a".repeat(9_000), Map.of(), 414, "URI_TOO_LONG");
+    }
+
+    private void assertContainerError(
+            String method, String target, Map<String, String> headers, int expectedStatus, String expectedCode) throws Exception {
+        RawHttp.Response response = RawHttp.send(port, method, target, headers, "");
+        String description = target.substring(0, Math.min(40, target.length())) + " " + headers.keySet();
+        assertThat(response.status()).as(description).isEqualTo(expectedStatus);
+        assertThat(response.header("X-Correlation-Id")).as(description).isPresent();
+        assertProblemDetail(response.contentType(), response.body(), expectedStatus, expectedCode,
+                response.header("X-Correlation-Id").orElseThrow());
+    }
+
+    @Test
+    void containerErrorsKeepOnlyValidCorrelationIds() throws Exception {
+        assertThat(RawHttp.get(port, "/%zz", Map.of("X-Correlation-Id", "corr-container")).header("X-Correlation-Id"))
+                .hasValue("corr-container");
+        RawHttp.Response replaced = RawHttp.get(port, "/%zz", Map.of("X-Correlation-Id", "\"<b>"));
+        assertThat(replaced.header("X-Correlation-Id").orElseThrow()).startsWith("req_");
+        assertThat(replaced.body()).doesNotContain("<b>");
+    }
+
+    @Test
     void otherIllegalStateExceptionsStillReturn500() throws Exception {
         String adminToken = signToken(STAFF_KEY_PAIR, STAFF_ISSUER, STAFF_AUDIENCE, "staff-admin-state", List.of("ADMIN"), clock.instant().plusSeconds(300));
         String corrId = "corr-illegal-state-" + UUID.randomUUID();

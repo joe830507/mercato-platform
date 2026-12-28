@@ -66,6 +66,15 @@ class ProductIndexerFailureTest extends SearchTestBase {
         "payload = jsonb_set(payload, '{data,version}', '\"x\"')",
         "payload = jsonb_set(payload, '{data,version}', '7')",
         "payload = jsonb_set(payload, '{data,productId}', '\"prd_other\"')",
+        "payload = jsonb_set(payload, '{data,title}', to_jsonb(repeat('x', 201)))",
+        "payload = jsonb_set(payload, '{data,description}', to_jsonb(repeat('x', 10001)))",
+        "payload = jsonb_set(payload, '{data,skus,0,skuId}', to_jsonb(repeat('x', 65)))",
+        "payload = jsonb_set(payload, '{data,skus,0,sellerId}', to_jsonb(repeat('x', 65)))",
+        "payload = jsonb_set(payload, '{data,skus,0,specName}', to_jsonb(repeat('x', 201)))",
+        "payload = jsonb_set(payload, '{data,skus,0,currency}', to_jsonb(repeat('x', 4)))",
+        "payload = jsonb_set(jsonb_set(payload, '{data,categoryId}', to_jsonb(repeat('x', 65))),"
+                + " '{data,categoryPath}', jsonb_build_array(repeat('x', 65)))",
+        "payload = jsonb_set(payload, '{data,categoryPath,0}', to_jsonb(repeat('x', 65)))",
         "schema_version = 2"
     })
     void invalidEventFailsAtOnceAndCanBeReplayedOnceCorrected(String corruption) {

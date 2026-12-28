@@ -12,13 +12,13 @@ public record SkuSnapshot(
         String currency,
         long priceVersion) {
 
-    /** Rejects incomplete event data; the catalog itself never produces any. */
+    /** Rejects incomplete or overlong event data; the catalog itself never produces any. */
     public SkuSnapshot {
-        Objects.requireNonNull(skuId, "skuId must not be null");
-        Objects.requireNonNull(sellerId, "sellerId must not be null");
-        Objects.requireNonNull(specName, "specName must not be null");
+        EventText.require(skuId, EventText.MAX_ID, "skuId");
+        EventText.require(sellerId, EventText.MAX_ID, "sellerId");
+        EventText.require(specName, EventText.MAX_NAME, "specName");
         Objects.requireNonNull(status, "status must not be null");
-        Objects.requireNonNull(currency, "currency must not be null");
+        EventText.require(currency, EventText.MAX_CURRENCY, "currency");
         if (priceMinor <= 0 || priceVersion < 1) {
             throw new IllegalArgumentException("priceMinor and priceVersion must be positive");
         }

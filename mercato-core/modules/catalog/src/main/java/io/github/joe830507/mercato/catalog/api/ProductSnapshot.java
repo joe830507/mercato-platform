@@ -24,14 +24,15 @@ public record ProductSnapshot(
         Instant listedAt,
         List<SkuSnapshot> skus) {
 
-    /** Rejects incomplete event data; the catalog itself never produces any. */
+    /** Rejects incomplete or overlong event data; the catalog itself never produces any. */
     public ProductSnapshot {
-        Objects.requireNonNull(productId, "productId must not be null");
+        EventText.require(productId, EventText.MAX_ID, "productId");
         Objects.requireNonNull(status, "status must not be null");
-        Objects.requireNonNull(categoryId, "categoryId must not be null");
-        Objects.requireNonNull(title, "title must not be null");
-        Objects.requireNonNull(description, "description must not be null");
+        EventText.require(categoryId, EventText.MAX_ID, "categoryId");
+        EventText.require(title, EventText.MAX_NAME, "title");
+        EventText.require(description, EventText.MAX_DESCRIPTION, "description");
         categoryPath = List.copyOf(categoryPath);
+        categoryPath.forEach(id -> EventText.require(id, EventText.MAX_ID, "categoryPath"));
         skus.forEach(sku -> Objects.requireNonNull(sku, "skus must not contain null"));
         if (version < 1) {
             throw new IllegalArgumentException("version must be positive");
