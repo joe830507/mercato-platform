@@ -21,6 +21,8 @@ public class OutboxProperties {
     private boolean relaySchedulingEnabled = false;
     private Duration pollInterval = Duration.ofMillis(500);
     private Duration leaseDuration = Duration.ofSeconds(30);
+    private Duration idleRecheckDelay = Duration.ofMillis(200);
+    private Duration reconcileInterval = Duration.ofMinutes(5);
 
     public String getSchema() {
         return schema;
@@ -118,5 +120,27 @@ public class OutboxProperties {
             throw new IllegalArgumentException("leaseDuration must be positive");
         }
         this.leaseDuration = leaseDuration;
+    }
+
+    public Duration getIdleRecheckDelay() {
+        return idleRecheckDelay;
+    }
+
+    public void setIdleRecheckDelay(Duration idleRecheckDelay) {
+        if (idleRecheckDelay == null || idleRecheckDelay.isNegative() || idleRecheckDelay.isZero()) {
+            throw new IllegalArgumentException("idleRecheckDelay must be positive");
+        }
+        this.idleRecheckDelay = idleRecheckDelay;
+    }
+
+    public Duration getReconcileInterval() {
+        return reconcileInterval;
+    }
+
+    public void setReconcileInterval(Duration reconcileInterval) {
+        if (reconcileInterval == null || reconcileInterval.isNegative() || reconcileInterval.isZero()) {
+            throw new IllegalArgumentException("reconcileInterval must be positive");
+        }
+        this.reconcileInterval = reconcileInterval;
     }
 }

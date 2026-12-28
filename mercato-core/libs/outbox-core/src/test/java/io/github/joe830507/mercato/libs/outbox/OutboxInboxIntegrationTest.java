@@ -1538,31 +1538,198 @@ class OutboxInboxIntegrationTest {
             assertThat(writerInsertedUncommitted.await(5, TimeUnit.SECONDS)).isTrue();
 
             // Release relay into Tx1b while writer's E2 is STILL uncommitted;
-            // Tx1b waits on advisory lock until writer commits, then observes E2 and advances partition!
+            // Tx1b uses non-blocking pg_try_advisory_xact_lock -> returns false immediately (ZERO blocking!),
+            // marks E1 PUBLISHED, keeps partition ACTIVE at E1 with next_retry_at = now + idleRecheckDelay (200ms).
             releaseRelayToTx1b.countDown();
-            await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> {
-                Integer waitingLocks = jdbcTemplate.queryForObject(
-                        "SELECT COUNT(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted",
-                        Integer.class
-                );
-                assertThat(waitingLocks).isGreaterThanOrEqualTo(1);
-            });
+            assertThat(relayFuture.get(2, TimeUnit.SECONDS)).isTrue();
 
+            assertThat(loadEvent(firstEvent.eventId()).status()).isEqualTo(OutboxStatus.PUBLISHED);
+            Map<String, Object> deferredPartition = loadPartition(EventTopics.ORDER_EVENTS_V1, "chk_idle_race");
+            assertThat(deferredPartition.get("status")).isEqualTo("ACTIVE");
+            assertThat(((Number) deferredPartition.get("head_sequence_id")).longValue())
+                    .isEqualTo(firstEvent.sequenceId());
+            assertThat(deferredPartition.get("lease_owner")).isNull();
+            assertThat(deferredPartition.get("lease_until")).isNull();
+
+            // While Thread 1 STILL holds the advisory lock on chk_idle_race, relay immediately
+            // claims and publishes an unrelated partition keyB with zero stalling!
+            OutboxEvent unrelatedEvent = writeInTx(
+                    EventTopics.ORDER_EVENTS_V1,
+                    sampleEnvelope("order", "ord_unrelated_d3", "chk_unrelated_d3", 1L, "mercato.order.created")
+            );
+            assertThat(relay.pollOnce()).isEqualTo(1);
+            assertThat(loadEvent(unrelatedEvent.eventId()).status()).isEqualTo(OutboxStatus.PUBLISHED);
+            assertThat(delivered).containsExactly(firstEvent.eventId(), unrelatedEvent.eventId());
+
+            // Now Thread 1 commits E2; advance clock by idleRecheckDelay (200ms) ->
+            // next pollOnce() advances chk_idle_race from PUBLISHED E1 to PENDING E2 and publishes E2 cleanly!
             allowWriterCommit.countDown();
             OutboxEvent secondEvent = writerFuture.get(5, TimeUnit.SECONDS);
-            assertThat(relayFuture.get(5, TimeUnit.SECONDS)).isTrue();
 
-            // Partition MUST be ACTIVE pointing at secondEvent (zero lost wakeup!)
-            Map<String, Object> partition = loadPartition(EventTopics.ORDER_EVENTS_V1, "chk_idle_race");
-            assertThat(partition.get("status")).isEqualTo("ACTIVE");
-            assertThat(((Number) partition.get("head_sequence_id")).longValue())
-                    .isEqualTo(secondEvent.sequenceId());
-
-            // Next poll delivers secondEvent cleanly
+            clock.advance(properties.getIdleRecheckDelay());
             assertThat(relay.pollOnce()).isEqualTo(1);
-            assertThat(delivered).containsExactly(firstEvent.eventId(), secondEvent.eventId());
+            assertThat(delivered).containsExactly(firstEvent.eventId(), unrelatedEvent.eventId(), secondEvent.eventId());
             assertThat(loadEvent(secondEvent.eventId()).status()).isEqualTo(OutboxStatus.PUBLISHED);
+            assertThat(loadEvent(secondEvent.eventId()).retryCount()).isZero();
             assertThat(loadPartition(EventTopics.ORDER_EVENTS_V1, "chk_idle_race").get("status")).isEqualTo("IDLE");
+        }
+    }
+
+    @Test
+    void reconcileMissingPartitionsHealsMissingAndIdlePartitionsWithoutTouchingActive() {
+        OffsetDateTime t0 = OffsetDateTime.ofInstant(clock.instant(), ZoneOffset.UTC);
+
+        // Simulate an old rolling-upgrade pod inserting directly into outbox_events without outbox_partitions
+        long pendingSeq = insertRawV1Event(
+                jdbcTemplate, EventTopics.ORDER_EVENTS_V1, "chk_missing_pending", "PENDING", t0, t0
+        );
+        long failedSeq = insertRawV1Event(
+                jdbcTemplate, EventTopics.ORDER_EVENTS_V1, "chk_missing_failed", "FAILED", t0, t0
+        );
+
+        List<UUID> delivered = new ArrayList<>();
+        OutboxRelay relay = new OutboxRelay(
+                namedJdbcTemplate, txManager, event -> delivered.add(event.eventId()), clock, meterRegistry, properties
+        );
+
+        // Hot Tx1a claim path does not see missing partitions
+        assertThat(relay.pollOnce()).isZero();
+        assertThat(delivered).isEmpty();
+
+        // Reconciler inserts missing ACTIVE and BLOCKED partitions
+        assertThat(relay.reconcileMissingPartitions()).isEqualTo(2);
+
+        Map<String, Object> pendingPart = loadPartition(EventTopics.ORDER_EVENTS_V1, "chk_missing_pending");
+        assertThat(pendingPart.get("status")).isEqualTo("ACTIVE");
+        assertThat(((Number) pendingPart.get("head_sequence_id")).longValue()).isEqualTo(pendingSeq);
+
+        Map<String, Object> failedPart = loadPartition(EventTopics.ORDER_EVENTS_V1, "chk_missing_failed");
+        assertThat(failedPart.get("status")).isEqualTo("BLOCKED");
+        assertThat(((Number) failedPart.get("head_sequence_id")).longValue()).isEqualTo(failedSeq);
+        assertThat(failedPart.get("next_retry_at")).isNull();
+
+        // Next poll publishes the reconciled PENDING event and transitions its partition to IDLE
+        assertThat(relay.pollOnce()).isEqualTo(1);
+        assertThat(delivered).hasSize(1);
+        assertThat(loadPartition(EventTopics.ORDER_EVENTS_V1, "chk_missing_pending").get("status")).isEqualTo("IDLE");
+        assertThat(loadPartition(EventTopics.ORDER_EVENTS_V1, "chk_missing_failed").get("status")).isEqualTo("BLOCKED");
+
+        // Reconciler also wakes an IDLE partition when a missed PENDING event exists in outbox_events
+        long missedOnIdleSeq = insertRawV1Event(
+                jdbcTemplate, EventTopics.ORDER_EVENTS_V1, "chk_missing_pending", "PENDING", t0, t0
+        );
+        assertThat(relay.pollOnce()).isZero();
+        assertThat(relay.reconcileMissingPartitions()).isEqualTo(1);
+
+        Map<String, Object> wokenPart = loadPartition(EventTopics.ORDER_EVENTS_V1, "chk_missing_pending");
+        assertThat(wokenPart.get("status")).isEqualTo("ACTIVE");
+        assertThat(((Number) wokenPart.get("head_sequence_id")).longValue()).isEqualTo(missedOnIdleSeq);
+
+        assertThat(relay.pollOnce()).isEqualTo(1);
+        assertThat(delivered).hasSize(2);
+        assertThat(loadPartition(EventTopics.ORDER_EVENTS_V1, "chk_missing_pending").get("status")).isEqualTo("IDLE");
+
+        // Idempotent when nothing is missing
+        assertThat(relay.reconcileMissingPartitions()).isZero();
+    }
+
+    @Test
+    void expiredLeaseTakeoversAreCountedAndFailFastAfterMaxAttemptsWithoutDispatchingAgain() throws Exception {
+        properties.setLeaseDuration(Duration.ofMillis(200));
+        properties.setMaxAutoRetries(5);
+
+        OutboxEvent event = writeInTx(
+                EventTopics.ORDER_EVENTS_V1,
+                sampleEnvelope("order", "ord_lease_cap", "chk_lease_cap", 1L, "mercato.order.created")
+        );
+
+        AtomicInteger consumerDispatches = new AtomicInteger(0);
+        CountDownLatch releaseStaleWorkers = new CountDownLatch(1);
+        List<CountDownLatch> enteredLatches = new ArrayList<>();
+        for (int i = 0; i < 6; i++) {
+            enteredLatches.add(new CountDownLatch(1));
+        }
+
+        Logger relayLogger = (Logger) LoggerFactory.getLogger(OutboxRelay.class);
+        ListAppender<ILoggingEvent> logAppender = new ListAppender<>();
+        logAppender.start();
+        relayLogger.addAppender(logAppender);
+
+        try (ExecutorService pool = Executors.newFixedThreadPool(6)) {
+            List<Future<Boolean>> staleFutures = new ArrayList<>();
+
+            // 1 initial attempt + 5 expired-lease takeovers = 6 total consumer dispatches
+            for (int attempt = 0; attempt < 6; attempt++) {
+                final int idx = attempt;
+                EventPublisher slowPublisher = e -> {
+                    consumerDispatches.incrementAndGet();
+                    enteredLatches.get(idx).countDown();
+                    awaitLatch(releaseStaleWorkers);
+                    throw new RuntimeException("Slow worker #" + idx + " failed after lease expiry");
+                };
+                OutboxRelay worker = new OutboxRelay(
+                        namedJdbcTemplate, txManager, slowPublisher, clock, meterRegistry, properties
+                );
+                staleFutures.add(pool.submit(worker::pollSingle));
+                assertThat(enteredLatches.get(idx).await(5, TimeUnit.SECONDS)).isTrue();
+
+                OutboxEvent snapshot = loadEvent(event.eventId());
+                assertThat(snapshot.status()).isEqualTo(OutboxStatus.PENDING);
+                assertThat(snapshot.retryCount()).isEqualTo(idx);
+
+                // Advance MutableClock past 200ms leaseDuration so next worker takes over
+                clock.advance(Duration.ofMillis(201));
+            }
+
+            assertThat(consumerDispatches.get()).isEqualTo(6);
+            assertThat(meterRegistry.get(OutboxRelay.FAILED_METRIC_NAME).counter().count()).isZero();
+
+            // 7th claim after attempt 6 lease expires: Tx1a MUST NOT dispatch consumer again;
+            // transitions event straight to FAILED, partition to BLOCKED, increments metric post-commit!
+            OutboxRelay finalRelay = new OutboxRelay(
+                    namedJdbcTemplate,
+                    txManager,
+                    e -> {
+                        consumerDispatches.incrementAndGet();
+                        throw new AssertionError("Consumer must NOT be dispatched after max lease takeovers");
+                    },
+                    clock,
+                    meterRegistry,
+                    properties
+            );
+            assertThat(finalRelay.pollOnce()).isEqualTo(1);
+            assertThat(consumerDispatches.get()).isEqualTo(6);
+
+            OutboxEvent failedRow = loadEvent(event.eventId());
+            assertThat(failedRow.status()).isEqualTo(OutboxStatus.FAILED);
+            assertThat(failedRow.retryCount()).isEqualTo(5);
+            assertThat(failedRow.lastError()).contains("Lease expired after max delivery attempts");
+            assertThat(meterRegistry.get(OutboxRelay.FAILED_METRIC_NAME).counter().count()).isEqualTo(1.0);
+
+            Map<String, Object> blockedPart = loadPartition(EventTopics.ORDER_EVENTS_V1, "chk_lease_cap");
+            assertThat(blockedPart.get("status")).isEqualTo("BLOCKED");
+            assertThat(blockedPart.get("next_retry_at")).isNull();
+            assertThat(blockedPart.get("lease_owner")).isNull();
+
+            assertThat(logAppender.list)
+                    .anySatisfy(logEvent -> {
+                        assertThat(logEvent.getLevel()).isEqualTo(Level.ERROR);
+                        assertThat(logEvent.getFormattedMessage())
+                                .contains("event_id=" + event.eventId())
+                                .contains("Lease expired after max delivery attempts");
+                    });
+
+            // Release all 6 stale workers: fencing rejects every stale Tx1b with zero corruption
+            releaseStaleWorkers.countDown();
+            for (Future<Boolean> future : staleFutures) {
+                assertThat(future.get(5, TimeUnit.SECONDS)).isFalse();
+            }
+
+            assertThat(loadEvent(event.eventId()).status()).isEqualTo(OutboxStatus.FAILED);
+            assertThat(loadPartition(EventTopics.ORDER_EVENTS_V1, "chk_lease_cap").get("status")).isEqualTo("BLOCKED");
+            assertThat(meterRegistry.get(OutboxRelay.FAILED_METRIC_NAME).counter().count()).isEqualTo(1.0);
+        } finally {
+            relayLogger.detachAppender(logAppender);
         }
     }
 

@@ -27,14 +27,18 @@ import org.springframework.transaction.support.TransactionTemplate;
  * using a 3-phase non-overlapping short-transaction lease protocol:
  * <ol>
  *   <li><b>Tx1a (Claim Lease)</b>: selects one ready {@code ACTIVE} partition via
- *       {@code FOR UPDATE SKIP LOCKED}, writes a unique fencing {@code lease_owner} token and
- *       {@code lease_until = now + leaseDuration}, loads the head {@code outbox_events} row, and
- *       commits immediately so all DB locks and connections are released before delivery.</li>
+ *       {@code FOR UPDATE SKIP LOCKED}, counts expired-lease takeovers against
+ *       {@code maxAutoRetries} (transitioning to {@code FAILED}/{@code BLOCKED} once exhausted),
+ *       writes a unique fencing {@code lease_owner} token and {@code lease_until = now + leaseDuration},
+ *       loads the head {@code outbox_events} row, and commits immediately so all DB locks and
+ *       connections are released before delivery.</li>
  *   <li><b>Tx2 (Lock-Free Publish)</b>: invokes {@link EventPublisher#publish(OutboxEvent)} while
  *       holding zero {@code outbox_partitions} locks and zero relay DB connections.</li>
  *   <li><b>Tx1b (Fenced Finalize)</b>: re-locks the partition row in a fresh {@code REQUIRES_NEW}
- *       transaction, verifies the fencing token still matches, and atomically updates
- *       {@code outbox_events} and advances/blocks/idles {@code outbox_partitions}.</li>
+ *       transaction, verifies the fencing token still matches, atomically updates
+ *       {@code outbox_events}, and advances/blocks/idles {@code outbox_partitions} using a
+ *       non-blocking {@code pg_try_advisory_xact_lock} check before transitioning to {@code IDLE}
+ *       so slow writers never block relay threads.</li>
  * </ol>
  *
  * <p>If delivery throws a {@link NonRetryableEventException} (directly or in its cause chain),
@@ -48,6 +52,10 @@ public class OutboxRelay {
 
     public static final String FAILED_METRIC_NAME = "mercato_outbox_failed_total";
     private static final int MAX_ERROR_LENGTH = 4000;
+    private static final String LEASE_EXPIRED_RETRY_ERROR = "Lease expired; reclaiming for retry";
+    private static final String LEASE_EXPIRED_FAILED_ERROR = "Lease expired after max delivery attempts";
+    private static final String TRY_ADVISORY_LOCK_SQL =
+            "SELECT pg_try_advisory_xact_lock(hashtextextended(:lockKey, 0))";
 
     private static final Logger log = LoggerFactory.getLogger(OutboxRelay.class);
 
@@ -55,13 +63,34 @@ public class OutboxRelay {
         NONE,
         PROCESSED,
         TRANSITIONED_TO_FAILED,
-        FENCED
+        FENCED,
+        RECHECKED
     }
 
-    private record PartitionCandidate(String topic, String partitionKey, long headSequenceId) {
+    private enum ClaimAction {
+        NONE,
+        CLAIMED,
+        RECHECKED,
+        FAILED_ON_LEASE_EXPIRY
+    }
+
+    private record PartitionCandidate(String topic, String partitionKey, long headSequenceId, Instant leaseUntil) {
     }
 
     private record ClaimedEvent(OutboxEvent event, String workerToken) {
+    }
+
+    private record ClaimResult(ClaimAction action, ClaimedEvent claimed, OutboxEvent failedEvent) {
+        static final ClaimResult NONE = new ClaimResult(ClaimAction.NONE, null, null);
+        static final ClaimResult RECHECKED = new ClaimResult(ClaimAction.RECHECKED, null, null);
+
+        static ClaimResult claimed(OutboxEvent event, String workerToken) {
+            return new ClaimResult(ClaimAction.CLAIMED, new ClaimedEvent(event, workerToken), null);
+        }
+
+        static ClaimResult failedOnLeaseExpiry(OutboxEvent event) {
+            return new ClaimResult(ClaimAction.FAILED_ON_LEASE_EXPIRY, null, event);
+        }
     }
 
     private record PartitionLockState(Long headSequenceId, String status, String leaseOwner) {
@@ -79,7 +108,8 @@ public class OutboxRelay {
 
     private final String claimPartitionSql;
     private final String acquireLeaseSql;
-    private final String loadPendingEventBySeqSql;
+    private final String loadEventBySeqSql;
+    private final String incrementLeaseRetrySql;
     private final String lockPartitionSql;
     private final String markPublishedSql;
     private final String scheduleRetrySql;
@@ -90,6 +120,7 @@ public class OutboxRelay {
     private final String updatePartitionBlockedSql;
     private final String updatePartitionIdleSql;
     private final String updatePartitionRetrySql;
+    private final String reconcileMissingPartitionsSql;
 
     public OutboxRelay(
             NamedParameterJdbcTemplate jdbcTemplate,
@@ -116,7 +147,7 @@ public class OutboxRelay {
         String partitionsTable = properties.getSchema() + ".outbox_partitions";
 
         this.claimPartitionSql = """
-                SELECT topic, partition_key, head_sequence_id
+                SELECT topic, partition_key, head_sequence_id, lease_until
                 FROM %s
                 WHERE status = 'ACTIVE'
                   AND next_retry_at <= :now
@@ -135,7 +166,7 @@ public class OutboxRelay {
                   AND partition_key = :partitionKey
                 """.formatted(partitionsTable);
 
-        this.loadPendingEventBySeqSql = """
+        this.loadEventBySeqSql = """
                 SELECT
                     sequence_id,
                     event_id,
@@ -160,7 +191,13 @@ public class OutboxRelay {
                     created_at
                 FROM %s
                 WHERE sequence_id = :sequenceId
-                  AND status = 'PENDING'
+                """.formatted(eventsTable);
+
+        this.incrementLeaseRetrySql = """
+                UPDATE %s
+                SET retry_count = :retryCount,
+                    last_error = :lastError
+                WHERE event_id = :eventId
                 """.formatted(eventsTable);
 
         this.lockPartitionSql = """
@@ -260,6 +297,43 @@ public class OutboxRelay {
                 WHERE topic = :topic
                   AND partition_key = :partitionKey
                 """.formatted(partitionsTable);
+
+        this.reconcileMissingPartitionsSql = """
+                INSERT INTO %s (
+                    topic,
+                    partition_key,
+                    head_sequence_id,
+                    status,
+                    next_retry_at,
+                    lease_until,
+                    lease_owner,
+                    updated_at
+                )
+                SELECT DISTINCT ON (e.topic, e.partition_key)
+                    e.topic,
+                    e.partition_key,
+                    e.sequence_id AS head_sequence_id,
+                    CASE WHEN e.status = 'FAILED' THEN 'BLOCKED' ELSE 'ACTIVE' END AS status,
+                    CASE WHEN e.status = 'FAILED' THEN NULL ELSE e.next_retry_at END AS next_retry_at,
+                    NULL AS lease_until,
+                    NULL AS lease_owner,
+                    :updatedAt AS updated_at
+                FROM %s e
+                LEFT JOIN %s p
+                  ON p.topic = e.topic
+                 AND p.partition_key = e.partition_key
+                WHERE e.status IN ('PENDING', 'FAILED')
+                  AND (p.topic IS NULL OR p.status = 'IDLE')
+                ORDER BY e.topic, e.partition_key, e.sequence_id ASC
+                ON CONFLICT (topic, partition_key) DO UPDATE
+                SET head_sequence_id = EXCLUDED.head_sequence_id,
+                    status = EXCLUDED.status,
+                    next_retry_at = EXCLUDED.next_retry_at,
+                    lease_until = NULL,
+                    lease_owner = NULL,
+                    updated_at = EXCLUDED.updated_at
+                WHERE %s.status = 'IDLE'
+                """.formatted(partitionsTable, eventsTable, partitionsTable, partitionsTable);
     }
 
     /**
@@ -272,12 +346,13 @@ public class OutboxRelay {
     public int pollOnce() {
         int processed = 0;
         int maxBatch = properties.getBatchSize();
-        for (int i = 0; i < maxBatch; i++) {
+        int maxIterations = maxBatch * 2;
+        for (int i = 0; i < maxIterations && processed < maxBatch; i++) {
             PollOutcome outcome = executeSinglePoll();
             if (outcome == PollOutcome.NONE) {
                 break;
             }
-            if (outcome != PollOutcome.FENCED) {
+            if (outcome == PollOutcome.PROCESSED || outcome == PollOutcome.TRANSITIONED_TO_FAILED) {
                 processed++;
             }
         }
@@ -287,19 +362,57 @@ public class OutboxRelay {
     /**
      * Claims and processes at most one eligible event.
      *
-     * @return {@code true} if an event was claimed and finalized (not fenced), {@code false} otherwise
+     * @return {@code true} if an event was claimed and finalized (not fenced/rechecked), {@code false} otherwise
      */
     public boolean pollSingle() {
         PollOutcome outcome = executeSinglePoll();
-        return outcome != PollOutcome.NONE && outcome != PollOutcome.FENCED;
+        return outcome == PollOutcome.PROCESSED || outcome == PollOutcome.TRANSITIONED_TO_FAILED;
+    }
+
+    /**
+     * Idempotently reconciles any {@code PENDING} or {@code FAILED} events in {@code outbox_events}
+     * whose {@code outbox_partitions} row is missing or {@code IDLE} (for example after a rolling
+     * upgrade from V1 to V2). Kept completely off the hot {@code Tx1a} claim path.
+     *
+     * @return number of partitions inserted or woken from {@code IDLE}
+     */
+    public int reconcileMissingPartitions() {
+        Integer count = requiresNewTx.execute(status -> {
+            OffsetDateTime nowUtc = OffsetDateTime.ofInstant(clock.instant(), ZoneOffset.UTC);
+            return jdbcTemplate.update(
+                    reconcileMissingPartitionsSql,
+                    new MapSqlParameterSource("updatedAt", nowUtc)
+            );
+        });
+        return count != null ? count : 0;
     }
 
     private PollOutcome executeSinglePoll() {
         // Phase 1 (Tx1a): Claim partition lease and commit immediately (< 1ms).
-        ClaimedEvent claimed = requiresNewTx.execute(status -> claimNextEvent());
-        if (claimed == null) {
+        ClaimResult claimResult = requiresNewTx.execute(status -> claimNextEvent());
+        if (claimResult == null || claimResult.action() == ClaimAction.NONE) {
             return PollOutcome.NONE;
         }
+        if (claimResult.action() == ClaimAction.RECHECKED) {
+            return PollOutcome.RECHECKED;
+        }
+        if (claimResult.action() == ClaimAction.FAILED_ON_LEASE_EXPIRY) {
+            OutboxEvent failedEvent = claimResult.failedEvent();
+            failedCounter.increment();
+            log.error(
+                    "Outbox event transitioned to FAILED after expired lease exceeded max delivery attempts: "
+                            + "event_id={}, partition_key={}, aggregate_id={}, event_type={}, retry_count={}, last_error={}",
+                    failedEvent.eventId(),
+                    failedEvent.partitionKey(),
+                    failedEvent.aggregateId(),
+                    failedEvent.eventType(),
+                    failedEvent.retryCount(),
+                    LEASE_EXPIRED_FAILED_ERROR
+            );
+            return PollOutcome.TRANSITIONED_TO_FAILED;
+        }
+
+        ClaimedEvent claimed = claimResult.claimed();
 
         // Phase 2 (Tx2): Lock-free publish & consumer execution.
         Throwable publishError = null;
@@ -371,34 +484,90 @@ public class OutboxRelay {
         return outcome;
     }
 
-    private ClaimedEvent claimNextEvent() {
+    private ClaimResult claimNextEvent() {
         Instant now = clock.instant();
         OffsetDateTime nowUtc = OffsetDateTime.ofInstant(now, ZoneOffset.UTC);
 
         List<PartitionCandidate> candidates = jdbcTemplate.query(
                 claimPartitionSql,
                 new MapSqlParameterSource("now", nowUtc),
-                (rs, rowNum) -> new PartitionCandidate(
-                        rs.getString("topic"),
-                        rs.getString("partition_key"),
-                        rs.getLong("head_sequence_id")
-                )
+                (rs, rowNum) -> {
+                    OffsetDateTime leaseUntilOdt = rs.getObject("lease_until", OffsetDateTime.class);
+                    return new PartitionCandidate(
+                            rs.getString("topic"),
+                            rs.getString("partition_key"),
+                            rs.getLong("head_sequence_id"),
+                            leaseUntilOdt != null ? leaseUntilOdt.toInstant() : null
+                    );
+                }
         );
         if (candidates.isEmpty()) {
-            return null;
+            return ClaimResult.NONE;
         }
 
         PartitionCandidate candidate = candidates.getFirst();
         List<OutboxEvent> events = jdbcTemplate.query(
-                loadPendingEventBySeqSql,
+                loadEventBySeqSql,
                 new MapSqlParameterSource("sequenceId", candidate.headSequenceId()),
                 OutboxEventRowMapper.INSTANCE
         );
 
         if (events.isEmpty()) {
-            // Anomalous state self-heal: head_sequence_id is no longer PENDING; recompute partition head.
             recomputePartitionHead(candidate.topic(), candidate.partitionKey(), nowUtc);
-            return null;
+            return ClaimResult.RECHECKED;
+        }
+
+        OutboxEvent event = events.getFirst();
+        if (event.status() == OutboxStatus.PUBLISHED) {
+            // Deferred IDLE recheck (D3) or already-published head: do NOT increment retry_count.
+            advanceOrDeferIdle(candidate.topic(), candidate.partitionKey(), event.sequenceId(), now, nowUtc);
+            return ClaimResult.RECHECKED;
+        }
+        if (event.status() != OutboxStatus.PENDING) {
+            // Anomalous state self-heal (e.g., head is already FAILED while partition was ACTIVE).
+            recomputePartitionHead(candidate.topic(), candidate.partitionKey(), nowUtc);
+            return ClaimResult.RECHECKED;
+        }
+
+        boolean expiredLeaseTakeover = candidate.leaseUntil() != null;
+        if (expiredLeaseTakeover) {
+            int nextRetryCount = event.retryCount() + 1;
+            if (nextRetryCount > properties.getMaxAutoRetries()) {
+                jdbcTemplate.update(
+                        markFailedSql,
+                        new MapSqlParameterSource()
+                                .addValue("lastError", LEASE_EXPIRED_FAILED_ERROR)
+                                .addValue("eventId", event.eventId())
+                );
+                jdbcTemplate.update(
+                        updatePartitionBlockedSql,
+                        new MapSqlParameterSource()
+                                .addValue("headSequenceId", event.sequenceId())
+                                .addValue("nextRetryAt", null, Types.TIMESTAMP_WITH_TIMEZONE)
+                                .addValue("updatedAt", nowUtc)
+                                .addValue("topic", candidate.topic())
+                                .addValue("partitionKey", candidate.partitionKey())
+                );
+                return ClaimResult.failedOnLeaseExpiry(event);
+            }
+
+            jdbcTemplate.update(
+                    incrementLeaseRetrySql,
+                    new MapSqlParameterSource()
+                            .addValue("retryCount", nextRetryCount)
+                            .addValue("lastError", LEASE_EXPIRED_RETRY_ERROR)
+                            .addValue("eventId", event.eventId())
+            );
+            event = withRetryCountAndError(event, nextRetryCount, LEASE_EXPIRED_RETRY_ERROR);
+            log.warn(
+                    "Outbox lease expired; reclaiming for retry: "
+                            + "event_id={}, partition_key={}, aggregate_id={}, event_type={}, retry_count={}",
+                    event.eventId(),
+                    event.partitionKey(),
+                    event.aggregateId(),
+                    event.eventType(),
+                    nextRetryCount
+            );
         }
 
         String workerToken = UUID.randomUUID().toString();
@@ -415,23 +584,13 @@ public class OutboxRelay {
                 .addValue("partitionKey", candidate.partitionKey());
         jdbcTemplate.update(acquireLeaseSql, leaseParams);
 
-        return new ClaimedEvent(events.getFirst(), workerToken);
+        return ClaimResult.claimed(event, workerToken);
     }
 
     private PollOutcome finalizeEvent(ClaimedEvent claimed, Throwable publishError) {
         OutboxEvent event = claimed.event();
         String topic = event.topic();
         String partitionKey = event.partitionKey();
-
-        // Acquire per-(topic, partition_key) advisory lock before locking outbox_partitions so
-        // lock order matches OutboxWriter (advisory_lock -> outbox_partitions) and prevents the
-        // READ COMMITTED lost-wakeup race between concurrent INSERT and transition to IDLE.
-        String lockKey = OutboxWriter.advisoryLockKey(topic, partitionKey);
-        jdbcTemplate.query(
-                OutboxWriter.ADVISORY_LOCK_SQL,
-                new MapSqlParameterSource("lockKey", lockKey),
-                rs -> null
-        );
 
         MapSqlParameterSource partitionKeyParams = new MapSqlParameterSource()
                 .addValue("topic", topic)
@@ -487,25 +646,77 @@ public class OutboxRelay {
                     .addValue("eventId", event.eventId());
             jdbcTemplate.update(markPublishedSql, publishParams);
 
-            advancePartitionAfterPublished(topic, partitionKey, event.sequenceId(), nowUtc);
+            advanceOrDeferIdle(topic, partitionKey, event.sequenceId(), now, nowUtc);
             return PollOutcome.PROCESSED;
         }
 
         return handlePublishFailure(event, now, nowUtc, publishError);
     }
 
-    private void advancePartitionAfterPublished(
+    /**
+     * Advances {@code outbox_partitions} past {@code publishedSequenceId} without ever blocking on
+     * an uncommitted writer:
+     * <ol>
+     *   <li>If a committed {@code PENDING}/{@code FAILED} row with {@code sequence_id > cur} exists,
+     *       advance immediately without touching any advisory lock.</li>
+     *   <li>Otherwise, attempt non-blocking {@code pg_try_advisory_xact_lock}:
+     *     <ul>
+     *       <li>If acquired: re-query once (advancing if a writer committed just before the lock,
+     *           else transitioning cleanly to {@code IDLE}).</li>
+     *       <li>If not acquired (an uncommitted writer holds the advisory lock): leave the event
+     *           {@code PUBLISHED}, keep the partition {@code ACTIVE} at {@code head_sequence_id = cur},
+     *           clear lease, and schedule a non-blocking recheck at {@code now + idleRecheckDelay}.</li>
+     *     </ul>
+     *   </li>
+     * </ol>
+     */
+    private void advanceOrDeferIdle(
             String topic,
             String partitionKey,
             long publishedSequenceId,
+            Instant now,
             OffsetDateTime nowUtc
     ) {
+        List<NextEventRow> nextRows = findNextAfterSequence(topic, partitionKey, publishedSequenceId);
+        if (!nextRows.isEmpty()) {
+            applyNextPartitionHead(topic, partitionKey, nextRows, nowUtc);
+            return;
+        }
+
+        String lockKey = OutboxWriter.advisoryLockKey(topic, partitionKey);
+        Boolean lockAcquired = jdbcTemplate.queryForObject(
+                TRY_ADVISORY_LOCK_SQL,
+                new MapSqlParameterSource("lockKey", lockKey),
+                Boolean.class
+        );
+        if (Boolean.TRUE.equals(lockAcquired)) {
+            List<NextEventRow> recheckedRows = findNextAfterSequence(topic, partitionKey, publishedSequenceId);
+            applyNextPartitionHead(topic, partitionKey, recheckedRows, nowUtc);
+            return;
+        }
+
+        // Slow writer currently holds the per-(topic, partition_key) advisory lock: never block!
+        // Keep partition ACTIVE at publishedSequenceId, clear lease, and defer IDLE recheck.
+        OffsetDateTime recheckAtUtc = OffsetDateTime.ofInstant(
+                now.plus(properties.getIdleRecheckDelay()),
+                ZoneOffset.UTC
+        );
+        jdbcTemplate.update(
+                updatePartitionRetrySql,
+                new MapSqlParameterSource()
+                        .addValue("nextRetryAt", recheckAtUtc)
+                        .addValue("updatedAt", nowUtc)
+                        .addValue("topic", topic)
+                        .addValue("partitionKey", partitionKey)
+        );
+    }
+
+    private List<NextEventRow> findNextAfterSequence(String topic, String partitionKey, long publishedSequenceId) {
         MapSqlParameterSource params = new MapSqlParameterSource()
                 .addValue("topic", topic)
                 .addValue("partitionKey", partitionKey)
                 .addValue("sequenceId", publishedSequenceId);
-
-        List<NextEventRow> nextRows = jdbcTemplate.query(
+        return jdbcTemplate.query(
                 findNextAfterSeqSql,
                 params,
                 (rs, rowNum) -> new NextEventRow(
@@ -514,7 +725,6 @@ public class OutboxRelay {
                         rs.getObject("next_retry_at", OffsetDateTime.class).toInstant()
                 )
         );
-        applyNextPartitionHead(topic, partitionKey, nextRows, nowUtc);
     }
 
     private void recomputePartitionHead(String topic, String partitionKey, OffsetDateTime nowUtc) {
@@ -697,6 +907,32 @@ public class OutboxRelay {
      */
     protected void beforeMarkPublished(OutboxEvent event) {
         // No-op in production
+    }
+
+    private static OutboxEvent withRetryCountAndError(OutboxEvent event, int retryCount, String lastError) {
+        return new OutboxEvent(
+                event.sequenceId(),
+                event.eventId(),
+                event.aggregateType(),
+                event.aggregateId(),
+                event.partitionKey(),
+                event.aggregateVersion(),
+                event.eventType(),
+                event.schemaVersion(),
+                event.topic(),
+                event.idempotencyKey(),
+                event.correlationId(),
+                event.causationId(),
+                event.traceparent(),
+                event.payload(),
+                event.status(),
+                retryCount,
+                event.nextRetryAt(),
+                lastError,
+                event.occurredAt(),
+                event.publishedAt(),
+                event.createdAt()
+        );
     }
 
     private static VirtualMachineError findFatalVirtualMachineError(Throwable ex) {

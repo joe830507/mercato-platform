@@ -36,6 +36,7 @@ public class OutboxWriter {
     private final ObjectMapper objectMapper;
     private final Clock clock;
     private final String insertSql;
+    private final String selectPartitionStatusSql;
     private final String upsertPartitionSql;
 
     public OutboxWriter(
@@ -97,6 +98,13 @@ public class OutboxWriter {
                 )
                 RETURNING sequence_id
                 """.formatted(eventsTable);
+
+        this.selectPartitionStatusSql = """
+                SELECT status
+                FROM %s
+                WHERE topic = :topic
+                  AND partition_key = :partitionKey
+                """.formatted(partitionsTable);
 
         this.upsertPartitionSql = """
                 INSERT INTO %s (
@@ -180,13 +188,29 @@ public class OutboxWriter {
             throw new IllegalStateException("Failed to obtain sequence_id for outbox event " + envelope.eventId());
         }
 
-        MapSqlParameterSource partitionParams = new MapSqlParameterSource()
+        // Avoid ON CONFLICT DO UPDATE row-locking an already ACTIVE/BLOCKED partition row
+        // (PostgreSQL acquires a tuple lock on conflict before evaluating the WHERE clause),
+        // which would otherwise block OutboxRelay Tx1b while a slow writer holds its transaction.
+        // Because this writer already holds the per-(topic, partition_key) advisory lock,
+        // Tx1b's non-blocking pg_try_advisory_xact_lock cannot transition ACTIVE -> IDLE until
+        // this transaction commits.
+        MapSqlParameterSource partitionLookupParams = new MapSqlParameterSource()
                 .addValue("topic", topic)
-                .addValue("partitionKey", envelope.partitionKey())
-                .addValue("headSequenceId", sequenceId)
-                .addValue("nextRetryAt", nowUtc)
-                .addValue("updatedAt", nowUtc);
-        jdbcTemplate.update(upsertPartitionSql, partitionParams);
+                .addValue("partitionKey", envelope.partitionKey());
+        java.util.List<String> existingStatuses = jdbcTemplate.queryForList(
+                selectPartitionStatusSql,
+                partitionLookupParams,
+                String.class
+        );
+        if (existingStatuses.isEmpty() || "IDLE".equals(existingStatuses.getFirst())) {
+            MapSqlParameterSource partitionParams = new MapSqlParameterSource()
+                    .addValue("topic", topic)
+                    .addValue("partitionKey", envelope.partitionKey())
+                    .addValue("headSequenceId", sequenceId)
+                    .addValue("nextRetryAt", nowUtc)
+                    .addValue("updatedAt", nowUtc);
+            jdbcTemplate.update(upsertPartitionSql, partitionParams);
+        }
 
         return new OutboxEvent(
                 sequenceId,
