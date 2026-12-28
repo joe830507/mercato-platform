@@ -81,7 +81,7 @@
        - **重試**：更新 `outbox_events` 與 `outbox_partitions.next_retry_at`，清除租約。
        - **`FAILED` 或 `NonRetryableEventException`**：將 `outbox_events` 標記為 `FAILED`，將 `outbox_partitions.status` 標記為 `BLOCKED` 並清除租約（使該分區完全脫離 `ACTIVE` 部分索引）。
   - **無死鎖鎖階層、非阻塞建議鎖與崩潰復原**：
-    - `OutboxWriter`：`pg_advisory_xact_lock(topic, partition_key)` → `INSERT outbox_events` → 先以**非鎖定** `SELECT status` 檢查 `outbox_partitions`（若已為 `ACTIVE` 或 `BLOCKED` 即跳過 UPSERT，避免對熱分區產生不必要的列鎖競爭）→ 僅在分區不存在或為 `IDLE` 時才執行 `INSERT ... ON CONFLICT DO UPDATE outbox_partitions` 將其推進為 `ACTIVE`。須注意：上述 `pg_advisory_xact_lock` 與（於分區缺失或 `IDLE` 時觸發的）`outbox_partitions` 行鎖皆**持續持有至呼叫端業務交易提交（或回滾）為止**，因此若呼叫端為長交易，兩者會隨業務交易全程持有；但因 `OutboxRelay` 絕不取得阻塞式 advisory lock，雙方不會形成互鎖。
+    - `OutboxWriter`：`pg_advisory_xact_lock(topic, partition_key)` → `INSERT outbox_events` → 先以**非鎖定** `SELECT status` 檢查 `outbox_partitions`（若已為 `ACTIVE` 或 `BLOCKED` 即跳過 UPSERT，避免對熱分區產生不必要的列鎖競爭）→ 僅在分區不存在或為 `IDLE` 時才執行 `INSERT ... ON CONFLICT DO UPDATE outbox_partitions` 將其推進為 `ACTIVE`。須注意：上述 `pg_advisory_xact_lock` 與（於分區缺失或 `IDLE` 時觸發的）`outbox_partitions` 行鎖皆**持續持有至呼叫端業務交易提交（或回滾）為止**，因此若呼叫端為長交易，兩者會隨業務交易全程持有；但因 `OutboxRelay` 正常投遞路徑（`Tx1a`／`Tx1b`）絕不取得阻塞式 advisory lock，雙方不會形成互鎖（唯一例外為 `reconcileMissingPartitions()` 依 `ORDER BY topic, partition_key` 補建分區時，若撞上反向鎖定的多鍵業務交易仍可能發生死鎖，此時由 PostgreSQL 中止該次對帳任務而非業務交易）。
     - `OutboxRelay`：**絕不取得阻塞式 `pg_advisory_xact_lock`**；僅於 `Tx1a`、`Tx1b` 短暫鎖定 `outbox_partitions`，並僅在嘗試將已排空分區轉為 `IDLE` 時使用**非阻塞 `pg_try_advisory_xact_lock`**（若繁忙則標記當前事件為 `PUBLISHED`、清除租約並延後 `idleRecheckDelay = 200ms` 重查）。
     - `OutboxReplayService`：鎖定 `outbox_partitions` 並將 `BLOCKED` 翻回 `ACTIVE`（連同 `FAILED -> PENDING` 重設）。
     - **消費途中崩潰**：`lease_until` 依注入的 `Clock` 確定性過期後，由其他 Relay 實例在 `Tx1a` 自動接管並計入過期租約重試次數（D2）；重複投遞由 `InboxGuard` 確保冪等；`Tx1b` 的 `lease_owner` fencing token 驗證防止遲來的舊實例覆寫已被接管的分區狀態。
@@ -156,9 +156,9 @@
   - 多實例併發寫入與輪詢（含同毫秒 2,000 筆、先寫入較晚提交與 50ms 時鐘落後），驗證同一 `(topic, partition_key)` 嚴格依 `sequence_id` 有序且不重複處理。
   - 注入連續失敗、吞掉 SQL 例外（`25P02`）、無訂閱者、`StackOverflowError` 與 `OutOfMemoryError`，驗證皆正確重試至 `FAILED`、`mercato_outbox_failed_total` 遞增、輸出 `ERROR` 日誌且不卡死其他分區。
   - 驗證人工重送僅接受 `FAILED`、重設 `retry_count = 0` 與 `next_retry_at` 取自 `Clock`，且重送後 Inbox 正確去重。
-- **P0a 批次二第 4 項（PR #15 已合併通過）與 Outbox 強化（PR #17 `bfb6def` 已合併通過）驗收**：
+- **P0a 批次二已合併驗收項目（PR #12、PR #15、PR #17）與待合併告警配置（PR #21）**：
   - 已於 **PR #17（`bfb6def`）** 驗證 `V2` `outbox_partitions` 租約式三段短交易：在 5,000 筆受阻事件與過期統計下認領維持毫秒級（解除 `B1`）；消費者於 `Tx2` 寫入同 `(topic, partition_key)` 無死鎖；`Tx1b` 轉 `IDLE` 遇併發 `OutboxWriter` 時透過非阻塞 `pg_try_advisory_xact_lock` 與 `idleRecheckDelay`（200ms）不阻塞其他分區；`Tx2` 當機後租約依 `Clock` 過期可被他實例接管、遞增 `retry_count` 並在超過 `maxAutoRetries` 上限時直接轉 `FAILED`／`BLOCKED`（D2），且舊實例以過期 `lease_owner` 寫回時遭 fencing 拒絕；`reconcileMissingPartitions()` 正確補建孤兒分區並輸出 `WARN`。
-  - 驗證 `mercato.inventory.commands.v1` 專屬指令通道隔離：`mercato.order.events.v1` 上 `cart` 等消費者 `FAILED` 不阻斷同一 `checkoutId` 的庫存指令；未知事件類型／版本／格式損毀拋出 `NonRetryableEventException` 不耗費 5 次重試即轉為 `FAILED`／`BLOCKED` 並觸發告警（Loki 可查得 `ERROR` 日誌且 Grafana 具備 `mercato_outbox_failed_total`／`FAILED` 筆數告警規則）；`mercato.inventory.commit_reservation` 命中 `RELEASED` 或 `NOT_FOUND` 時完成事件不阻塞後續 `cancel_restock`，並記錄 `ERROR` 日誌與遞增 `mercato_inventory_command_rejected_total`。
+  - 已於 **PR #12／PR #13** 驗證 `mercato.inventory.commands.v1` 專屬指令通道隔離與快速失敗：`mercato.order.events.v1` 上 `cart` 等消費者 `FAILED` 不阻斷同一 `checkoutId` 的庫存指令；未知事件類型／版本／格式損毀拋出 `NonRetryableEventException` 不耗費 5 次重試即轉為 `FAILED`／`BLOCKED` 並輸出 `ERROR` 日誌與遞增 `mercato_outbox_failed_total`；`mercato.inventory.commit_reservation` 命中 `RELEASED` 或 `NOT_FOUND` 時完成事件不阻塞後續 `cancel_restock`，並記錄 `ERROR` 日誌與遞增 `mercato_inventory_command_rejected_total`（註：Grafana 依 `mercato_outbox_failed_total`／`FAILED` 筆數觸發之告警規則配置屬 **PR #21，尚待合併**）。
   - 已於 **PR #15** 驗證重送與查詢 API 權限：買家呼叫 `POST /api/v1/admin/outbox/{eventId}/replay` 與 `OPERATOR` 呼叫皆回 `403` 並寫入 `DENIED` 審計，只有 `ADMIN` 呼叫成功並寫入 `recordSuccess` 審計紀錄（非 `FAILED` 回 `409`、不存在回 `404`）；`GET /api/v1/admin/outbox/events?status=FAILED` 則開放 `ADMIN` 與 `OPERATOR` 查詢。
 
 ### 重新評估門檻
