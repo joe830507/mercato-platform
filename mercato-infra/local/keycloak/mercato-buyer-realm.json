@@ -1,0 +1,73 @@
+{
+  "realm": "mercato-buyer",
+  "displayName": "Mercato Buyer (Local Dev)",
+  "enabled": true,
+  "registrationAllowed": true,
+  "loginWithEmailAllowed": true,
+  "duplicateEmailsAllowed": false,
+  "sslRequired": "external",
+  "accessTokenLifespan": 300,
+  "roles": {
+    "realm": [
+      {
+        "name": "BUYER",
+        "description": "Authenticated storefront buyer"
+      }
+    ]
+  },
+  "defaultRoles": [
+    "BUYER"
+  ],
+  "clients": [
+    {
+      "clientId": "mercato-storefront",
+      "name": "Mercato Storefront Web",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": true,
+      "standardFlowEnabled": true,
+      "directAccessGrantsEnabled": true,
+      "redirectUris": [
+        "http://localhost:3000/*",
+        "http://127.0.0.1:3000/*"
+      ],
+      "webOrigins": [
+        "http://localhost:3000",
+        "http://127.0.0.1:3000"
+      ],
+      "protocolMappers": [
+        {
+          "name": "mercato-buyer-audience",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "consentRequired": false,
+          "config": {
+            "included.custom.audience": "mercato-buyer",
+            "id.token.claim": "false",
+            "access.token.claim": "true"
+          }
+        }
+      ]
+    }
+  ],
+  "users": [
+    {
+      "username": "buyer-local-dev",
+      "email": "buyer-local-dev@example.invalid",
+      "emailVerified": true,
+      "enabled": true,
+      "firstName": "Local",
+      "lastName": "Buyer",
+      "credentials": [
+        {
+          "type": "password",
+          "value": "buyer-local-dev-only",
+          "temporary": false
+        }
+      ],
+      "realmRoles": [
+        "BUYER"
+      ]
+    }
+  ]
+}
