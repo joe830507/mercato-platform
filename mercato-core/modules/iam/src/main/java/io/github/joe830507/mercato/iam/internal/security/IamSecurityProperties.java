@@ -11,8 +11,11 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 @ConfigurationProperties(prefix = "mercato.security")
 public class IamSecurityProperties {
 
+    private static final String TOKEN_AUTHORIZATION_SOURCE = "token";
+
     private RealmProperties buyer = new RealmProperties("http://localhost:8180/realms/mercato-buyer", "mercato-buyer");
     private RealmProperties staff = new RealmProperties("http://localhost:8180/realms/mercato-staff", "mercato-staff");
+    private String authorizationSource = TOKEN_AUTHORIZATION_SOURCE;
     private String roleClaimPath = "realm_access.roles";
 
     public RealmProperties getBuyer() {
@@ -29,6 +32,23 @@ public class IamSecurityProperties {
 
     public void setStaff(RealmProperties staff) {
         this.staff = staff;
+    }
+
+    public String getAuthorizationSource() {
+        return authorizationSource;
+    }
+
+    /**
+     * Rejects every value but {@code token}, which stops the application from starting. {@code shadow} and
+     * {@code database} belong to later transition steps and must not silently fall back to the token.
+     */
+    public void setAuthorizationSource(String authorizationSource) {
+        if (!TOKEN_AUTHORIZATION_SOURCE.equals(authorizationSource)) {
+            throw new IllegalArgumentException(
+                    "mercato.security.authorization-source supports only 'token', but was '" + authorizationSource + "'"
+            );
+        }
+        this.authorizationSource = authorizationSource;
     }
 
     public String getRoleClaimPath() {

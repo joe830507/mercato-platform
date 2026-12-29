@@ -1,7 +1,9 @@
 package io.github.joe830507.mercato.iam.internal.security;
 
+import io.github.joe830507.mercato.iam.api.ActorRealm;
 import io.github.joe830507.mercato.iam.api.AuditLogWriter;
-import io.github.joe830507.mercato.iam.api.MercatoRole;
+import io.github.joe830507.mercato.iam.api.AuthenticatedActor;
+import io.github.joe830507.mercato.iam.api.Permissions;
 import io.github.joe830507.mercato.libs.outbox.OutboxFailedEventQuery;
 import io.github.joe830507.mercato.libs.outbox.OutboxProperties;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -25,10 +27,13 @@ import org.springframework.core.env.Profiles;
 import org.springframework.http.HttpMethod;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.security.authentication.AuthenticationServiceException;
+import org.springframework.security.authorization.AuthorizationDecision;
+import org.springframework.security.authorization.AuthorizationManager;
 import org.springframework.security.config.annotation.method.configuration.EnableMethodSecurity;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
 import org.springframework.security.config.http.SessionCreationPolicy;
+import org.springframework.security.core.Authentication;
 import org.springframework.security.oauth2.core.DelegatingOAuth2TokenValidator;
 import org.springframework.security.oauth2.core.OAuth2Error;
 import org.springframework.security.oauth2.core.OAuth2TokenValidator;
@@ -40,6 +45,7 @@ import org.springframework.security.oauth2.jwt.JwtTimestampValidator;
 import org.springframework.security.oauth2.jwt.NimbusJwtDecoder;
 import org.springframework.security.oauth2.server.resource.web.authentication.BearerTokenAuthenticationFilter;
 import org.springframework.security.web.SecurityFilterChain;
+import org.springframework.security.web.access.intercept.RequestAuthorizationContext;
 import org.springframework.security.web.context.SecurityContextHolderFilter;
 import org.springframework.security.web.firewall.RequestRejectedHandler;
 import org.springframework.web.filter.OncePerRequestFilter;
@@ -136,16 +142,11 @@ public class IamSecurityConfiguration {
                     if (localProfileActive) {
                         auth.requestMatchers("/v3/api-docs/**", "/swagger-ui/**", "/swagger-ui.html").permitAll();
                     }
-                    auth.requestMatchers(HttpMethod.GET, "/api/v1/admin/outbox/events").hasAnyRole(
-                            MercatoRole.ADMIN.roleName(),
-                            MercatoRole.OPERATOR.roleName()
-                    );
-                    auth.requestMatchers("/api/v1/admin/outbox/**").hasRole(MercatoRole.ADMIN.roleName());
-                    auth.requestMatchers("/api/v1/admin/**").hasAnyRole(
-                            MercatoRole.ADMIN.roleName(),
-                            MercatoRole.OPERATOR.roleName()
-                    );
-                    auth.requestMatchers("/api/v1/**").hasRole(MercatoRole.BUYER.roleName());
+                    auth.requestMatchers(HttpMethod.GET, "/api/v1/admin/outbox/events")
+                            .hasAuthority(Permissions.OUTBOX_EVENT_READ);
+                    auth.requestMatchers("/api/v1/admin/outbox/**").hasAuthority(Permissions.OUTBOX_EVENT_REPLAY);
+                    auth.requestMatchers("/api/v1/admin/**").access(anyPermissionIn(ActorRealm.STAFF));
+                    auth.requestMatchers("/api/v1/**").access(anyPermissionIn(ActorRealm.BUYER));
                     auth.anyRequest().denyAll();
                 })
                 .oauth2ResourceServer(oauth2 -> oauth2
@@ -161,6 +162,20 @@ public class IamSecurityConfiguration {
                         .accessDeniedHandler(accessDeniedHandler)
                 )
                 .build();
+    }
+
+    /**
+     * Keeps each realm on its own paths. No permission can do this, because both realms hold
+     * {@code iam:self:read}. The permission an endpoint needs is checked on its controller method.
+     */
+    private static AuthorizationManager<RequestAuthorizationContext> anyPermissionIn(ActorRealm realm) {
+        return (authentication, context) -> new AuthorizationDecision(
+                authentication.get() instanceof Authentication current
+                        && current.isAuthenticated()
+                        && current.getDetails() instanceof AuthenticatedActor actor
+                        && actor.realm() == realm
+                        && !actor.permissions().isEmpty()
+        );
     }
 
     public static OAuth2TokenValidator<Jwt> buildTokenValidator(
