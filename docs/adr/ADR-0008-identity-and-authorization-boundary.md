@@ -25,7 +25,7 @@
 
 ## 決策（Decision）
 
-1. **Keycloak 只負責證明「你是誰」**。登入、註冊、改密碼、MFA 都用它的託管頁面與 Authorization Code + PKCE，後端不接收密碼。角色、權限點與範圍以 `mercato_iam` 為唯一依據，Token 內的角色不再用來授權。
+1. **Keycloak 只負責證明「你是誰」**。登入、註冊、改密碼、MFA 都用它的託管頁面與 Authorization Code + PKCE，後端不接收密碼。P0 只小改 theme，自製 SPA 排在 P1。註冊採「先驗證 Email，再設定密碼」，避免別人先用受害者的 Email 設好密碼。角色、權限點與範圍以 `mercato_iam` 為唯一依據，Token 內的角色不再用來授權。
 2. **維持兩個 realm**：`mercato-buyer` 與 `mercato-staff`。
 3. **`account_id` 就是 Keycloak 的 `sub`**，不另造內部 ID。
 4. **RBAC 存成資料**：程式只檢查權限點，不檢查角色名稱。
@@ -68,7 +68,7 @@
 
 - **綁定 Keycloak 的 `sub`**：重建 realm、把使用者匯入新環境或更換身分提供者時，必須保留原本的 ID，否則購物車、訂單與審計都會對不上。備份與還原程序要包含 Keycloak 資料庫。
 - **新的範圍類型沒有外鍵保護**：例如倉庫在別的 Schema，依 [ADR-0001](ADR-0001-naming-schema-per-module-and-boundary-enforcement.md) 不能建外鍵，只能由程式確認存在。
-- **登入相關畫面受限於 Keycloak**：錯誤格式、重寄限流、鎖定提示無法完全照 PRD，見[需求差異](../design/iam.md#十需求差異與待確認)。
+- **登入相關畫面受限於 Keycloak**：錯誤格式、重寄限流、鎖定與未驗證提示不完全照原 PRD，已決定接受，見[需求差異](../design/iam.md#十需求差異與決定)。
 - **帳號管理無法下放**：客服或人資角色不能停權、開帳或解鎖，必須由 `SUPER_ADMIN` 操作。
 - 權限點仍寫在程式裡，新增時必須同時加上 migration。
 
