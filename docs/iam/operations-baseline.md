@@ -26,7 +26,7 @@ flowchart LR
 
 | 元件 | 主線可核對的行為 | P0 相依工作 |
 | --- | --- | --- |
-| Keycloak | 匯入兩份 Realm；買家可註冊、員工關閉註冊。啟用健康檢查，停用 Keycloak metrics。 | 補買家 Email 驗證、員工強制 TOTP、雙 Realm 鎖定策略與認證事件轉接；依賴邊緣可信來源辨識及 Redis 做 IP 限流。見 [Realm 匯入檔](../../mercato-infra/local/keycloak)。 |
+| Keycloak | 本機 Compose 指定 26.1，匯入兩份 Realm；買家可註冊、員工關閉註冊。啟用健康檢查，停用 Keycloak metrics。 | 依 [PR #28 的 D18](https://github.com/joe830507/mercato-platform/pull/28)，規劃先升級至 26.8.4，再實作同步與事件拉取。補買家 Email 驗證、員工強制 TOTP、雙 Realm 鎖定策略與認證事件轉接；依賴邊緣可信來源辨識及 Redis 做 IP 限流。見 [Realm 匯入檔](../../mercato-infra/local/keycloak)。 |
 | PostgreSQL／應用 | Flyway V2 建立 `users_profile`（ACTIVE、SUSPENDED）與 `audit_logs`；trigger 阻擋應用角色 UPDATE、DELETE、TRUNCATE。既有員工角色為 ADMIN／OPERATOR。 | 資料驅動 RBAC、員工 DISABLED、每請求狀態查核、撤銷補償與首位 SUPER_ADMIN 初始化流程均須驗收。見 [IAM migration](../../mercato-core/modules/iam/src/main/resources/db/migration/iam/V2__create_iam_tables.sql)。 |
 | 日誌與監控 | 本機 Compose 提供 LGTM；應用宣告 OTLP HTTP traces、metrics、logs 端點。 | 端點設定本身不能證明日誌送達。[#21](https://github.com/joe830507/mercato-platform/pull/21) 的 ERROR 日誌外送與三條通用規則在此基點尚未合併。IAM 仍須交付認證來源、計數器、過濾器、規則及通知路由，逐項驗證送達。見 [Compose](../../mercato-infra/local/compose.yaml) 與 [應用設定](../../mercato-core/app/src/main/resources/application.yml)。 |
 
@@ -39,7 +39,7 @@ flowchart LR
 
 ## 登入入口防護（D1，待建置）
 
-入口層以可信來源 IP 計算登入請求，起始額度為每個 IP 每 5 分鐘 20 次；超額回 429。共用辦公室 NAT 會讓多位員工共用額度，上線前應以尖峰多人登入驗證誤限流比例，再依觀測調校。Keycloak 另按帳號連續密碼錯誤 5 次鎖定 15 分鐘。
+入口層依可信來源 IP 計數，只有送出登入表單的 POST 會占用登入額度，無論登入成功或失敗。起始額度為單一 IP 每 5 分鐘 20 次，第 21 次回 429。開啟登入頁面與換發 Token 均不計入。共用辦公室 NAT 會讓多位員工共用額度，上線前應以尖峰多人登入驗證誤限流比例，再依觀測調校。Keycloak 另按帳號連續密碼錯誤 5 次鎖定 15 分鐘。
 
 ## 告警與演練（IAM-NFR-005）
 
@@ -47,7 +47,7 @@ flowchart LR
 
 | 告警／訊號來源 | 窗口、條件與嚴重度 | 驗證與解除條件 |
 | --- | --- | --- |
-| 暴力破解。Realm 登入事件與可信邊緣失敗分桶；`mercato_iam_login_failed_total`、`mercato_iam_account_locked_total` | 5 分鐘同一 IP 失敗 ≥20 次（Warning）；或全系統鎖定 ≥5 次（Critical）。此規則計算失敗或鎖定事件，入口額度另計所有登入請求。 | 注入 19／20 次失敗、4／5 次鎖定，確認門檻兩側與跨 Realm 總數；檢查帳號第六次登入被拒、IP 限流回 429，成功登入或鎖定屆滿重設。窗口恢復後核對解除通知。 |
+| 暴力破解。Realm 登入事件與可信邊緣失敗分桶；`mercato_iam_login_failed_total`、`mercato_iam_account_locked_total` | 5 分鐘同一 IP 失敗 ≥20 次（Warning）；或全系統鎖定 ≥5 次（Critical）。此規則計算失敗或鎖定事件，入口登入額度另計送出登入表單的 POST 次數。 | 注入 19／20 次失敗、4／5 次鎖定，確認門檻兩側與跨 Realm 總數；檢查帳號第六次登入被拒、IP 限流回 429，成功登入或鎖定屆滿重設。窗口恢復後核對解除通知。 |
 | 大量停權／異常角色異動。由成功提交的異動事件去重，計入 `mercato_iam_account_status_changed_total`、`mercato_iam_role_changed_total` | 10 分鐘停權／停用 ≥10 筆即 Critical；同一窗口未核准的角色異動 ≥5 筆亦為 Critical（角色異動數量為待驗證建議值）。 | 重播 9／10 筆、角色異動 4／5 筆，比對變更單；交易回滾與事件重送不得增加計數。查明操作者權限及影響範圍，窗口恢復再結案。 |
 | 審計寫入失敗。應用 `mercato_audit_write_failed_total` 與安全 ERROR 事件碼 | 5 分鐘增量 >0 即 Critical。 | 模擬一次寫入失敗，確認業務回滾、無成功審計，並收到通知；修復後驗證新交易可留痕。 |
 | 審計敏感資料。寫入前守衛 `mercato_iam_sensitive_field_blocked_total` 與安全 WARN／ERROR；另對審計庫及輸出端於受限環境做掃描 | 攔截增量 >0 即 Critical；評估週期 1 分鐘為待驗證建議值。已落地或外送的命中容忍度為零，發現一筆即啟動外洩應變。 | 以無效合成標記覆蓋巢狀欄位、reason 與錯誤路徑。確認攔截有通知，DB、應用日誌、Loki、trace、通知皆無標記；掃描器僅回報類別與筆數。確認外洩時停止受影響外送、限制讀取、保全證據並由資安安排憑證撤換與影響評估，再驗證修正。 |
