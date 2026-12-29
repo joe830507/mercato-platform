@@ -1,0 +1,1888 @@
+openapi: 3.1.0
+info:
+  title: mercato IAM API
+  version: 0.1.0
+  summary: 模組一「會員與權限（IAM）」P0 後端 API
+  description: |
+    依據 [IAM 設計](../design/iam.md)、[PRD & SRS](../iam/prd-srs.md)、[mercato.md](../mercato.md) 與 ADR-0008 至 0010。
+    本檔描述**目標行為**，不代表已經上線；過渡步驟見設計第八節。
+
+    ## 標示
+
+    * `x-required-permissions`：需要的權限點，列出多個時必須全部具備。
+    * `x-implementation-status`：`existing` 是現有端點（回應內容可能依本檔調整），`planned` 是尚未實作。
+
+    ## 不在本檔的項目
+
+    * **沒有 `/api/v1/auth/**`**（D11）：註冊、Email 驗證與重寄、登入、忘記密碼、改密碼、綁定 MFA、登出目前裝置，都由 Keycloak 託管頁提供。
+    * 買家註銷 `POST /api/v1/me/deactivation` 與 `409 UNFINISHED_ORDERS` 屬 P1。
+    * 現有的 `GET /api/v1/buyers/{buyerId}/profile` 不屬於本 API，實作時移除。刪除前要先把整合測試中「不能看別人資料」的檢查移到別的端點。
+    * 入口層的 IP 限流只針對 Keycloak 表單，它回的 `429` 不是 ProblemDetail，也不屬於本 API。
+
+    ## 授權
+
+    * `/api/v1/me/**` 只接受 `mercato-buyer` 的 Token，`/api/v1/admin/**` 只接受 `mercato-staff` 的 Token；跨 realm 回 `403 FORBIDDEN`。
+    * 每次請求都查資料庫的帳號狀態與權限點，停權、停用與撤權在 commit 後立即生效。
+    * 買家首次呼叫受保護 API 時自動建檔；沒有帳號資料的員工回 `403 FORBIDDEN`，不自動建檔。
+
+    ## 錯誤
+
+    錯誤一律為 RFC 9457 `application/problem+json`，並附 `code` 與 `correlationId`。用戶端應依 `code` 判斷，不可依 `title` 或 `detail`。
+
+    | 狀態 | `code` | 情況 |
+    | --- | --- | --- |
+    | 400 | `INVALID_REQUEST` | 輸入錯誤，含 `reason` 長度不符 |
+    | 401 | `UNAUTHENTICATED` | 沒登入，或 Token 無效、過期 |
+    | 403 | `FORBIDDEN` | 權限不足、跨 realm、買家 Email 未驗證 |
+    | 403 | `ACCOUNT_NOT_ACTIVE` | 帳號不是 `ACTIVE`；不透露是哪一種狀態 |
+    | 403 | `SELF_ROLE_CHANGE_FORBIDDEN` | 改自己的角色，或改自己持有角色的權限；優先於 `LAST_SUPER_ADMIN` |
+    | 404 | `NOT_FOUND` | 資源不存在 |
+    | 409 | `LAST_SUPER_ADMIN` | 會使 `ACTIVE` 的 `SUPER_ADMIN` 變成 0 位 |
+    | 409 | `INVALID_STATUS_TRANSITION` | 不在狀態圖上的轉換，或帳號的類型、狀態不適用這個操作 |
+    | 409 | `ACCOUNT_ALREADY_EXISTS` | 開帳的 Email 已存在 |
+    | 409 | `ROLE_CODE_EXISTS` | 角色代碼重複 |
+    | 409 | `SYSTEM_ROLE_IMMUTABLE` | 修改系統角色的權限 |
+    | 409 | `VERSION_CONFLICT` | `expectedVersion` 不是最新 |
+    | 409 | `RESERVED_PERMISSION` | 角色內容含保留權限 |
+    | 409 | `EVENT_NOT_FAILED` | 重送的事件不是 `FAILED` |
+    | 500 | `INTERNAL_ERROR` | 未預期的錯誤，不透露內部細節 |
+    | 503 | `SERVICE_UNAVAILABLE` | 沒有金鑰可驗證 Token、授權查詢的資料庫故障，或開帳時 Keycloak 無法使用 |
+
+    ### `400` 與 `409` 的分界
+
+    * **請求內容有錯**回 `400 INVALID_REQUEST`，例如角色不存在、角色屬於買家、權限點不存在或重複。`details.errors` 會指出欄位。
+    * **網址上的帳號不適用這個操作**回 `409 INVALID_STATUS_TRANSITION`，例如對買家指派角色、對員工停權、對已停用的帳號重寄設定信。
+    * 網址上的帳號不存在回 `404 NOT_FOUND`。
+    * 停用、啟用、停權、解封**先檢查帳號類型，再判斷是否為重複操作**，因此對 `ACTIVE` 的買家用 `enable` 也回 `409`。
+
+    ## 操作原因 `reason`
+
+    標為必填的 `reason` 會先去除前後空白，再檢查是否為 5 至 500 個 Unicode 字元（code point）。不符回 `400 INVALID_REQUEST`，不會截斷後接受。內容會永久保存在審計，**不可填入個資、密碼或 Token**。
+
+    ## 分頁
+
+    清單都用游標分頁：`size` 預設 20、最多 100，超過回 `400`；把回應的 `nextCursor` 原樣帶入 `cursor` 取下一頁。游標內容不透明，不可自行組合。
+servers:
+  - url: https://api.example.com
+    description: 範例網址，依部署環境替換
+tags:
+  - name: Me
+    description: 買家自己的帳號
+  - name: Admin Me
+    description: 員工自己的帳號
+  - name: Accounts
+    description: 帳號管理
+  - name: Roles
+    description: 角色與權限
+  - name: Audit
+    description: 安全審計
+  - name: Outbox
+    description: 事件查詢與重送（既有）
+
+paths:
+  /api/v1/me:
+    parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+    get:
+      tags: [Me]
+      operationId: getMe
+      summary: 取得買家自己的身分、角色與權限
+      description: |
+        識別欄位為 `accountId`，取代現有回應的 `subjectId`，兩者不並存；另新增 `displayName` 與 `permissions`。**這是對現有 API 的不相容變更。**
+      security: [{buyerBearer: []}]
+      x-required-permissions: ['iam:self:read']
+      x-implementation-status: existing
+      responses:
+        '200':
+          description: 成功
+          headers:
+            X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Me'}
+              example:
+                accountId: 5f0c2b1e-7a34-4d0e-9b7f-1c2d3e4f5a6b
+                displayName: null
+                realm: mercato-buyer
+                roles: [BUYER]
+                permissions: ['cart:own:manage', 'checkout:own:create', 'iam:self:read', 'iam:self:revoke_sessions', 'order:own:cancel', 'order:own:read']
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '500': {$ref: '#/components/responses/InternalError'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
+
+  /api/v1/me/sessions/revoke-all:
+    parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+    post:
+      tags: [Me]
+      operationId: revokeAllMySessions
+      summary: 買家登出所有裝置
+      description: |
+        寫入審計與待同步工作，由背景工作撤銷 Keycloak 的全部 Session 與 Refresh Token。`202` 代表已記錄並會執行，不代表已完成。
+
+        **目前裝置也要由前端登出**：撤銷是背景執行，前端收到 `202` 後要自己呼叫 Keycloak 登出（RP-Initiated Logout），否則目前的瀏覽器可能在撤銷完成前仍保持登入。
+
+        已簽發的 Access Token 最長還能使用 5 分鐘（效期 270 秒加 30 秒容許誤差，D6）。
+      security: [{buyerBearer: []}]
+      x-required-permissions: ['iam:self:revoke_sessions']
+      x-implementation-status: planned
+      responses:
+        '202': {$ref: '#/components/responses/Accepted'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '500': {$ref: '#/components/responses/InternalError'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
+
+  /api/v1/admin/me:
+    parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+    get:
+      tags: [Admin Me]
+      operationId: getAdminMe
+      summary: 取得員工自己的身分、角色與權限
+      description: |
+        內容與 `GET /api/v1/me` 相同，供 P1 後台決定顯示哪些功能，也用於停用 `SUPER_ADMIN` 前確認另一位管理員能正常登入。
+      security: [{staffBearer: []}]
+      x-required-permissions: ['iam:self:read']
+      x-implementation-status: planned
+      responses:
+        '200':
+          description: 成功
+          headers:
+            X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Me'}
+              example:
+                accountId: 0a9d8c7b-6e5f-4a3b-8c2d-1e0f9a8b7c6d
+                displayName: 測試營運員
+                realm: mercato-staff
+                roles: [OPS_ADMIN]
+                permissions: ['catalog:product:write', 'iam:self:read', 'iam:self:revoke_sessions', 'inventory:stock:adjust', 'order:cancel', 'order:read', 'order:ship', 'outbox:event:read']
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '500': {$ref: '#/components/responses/InternalError'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
+
+  /api/v1/admin/me/sessions/revoke-all:
+    parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+    post:
+      tags: [Admin Me]
+      operationId: revokeAllMyStaffSessions
+      summary: 員工登出所有裝置
+      description: |
+        行為與買家的「登出所有裝置」相同，對象是 `mercato-staff` 的 Session。撤銷同樣是背景執行，前端收到 `202` 後要自己呼叫 Keycloak 登出。
+      security: [{staffBearer: []}]
+      x-required-permissions: ['iam:self:revoke_sessions']
+      x-implementation-status: planned
+      responses:
+        '202': {$ref: '#/components/responses/Accepted'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '500': {$ref: '#/components/responses/InternalError'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
+
+  /api/v1/admin/iam/accounts:
+    parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+    get:
+      tags: [Accounts]
+      operationId: listAccounts
+      summary: 查詢帳號清單
+      description: |
+        由新到舊排序。註冊後從未呼叫受保護 API 的買家還沒有建檔，不會出現在清單（D16）。`email` 是顯示用快照，買家改 Email 後可能過期，不可用來識別帳號。
+
+        存取日誌與追蹤資料必須遮罩網址中的 `email` 參數，不可記錄原值。
+      security: [{staffBearer: []}]
+      x-required-permissions: ['iam:account:read']
+      x-implementation-status: planned
+      parameters:
+        - name: realmType
+          in: query
+          required: true
+          description: 必填，沒帶回 `400`；買家與員工分開查詢
+          example: STAFF
+          schema: {$ref: '#/components/schemas/RealmType'}
+        - name: status
+          in: query
+          schema: {$ref: '#/components/schemas/AccountStatus'}
+        - name: email
+          in: query
+          description: 不分大小寫的完整比對，不支援部分比對。屬個資，存取日誌與追蹤資料必須遮罩。
+          schema: {type: string, maxLength: 256}
+          example: ops@example.com
+        - $ref: '#/components/parameters/Size'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: 成功
+          headers:
+            X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AccountPage'}
+              example:
+                items:
+                  - accountId: 0a9d8c7b-6e5f-4a3b-8c2d-1e0f9a8b7c6d
+                    realmType: STAFF
+                    status: ACTIVE
+                    displayName: 測試營運員
+                    email: ops@example.com
+                    createdAt: '2026-12-29T03:00:00Z'
+                    updatedAt: '2026-12-29T03:00:00Z'
+                nextCursor: null
+                hasMore: false
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '500': {$ref: '#/components/responses/InternalError'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
+
+  /api/v1/admin/iam/accounts/{accountId}:
+    parameters:
+      - $ref: '#/components/parameters/AccountId'
+      - $ref: '#/components/parameters/CorrelationId'
+    get:
+      tags: [Accounts]
+      operationId: getAccount
+      summary: 取得帳號詳情
+      description: 含狀態、角色指派、`version` 與 `keycloakSync`。回 `202` 的操作用 `keycloakSync` 查看是否完成；沒有待同步工作的帳號回 `SYNCED`。
+      security: [{staffBearer: []}]
+      x-required-permissions: ['iam:account:read']
+      x-implementation-status: planned
+      responses:
+        '200':
+          description: 成功
+          headers:
+            X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AccountDetail'}
+              examples:
+                staff: {$ref: '#/components/examples/StaffActive'}
+                buyer: {$ref: '#/components/examples/BuyerActive'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '500': {$ref: '#/components/responses/InternalError'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
+
+  /api/v1/admin/iam/staff-accounts:
+    parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+    post:
+      tags: [Accounts]
+      operationId: createStaffAccount
+      summary: 開立員工帳號
+      description: |
+        建立帳號並指派角色，再由背景工作啟用 Keycloak 帳號並寄出設定信。不產生臨時密碼；設定連結 12 小時內有效，由本人設定密碼並綁定 TOTP。
+
+        * Email 是自然鍵。回應遺失後重送會得到 `409 ACCOUNT_ALREADY_EXISTS`，請改用 Email 查詢確認。
+        * Keycloak 無法使用時回 `503`，不寫入任何資料，可以重試。
+        * 成功時回傳完整帳號詳情。
+        * `roles` 內的角色不存在或屬於買家時回 `400 INVALID_REQUEST`。
+      security: [{staffBearer: []}]
+      x-required-permissions: ['iam:account:create', 'iam:role:manage']
+      x-implementation-status: planned
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/CreateStaffAccountRequest'}
+            example:
+              email: ops@example.com
+              displayName: 測試營運員
+              roles:
+                - roleId: 019403f0-8a1c-7b2e-9c44-000000000002
+                  scopeType: PLATFORM
+                  scopeId: null
+              reason: 新進營運人員到職
+      responses:
+        '201':
+          description: 已開帳；Keycloak 尚待同步
+          headers:
+            X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AccountDetail'}
+              examples:
+                created: {$ref: '#/components/examples/StaffPending'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '409':
+          description: Email 已存在
+          headers:
+            X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+          content:
+            application/problem+json:
+              schema: {$ref: '#/components/schemas/Problem'}
+              examples:
+                ACCOUNT_ALREADY_EXISTS: {$ref: '#/components/examples/ACCOUNT_ALREADY_EXISTS'}
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '500': {$ref: '#/components/responses/InternalError'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
+
+  /api/v1/admin/iam/accounts/{accountId}/setup-email:
+    parameters:
+      - $ref: '#/components/parameters/AccountId'
+      - $ref: '#/components/parameters/CorrelationId'
+    post:
+      tags: [Accounts]
+      operationId: resendSetupEmail
+      summary: 重寄員工設定信
+      description: |
+        只限員工。`202` 代表已記錄並會執行，不代表信件已寄達。
+
+        * 對買家，或對非 `ACTIVE` 的員工，回 `409 INVALID_STATUS_TRANSITION`。
+        * 背景工作寄信前先查 Keycloak：密碼與 TOTP 都已設定就不寄；只缺一項時，信件只要求補那一項。員工已完成設定時，API 仍回 `202`。
+        * P0 沒有「待首次設定」狀態，前端可對所有 `ACTIVE` 的員工顯示「重寄設定信」，已完成設定的人不會收到信。
+      security: [{staffBearer: []}]
+      x-required-permissions: ['iam:account:create']
+      x-implementation-status: planned
+      requestBody: {$ref: '#/components/requestBodies/Reason'}
+      responses:
+        '202': {$ref: '#/components/responses/Accepted'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/InvalidStatusTransition'}
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '500': {$ref: '#/components/responses/InternalError'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
+
+  /api/v1/admin/iam/accounts/{accountId}/disable:
+    parameters:
+      - $ref: '#/components/parameters/AccountId'
+      - $ref: '#/components/parameters/CorrelationId'
+    post:
+      tags: [Accounts]
+      operationId: disableStaffAccount
+      summary: 停用員工帳號
+      description: |
+        只限員工，`ACTIVE` → `DISABLED`。commit 後立即阻擋該帳號的 API 請求；Keycloak 停用與登出由背景工作完成。
+
+        * 已經是 `DISABLED` 時視為重複：回 `200` 與現況，不改版本，也不新增成功審計。
+        * 可以停用自己，但最後一位 `ACTIVE` 的 `SUPER_ADMIN` 回 `409 LAST_SUPER_ADMIN`。併發時較晚取得鎖的一方也可能得到這個錯誤；若在對方 commit 後才開始，則是 `403 ACCOUNT_NOT_ACTIVE`。
+        * 停用 `SUPER_ADMIN` 成功時，回應含 `warnings`，請立即確認其他管理員能正常登入。
+        * 對買家使用回 `409 INVALID_STATUS_TRANSITION`。
+        * 成功時回傳完整帳號詳情。
+      security: [{staffBearer: []}]
+      x-required-permissions: ['iam:account:disable']
+      x-implementation-status: planned
+      requestBody: {$ref: '#/components/requestBodies/Reason'}
+      responses:
+        '200':
+          description: 已停用，或原本就是停用
+          headers:
+            X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AccountDetailWithWarnings'}
+              examples:
+                staff: {$ref: '#/components/examples/StaffDisabled'}
+                superAdmin: {$ref: '#/components/examples/SuperAdminDisabled'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409':
+          description: 最後一位 `SUPER_ADMIN`，或不允許的狀態轉換
+          headers:
+            X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+          content:
+            application/problem+json:
+              schema: {$ref: '#/components/schemas/Problem'}
+              examples:
+                LAST_SUPER_ADMIN: {$ref: '#/components/examples/LAST_SUPER_ADMIN'}
+                INVALID_STATUS_TRANSITION: {$ref: '#/components/examples/INVALID_STATUS_TRANSITION'}
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '500': {$ref: '#/components/responses/InternalError'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
+
+  /api/v1/admin/iam/accounts/{accountId}/enable:
+    parameters:
+      - $ref: '#/components/parameters/AccountId'
+      - $ref: '#/components/parameters/CorrelationId'
+    post:
+      tags: [Accounts]
+      operationId: enableStaffAccount
+      summary: 重新啟用員工帳號
+      description: |
+        只限員工，`DISABLED` → `ACTIVE`，恢復停用期間保留的角色指派。員工已經是 `ACTIVE` 時視為重複，回 `200` 與現況。對買家使用一律回 `409 INVALID_STATUS_TRANSITION`，即使買家已經是 `ACTIVE`。
+
+        成功時回傳完整帳號詳情。
+      security: [{staffBearer: []}]
+      x-required-permissions: ['iam:account:disable']
+      x-implementation-status: planned
+      requestBody: {$ref: '#/components/requestBodies/Reason'}
+      responses:
+        '200':
+          description: 已啟用，或原本就是啟用
+          headers:
+            X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AccountDetail'}
+              examples:
+                enabled: {$ref: '#/components/examples/StaffEnabled'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/InvalidStatusTransition'}
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '500': {$ref: '#/components/responses/InternalError'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
+
+  /api/v1/admin/iam/accounts/{accountId}/suspend:
+    parameters:
+      - $ref: '#/components/parameters/AccountId'
+      - $ref: '#/components/parameters/CorrelationId'
+    post:
+      tags: [Accounts]
+      operationId: suspendBuyerAccount
+      summary: 停權買家帳號
+      description: |
+        只限買家，`ACTIVE` → `SUSPENDED`。commit 後立即阻擋該買家的 API 請求；已成立的訂單不會自動取消。
+
+        * 已經是 `SUSPENDED` 時視為重複，回 `200` 與現況。
+        * 對員工使用回 `409 INVALID_STATUS_TRANSITION`。
+        * 成功時回傳完整帳號詳情。
+      security: [{staffBearer: []}]
+      x-required-permissions: ['iam:account:suspend']
+      x-implementation-status: planned
+      requestBody: {$ref: '#/components/requestBodies/Reason'}
+      responses:
+        '200':
+          description: 已停權，或原本就是停權
+          headers:
+            X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AccountDetail'}
+              examples:
+                suspended: {$ref: '#/components/examples/BuyerSuspended'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/InvalidStatusTransition'}
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '500': {$ref: '#/components/responses/InternalError'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
+
+  /api/v1/admin/iam/accounts/{accountId}/unsuspend:
+    parameters:
+      - $ref: '#/components/parameters/AccountId'
+      - $ref: '#/components/parameters/CorrelationId'
+    post:
+      tags: [Accounts]
+      operationId: unsuspendBuyerAccount
+      summary: 解封買家帳號
+      description: |
+        只限買家，`SUSPENDED` → `ACTIVE`。停權前的舊 Session 仍會被登出。買家已經是 `ACTIVE` 時視為重複，回 `200` 與現況。對員工使用一律回 `409 INVALID_STATUS_TRANSITION`，即使員工已經是 `ACTIVE`。
+
+        成功時回傳完整帳號詳情。
+      security: [{staffBearer: []}]
+      x-required-permissions: ['iam:account:suspend']
+      x-implementation-status: planned
+      requestBody: {$ref: '#/components/requestBodies/Reason'}
+      responses:
+        '200':
+          description: 已解封，或原本就是啟用
+          headers:
+            X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AccountDetail'}
+              examples:
+                unsuspended: {$ref: '#/components/examples/BuyerPending'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/InvalidStatusTransition'}
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '500': {$ref: '#/components/responses/InternalError'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
+
+  /api/v1/admin/iam/accounts/{accountId}/unlock:
+    parameters:
+      - $ref: '#/components/parameters/AccountId'
+      - $ref: '#/components/parameters/CorrelationId'
+    post:
+      tags: [Accounts]
+      operationId: unlockAccount
+      summary: 解除暴力破解鎖定
+      description: |
+        提前解除 Keycloak 因連續輸入錯誤造成的 15 分鐘鎖定，與停權、停用無關。`202` 代表已記錄並會執行。
+
+        買家與員工都適用；對非 `ACTIVE` 帳號回 `409 INVALID_STATUS_TRANSITION`。
+      security: [{staffBearer: []}]
+      x-required-permissions: ['iam:account:unlock']
+      x-implementation-status: planned
+      requestBody: {$ref: '#/components/requestBodies/Reason'}
+      responses:
+        '202': {$ref: '#/components/responses/Accepted'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/InvalidStatusTransition'}
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '500': {$ref: '#/components/responses/InternalError'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
+
+  /api/v1/admin/iam/accounts/{accountId}/roles:
+    parameters:
+      - $ref: '#/components/parameters/AccountId'
+      - $ref: '#/components/parameters/CorrelationId'
+    post:
+      tags: [Roles]
+      operationId: assignRole
+      summary: 指派角色給員工
+      description: |
+        只限員工。同一角色與範圍已存在時回 `200` 與既有指派，不重複寫審計。
+
+        * 不能指派角色給自己，一律回 `403 SELF_ROLE_CHANGE_FORBIDDEN`。
+        * 對買家帳號回 `409 INVALID_STATUS_TRANSITION`。
+        * 請求中的角色不存在或屬於買家時，回 `400 INVALID_REQUEST`。
+        * 已停用的員工仍可指派角色，重新啟用後生效。
+        * 成功時回傳該筆指派。
+      security: [{staffBearer: []}]
+      x-required-permissions: ['iam:role:manage']
+      x-implementation-status: planned
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/AssignRoleRequest'}
+            example:
+              roleId: 019403f0-8a1c-7b2e-9c44-000000000002
+              scopeType: PLATFORM
+              scopeId: null
+              reason: 支援年末檔期營運
+      responses:
+        '200':
+          description: 指派原本就存在
+          headers:
+            X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/RoleAssignment'}
+              examples:
+                existing: {$ref: '#/components/examples/OpsAssignment'}
+        '201':
+          description: 已指派
+          headers:
+            X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/RoleAssignment'}
+              examples:
+                created: {$ref: '#/components/examples/OpsAssignment'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '403': {$ref: '#/components/responses/ForbiddenOrSelfRoleChange'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/InvalidStatusTransition'}
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '500': {$ref: '#/components/responses/InternalError'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
+
+  /api/v1/admin/iam/accounts/{accountId}/roles/{assignmentId}/revoke:
+    parameters:
+      - $ref: '#/components/parameters/AccountId'
+      - name: assignmentId
+        in: path
+        required: true
+        description: 角色指派的 ID，取自帳號詳情的 `roleAssignments`
+        schema: {type: string, format: uuid}
+        example: 019403f0-8a1c-7b2e-9c44-00000000a002
+      - $ref: '#/components/parameters/CorrelationId'
+    post:
+      tags: [Roles]
+      operationId: revokeRole
+      summary: 移除角色指派
+      description: |
+        使用 `POST` 而不是 `DELETE`，因為必須帶 `reason`。
+
+        * 移除自己的角色一律回 `403 SELF_ROLE_CHANGE_FORBIDDEN`，即使自己是最後一位 `SUPER_ADMIN`。
+        * 指派已不存在時回 `404`。
+        * 移除他人的 `SUPER_ADMIN` 成功時，回應含 `warnings`。
+        * 買家的 `BUYER` 角色不能移除，回 `409 INVALID_STATUS_TRANSITION`。
+        * 已停用的員工仍可移除角色。
+        * 成功時只回 `assignmentId`、`accountId` 與必要時的 `warnings`。
+      security: [{staffBearer: []}]
+      x-required-permissions: ['iam:role:manage']
+      x-implementation-status: planned
+      requestBody: {$ref: '#/components/requestBodies/Reason'}
+      responses:
+        '200':
+          description: 已移除
+          headers:
+            X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/RevokeRoleResponse'}
+              examples:
+                opsAdmin:
+                  summary: 移除一般角色
+                  value:
+                    assignmentId: 019403f0-8a1c-7b2e-9c44-00000000a002
+                    accountId: 0a9d8c7b-6e5f-4a3b-8c2d-1e0f9a8b7c6d
+                superAdmin:
+                  summary: 移除他人的 SUPER_ADMIN
+                  value:
+                    assignmentId: 019403f0-8a1c-7b2e-9c44-00000000a001
+                    accountId: 3c4d5e6f-1a2b-4c3d-8e9f-a0b1c2d3e4f5
+                    warnings: [CHECK_REMAINING_SUPER_ADMIN_LOGIN]
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '403': {$ref: '#/components/responses/ForbiddenOrSelfRoleChange'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409':
+          description: 最後一位 `ACTIVE` 的 `SUPER_ADMIN`，或移除買家的 `BUYER` 角色
+          headers:
+            X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+          content:
+            application/problem+json:
+              schema: {$ref: '#/components/schemas/Problem'}
+              examples:
+                LAST_SUPER_ADMIN: {$ref: '#/components/examples/LAST_SUPER_ADMIN'}
+                INVALID_STATUS_TRANSITION: {$ref: '#/components/examples/INVALID_STATUS_TRANSITION'}
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '500': {$ref: '#/components/responses/InternalError'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
+
+  /api/v1/admin/iam/roles:
+    parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+    get:
+      tags: [Roles]
+      operationId: listRoles
+      summary: 查詢角色清單
+      description: 每個角色含完整權限點與 `version`；修改權限時把 `version` 帶入 `expectedVersion`。
+      security: [{staffBearer: []}]
+      x-required-permissions: ['iam:role:read']
+      x-implementation-status: planned
+      parameters:
+        - $ref: '#/components/parameters/Size'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: 成功
+          headers:
+            X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/RolePage'}
+              example:
+                items:
+                  - roleId: 019403f0-8a1c-7b2e-9c44-000000000002
+                    roleCode: OPS_ADMIN
+                    displayName: 平台營運
+                    realmType: STAFF
+                    scopeType: PLATFORM
+                    system: false
+                    permissionCodes: ['catalog:product:write', 'iam:self:read', 'iam:self:revoke_sessions', 'inventory:stock:adjust', 'order:cancel', 'order:read', 'order:ship', 'outbox:event:read']
+                    version: 1
+                nextCursor: null
+                hasMore: false
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '500': {$ref: '#/components/responses/InternalError'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
+    post:
+      tags: [Roles]
+      operationId: createRole
+      summary: 建立角色
+      description: |
+        只能建立 `STAFF`、`PLATFORM` 的角色，因此請求不含這兩個欄位。
+
+        * 至少要有一個權限點；權限點不存在或重複回 `400 INVALID_REQUEST`。
+        * `roleCode` 格式不符，或使用 `ADMIN`、`OPERATOR`、`SYSTEM`、`NONE`、`KEYCLOAK_ADMIN`，回 `400 INVALID_REQUEST`。
+        * `permissionCodes` 含任何保留權限就整筆拒絕，並留下 `DENIED` 審計。
+      security: [{staffBearer: []}]
+      x-required-permissions: ['iam:role:manage']
+      x-implementation-status: planned
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/CreateRoleRequest'}
+            example:
+              roleCode: SHIPPING_CLERK
+              displayName: 出貨人員
+              permissionCodes: ['iam:self:read', 'iam:self:revoke_sessions', 'order:read', 'order:ship']
+              reason: 新增只負責出貨的角色
+      responses:
+        '201':
+          description: 已建立
+          headers:
+            X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Role'}
+              example:
+                roleId: 019403f0-8a1c-7b2e-9c44-000000000010
+                roleCode: SHIPPING_CLERK
+                displayName: 出貨人員
+                realmType: STAFF
+                scopeType: PLATFORM
+                system: false
+                permissionCodes: ['iam:self:read', 'iam:self:revoke_sessions', 'order:read', 'order:ship']
+                version: 1
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '409':
+          description: 角色代碼重複，或含保留權限
+          headers:
+            X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+          content:
+            application/problem+json:
+              schema: {$ref: '#/components/schemas/Problem'}
+              examples:
+                ROLE_CODE_EXISTS: {$ref: '#/components/examples/ROLE_CODE_EXISTS'}
+                RESERVED_PERMISSION: {$ref: '#/components/examples/RESERVED_PERMISSION'}
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '500': {$ref: '#/components/responses/InternalError'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
+
+  /api/v1/admin/iam/roles/{roleId}/permissions:
+    parameters:
+      - name: roleId
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+        example: 019403f0-8a1c-7b2e-9c44-000000000010
+      - $ref: '#/components/parameters/CorrelationId'
+    put:
+      tags: [Roles]
+      operationId: replaceRolePermissions
+      summary: 整組取代角色的權限點
+      description: |
+        以 `permissionCodes` 取代原有的全部權限點，沒列出的會被移除；空陣列代表清空。
+
+        同時違反多項時，依下列順序只回第一個：`400 INVALID_REQUEST` → `404 NOT_FOUND` → `403 SELF_ROLE_CHANGE_FORBIDDEN` → `409 SYSTEM_ROLE_IMMUTABLE` → `409 RESERVED_PERMISSION` → `409 VERSION_CONFLICT`。
+
+        * 權限點不存在或重複回 `400 INVALID_REQUEST`。
+        * 自己持有的角色一律回 `403 SELF_ROLE_CHANGE_FORBIDDEN`。
+        * 系統角色（`SUPER_ADMIN`、`BUYER`）回 `409 SYSTEM_ROLE_IMMUTABLE`。
+        * 含任何保留權限就整筆拒絕，並留下 `DENIED` 審計。
+      security: [{staffBearer: []}]
+      x-required-permissions: ['iam:role:manage']
+      x-implementation-status: planned
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ReplaceRolePermissionsRequest'}
+            example:
+              permissionCodes: ['iam:self:read', 'iam:self:revoke_sessions', 'order:cancel', 'order:read', 'order:ship']
+              expectedVersion: 1
+              reason: 出貨人員需要處理取消訂單
+      responses:
+        '200':
+          description: 已更新
+          headers:
+            X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Role'}
+              example:
+                roleId: 019403f0-8a1c-7b2e-9c44-000000000010
+                roleCode: SHIPPING_CLERK
+                displayName: 出貨人員
+                realmType: STAFF
+                scopeType: PLATFORM
+                system: false
+                permissionCodes: ['iam:self:read', 'iam:self:revoke_sessions', 'order:cancel', 'order:read', 'order:ship']
+                version: 2
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '403': {$ref: '#/components/responses/ForbiddenOrSelfRoleChange'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409':
+          description: 系統角色、含保留權限，或版本不符
+          headers:
+            X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+          content:
+            application/problem+json:
+              schema: {$ref: '#/components/schemas/Problem'}
+              examples:
+                SYSTEM_ROLE_IMMUTABLE: {$ref: '#/components/examples/SYSTEM_ROLE_IMMUTABLE'}
+                RESERVED_PERMISSION: {$ref: '#/components/examples/RESERVED_PERMISSION'}
+                VERSION_CONFLICT: {$ref: '#/components/examples/VERSION_CONFLICT'}
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '500': {$ref: '#/components/responses/InternalError'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
+
+  /api/v1/admin/iam/permissions:
+    parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+    get:
+      tags: [Roles]
+      operationId: listPermissions
+      summary: 查詢權限點清單
+      description: 權限點只能由 migration 新增，沒有新增或修改的 API。P0 的全部權限點見 `PermissionCode`。
+      security: [{staffBearer: []}]
+      x-required-permissions: ['iam:role:read']
+      x-implementation-status: planned
+      parameters:
+        - $ref: '#/components/parameters/Size'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: 成功
+          headers:
+            X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/PermissionPage'}
+              example:
+                items:
+                  - permissionCode: iam:role:manage
+                    description: 管理角色、權限與指派
+                    reserved: true
+                  - permissionCode: order:ship
+                    description: 訂單出貨
+                    reserved: false
+                nextCursor: null
+                hasMore: false
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '500': {$ref: '#/components/responses/InternalError'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
+
+  /api/v1/admin/audit-logs:
+    parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+    get:
+      tags: [Audit]
+      operationId: listAuditLogs
+      summary: 查詢審計紀錄
+      description: |
+        由新到舊排序。排序、`from`／`to` 篩選與游標都使用同一個時間：`occurredAt`，為空時用 `createdAt`；時間相同時再比 `auditId`。`OPS_ADMIN` 沒有 `audit:log:read`，回 `403 FORBIDDEN`（D15）。登入類事件每 30 秒從 Keycloak 拉取，會延遲出現。
+
+        **對現有 API 的不相容變更**：
+
+        * 回應由陣列改為 `items`、`nextCursor`、`hasMore`，並新增 `cursor`、`from`、`to` 參數。
+        * JSON 字串 `beforeStateJson`、`afterStateJson`、`metadataJson` 改為物件 `beforeState`、`afterState`、`metadata`。
+
+        另新增 `source`、`occurredAt`，`outcome` 增加 `FAILED`。不回傳 IP 與 User-Agent。
+      security: [{staffBearer: []}]
+      x-required-permissions: ['audit:log:read']
+      x-implementation-status: existing
+      parameters:
+        - name: actorId
+          in: query
+          schema: {type: string, maxLength: 128}
+        - name: resourceType
+          in: query
+          schema: {type: string, maxLength: 64}
+          example: account
+        - name: resourceId
+          in: query
+          schema: {type: string, maxLength: 128}
+        - name: outcome
+          in: query
+          schema: {$ref: '#/components/schemas/AuditOutcome'}
+        - name: from
+          in: query
+          description: 起始時間（含），比對 `occurredAt`，為空時改用 `createdAt`。
+          schema: {type: string, format: date-time}
+          example: '2026-12-29T00:00:00Z'
+        - name: to
+          in: query
+          description: 結束時間（不含），比對方式同 `from`。
+          schema: {type: string, format: date-time}
+          example: '2026-12-30T00:00:00Z'
+        - $ref: '#/components/parameters/Size'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: 成功
+          headers:
+            X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AuditLogPage'}
+              example:
+                items:
+                  - auditId: 019403f0-8a1c-7b2e-9c44-0000000b0002
+                    actorId: 3c4d5e6f-1a2b-4c3d-8e9f-a0b1c2d3e4f5
+                    actorRole: SUPER_ADMIN
+                    actorRealm: mercato-staff
+                    action: OUTBOX_EVENT_REPLAY
+                    resourceType: outbox_event
+                    resourceId: 019403f0-8a1c-7b2e-9c44-1f3a6b7c8d90
+                    outcome: SUCCESS
+                    beforeState: {status: FAILED}
+                    afterState: {status: PENDING}
+                    reason: 下游已恢復
+                    metadata: {actorRoles: [SUPER_ADMIN]}
+                    correlationId: req_9f2a4c1d8b3e4a70
+                    traceId: 4bf92f3577b34da6a3ce929d0e0e4736
+                    source: MERCATO
+                    occurredAt: null
+                    createdAt: '2026-12-29T03:10:00Z'
+                  - auditId: 019403f0-8a1c-7b2e-9c44-0000000b0001
+                    actorId: 5f0c2b1e-7a34-4d0e-9b7f-1c2d3e4f5a6b
+                    actorRole: BUYER
+                    actorRealm: mercato-buyer
+                    action: LOGIN
+                    resourceType: account
+                    resourceId: 5f0c2b1e-7a34-4d0e-9b7f-1c2d3e4f5a6b
+                    outcome: FAILED
+                    beforeState: null
+                    afterState: null
+                    reason: null
+                    metadata: {realm: mercato-buyer, error: invalid_user_credentials, actorVerified: false}
+                    correlationId: kc_7d6c5b4a-3f2e-4d1c-8b0a-9f8e7d6c5b4a
+                    traceId: null
+                    source: KEYCLOAK
+                    occurredAt: '2026-12-29T03:04:41.120Z'
+                    createdAt: '2026-12-29T03:05:00Z'
+                nextCursor: ZXhhbXBsZS1jdXJzb3I
+                hasMore: true
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '500': {$ref: '#/components/responses/InternalError'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
+
+  /api/v1/admin/outbox/events:
+    parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+    get:
+      tags: [Outbox]
+      operationId: listFailedOutboxEvents
+      summary: 查詢失敗的事件
+      description: 既有行為不變。由新到舊排序，不回傳 `payload`。
+      security: [{staffBearer: []}]
+      x-required-permissions: ['outbox:event:read']
+      x-implementation-status: existing
+      parameters:
+        - name: status
+          in: query
+          required: true
+          description: 只接受 `FAILED`，其他值或沒帶都回 `400`
+          schema: {type: string, enum: [FAILED]}
+        - $ref: '#/components/parameters/Size'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: 成功
+          headers:
+            X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/OutboxEventPage'}
+              example:
+                items:
+                  - eventId: 019403f0-8a1c-7b2e-9c44-1f3a6b7c8d90
+                    sequenceId: 1024
+                    topic: mercato.order.events.v1
+                    eventType: mercato.order.created
+                    aggregateType: order
+                    aggregateId: ord_019403f08a1b70008123
+                    partitionKey: chk_019403f08a1b70007001
+                    status: FAILED
+                    retryCount: 5
+                    lastError: Consumer timed out
+                    occurredAt: '2026-12-29T02:00:00Z'
+                    nextRetryAt: '2026-12-29T02:00:31Z'
+                nextCursor: null
+                hasMore: false
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '500': {$ref: '#/components/responses/InternalError'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
+
+  /api/v1/admin/outbox/{eventId}/replay:
+    parameters:
+      - name: eventId
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+        example: 019403f0-8a1c-7b2e-9c44-1f3a6b7c8d90
+      - $ref: '#/components/parameters/CorrelationId'
+    post:
+      tags: [Outbox]
+      operationId: replayOutboxEvent
+      summary: 重送失敗的事件
+      description: 既有行為不變。只接受 `FAILED` 的事件，成功後重設為 `PENDING`。這裡的 `reason` 選填，不套用 5 至 500 字元的規則。
+      security: [{staffBearer: []}]
+      x-required-permissions: ['outbox:event:replay']
+      x-implementation-status: existing
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ReplayOutboxEventRequest'}
+            example: {reason: 下游已恢復}
+      responses:
+        '200':
+          description: 已重設為待送出
+          headers:
+            X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ReplayOutboxEventResponse'}
+              example:
+                eventId: 019403f0-8a1c-7b2e-9c44-1f3a6b7c8d90
+                topic: mercato.order.events.v1
+                eventType: mercato.order.created
+                status: PENDING
+                retryCount: 0
+                nextRetryAt: '2026-12-29T03:20:00Z'
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409':
+          description: 事件不是 `FAILED`
+          headers:
+            X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+          content:
+            application/problem+json:
+              schema: {$ref: '#/components/schemas/Problem'}
+              examples:
+                EVENT_NOT_FAILED: {$ref: '#/components/examples/EVENT_NOT_FAILED'}
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '500': {$ref: '#/components/responses/InternalError'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
+
+components:
+  securitySchemes:
+    buyerBearer:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: "`mercato-buyer` realm 簽發的 Access Token。以 Authorization Code + PKCE 在 Keycloak 取得。"
+    staffBearer:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: "`mercato-staff` realm 簽發的 Access Token。以 Authorization Code + PKCE 登入並通過 TOTP 後取得。"
+
+  parameters:
+    CorrelationId:
+      name: X-Correlation-Id
+      in: header
+      required: false
+      description: 選填的追蹤 ID。不合格式時改用系統產生的值，不會回錯誤；實際使用的值見回應的同名標頭。
+      schema: {type: string}
+      example: req_9f2a4c1d8b3e4a70
+    AccountId:
+      name: accountId
+      in: path
+      required: true
+      description: 帳號 ID，等於 Keycloak 的 `sub`
+      schema: {$ref: '#/components/schemas/AccountId'}
+      example: 0a9d8c7b-6e5f-4a3b-8c2d-1e0f9a8b7c6d
+    Size:
+      name: size
+      in: query
+      description: 每頁筆數
+      schema: {type: integer, minimum: 1, maximum: 100, default: 20}
+    Cursor:
+      name: cursor
+      in: query
+      description: 上一頁回應的 `nextCursor`；取第一頁時不帶
+      schema: {type: string}
+
+  headers:
+    CorrelationId:
+      description: 本次請求的追蹤 ID
+      schema: {type: string, pattern: '^[A-Za-z0-9._-]{1,128}$'}
+
+  requestBodies:
+    Reason:
+      required: true
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ReasonRequest'}
+          example: {reason: 依工單申請處理}
+
+  responses:
+    Accepted:
+      description: 已記錄並會執行，不代表 Keycloak 已完成。沒有回應內容；管理員可由帳號詳情的 `keycloakSync` 查看結果。
+      headers:
+        X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+    InvalidRequest:
+      description: 輸入錯誤
+      headers:
+        X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+      content:
+        application/problem+json:
+          schema: {$ref: '#/components/schemas/Problem'}
+          examples:
+            INVALID_REQUEST: {$ref: '#/components/examples/INVALID_REQUEST'}
+    Unauthenticated:
+      description: 沒登入，或 Token 無效、過期
+      headers:
+        X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+      content:
+        application/problem+json:
+          schema: {$ref: '#/components/schemas/Problem'}
+          examples:
+            UNAUTHENTICATED: {$ref: '#/components/examples/UNAUTHENTICATED'}
+    Forbidden:
+      description: 權限不足、跨 realm，或帳號不是 `ACTIVE`
+      headers:
+        X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+      content:
+        application/problem+json:
+          schema: {$ref: '#/components/schemas/Problem'}
+          examples:
+            FORBIDDEN: {$ref: '#/components/examples/FORBIDDEN'}
+            ACCOUNT_NOT_ACTIVE: {$ref: '#/components/examples/ACCOUNT_NOT_ACTIVE'}
+    ForbiddenOrSelfRoleChange:
+      description: 權限不足、跨 realm、帳號不是 `ACTIVE`，或修改自己的角色
+      headers:
+        X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+      content:
+        application/problem+json:
+          schema: {$ref: '#/components/schemas/Problem'}
+          examples:
+            FORBIDDEN: {$ref: '#/components/examples/FORBIDDEN'}
+            ACCOUNT_NOT_ACTIVE: {$ref: '#/components/examples/ACCOUNT_NOT_ACTIVE'}
+            SELF_ROLE_CHANGE_FORBIDDEN: {$ref: '#/components/examples/SELF_ROLE_CHANGE_FORBIDDEN'}
+    NotFound:
+      description: 資源不存在
+      headers:
+        X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+      content:
+        application/problem+json:
+          schema: {$ref: '#/components/schemas/Problem'}
+          examples:
+            NOT_FOUND: {$ref: '#/components/examples/NOT_FOUND'}
+    InvalidStatusTransition:
+      description: 目前狀態或帳號類型不允許這個操作
+      headers:
+        X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+      content:
+        application/problem+json:
+          schema: {$ref: '#/components/schemas/Problem'}
+          examples:
+            INVALID_STATUS_TRANSITION: {$ref: '#/components/examples/INVALID_STATUS_TRANSITION'}
+    InternalError:
+      description: 未預期的錯誤；後台寫入時審計寫入失敗也會回滾並回這個錯誤
+      headers:
+        X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+      content:
+        application/problem+json:
+          schema: {$ref: '#/components/schemas/Problem'}
+          examples:
+            INTERNAL_ERROR: {$ref: '#/components/examples/INTERNAL_ERROR'}
+    ServiceUnavailable:
+      description: 沒有金鑰可驗證 Token、授權查詢的資料庫故障，或開帳時 Keycloak 無法使用；一律不放行
+      headers:
+        X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+      content:
+        application/problem+json:
+          schema: {$ref: '#/components/schemas/Problem'}
+          examples:
+            SERVICE_UNAVAILABLE: {$ref: '#/components/examples/SERVICE_UNAVAILABLE'}
+
+  schemas:
+    AccountId:
+      type: string
+      minLength: 1
+      maxLength: 128
+      description: 等於 Keycloak 的 `sub`
+    RealmType:
+      type: string
+      enum: [BUYER, STAFF]
+    AccountStatus:
+      type: string
+      enum: [ACTIVE, SUSPENDED, DISABLED, DEACTIVATED]
+      description: "`SUSPENDED` 只用於買家，`DISABLED` 只用於員工。`DEACTIVATED` 是買家註銷的終態，P1 才會出現。"
+    KeycloakSync:
+      type: string
+      enum: [PENDING, DELAYED, SYNCED]
+      description: |
+        * `PENDING`：Keycloak 還有待同步的工作。
+        * `DELAYED`：等待超過 2 分鐘，系統仍在自動重試，不需要重送。
+        * `SYNCED`：已完成，或沒有待同步的工作。
+
+        三種狀態都不影響 API 的即時阻擋。
+    ScopeType:
+      type: string
+      enum: [PLATFORM, SELLER]
+      description: P0 的管理 API 只能使用 `PLATFORM`；`SELLER` 在 P2 啟用。
+    ScopeId:
+      type: [string, 'null']
+      maxLength: 64
+      description: "`PLATFORM` 時必須為空，其他類型必填"
+    PermissionCode:
+      type: string
+      maxLength: 128
+      description: |
+        權限點。P0 共 21 個，日後會隨功能增加，用戶端必須能接受不認得的值。
+
+        | 權限點 | `SUPER_ADMIN` | `OPS_ADMIN` | `BUYER` | 保留 |
+        | --- | :---: | :---: | :---: | :---: |
+        | `iam:account:read` | ✓ | | | |
+        | `iam:account:create` | ✓ | | | ✓ |
+        | `iam:account:disable` | ✓ | | | ✓ |
+        | `iam:account:suspend` | ✓ | | | ✓ |
+        | `iam:account:unlock` | ✓ | | | ✓ |
+        | `iam:role:read` | ✓ | | | |
+        | `iam:role:manage` | ✓ | | | ✓ |
+        | `audit:log:read` | ✓ | | | |
+        | `outbox:event:read` | ✓ | ✓ | | |
+        | `outbox:event:replay` | ✓ | | | |
+        | `catalog:product:write` | ✓ | ✓ | | |
+        | `inventory:stock:adjust` | ✓ | ✓ | | |
+        | `order:read` | ✓ | ✓ | | |
+        | `order:ship` | ✓ | ✓ | | |
+        | `order:cancel` | ✓ | ✓ | | |
+        | `iam:self:read` | ✓ | ✓ | ✓ | |
+        | `iam:self:revoke_sessions` | ✓ | ✓ | ✓ | |
+        | `cart:own:manage` | | | ✓ | |
+        | `checkout:own:create` | | | ✓ | |
+        | `order:own:read` | | | ✓ | |
+        | `order:own:cancel` | | | ✓ | |
+
+        保留權限只能屬於 `SUPER_ADMIN`，放進其他角色回 `409 RESERVED_PERMISSION`。
+      examples: ['order:ship']
+    Reason:
+      type: string
+      minLength: 5
+      pattern: '^\s*\S[\s\S]{3,498}\S\s*$'
+      description: |
+        操作原因。去除前後空白後須為 5 至 500 個 Unicode 字元，不符回 `400 INVALID_REQUEST`，不會截斷。
+        長度上限寫在 `pattern` 而不是 `maxLength`，因為前後空白不計入。會永久保存，不可填入個資、密碼或 Token。
+    ReasonRequest:
+      type: object
+      required: [reason]
+      properties:
+        reason: {$ref: '#/components/schemas/Reason'}
+    NextCursor:
+      type: [string, 'null']
+      description: 下一頁的游標；沒有下一頁時為 `null`
+
+    Me:
+      type: object
+      required: [accountId, displayName, realm, roles, permissions]
+      properties:
+        accountId:
+          type: string
+          maxLength: 128
+          description: 等於 Keycloak 的 `sub`，取代現有的 `subjectId`。
+        displayName: {type: [string, 'null'], maxLength: 128, description: 顯示名稱；沒有資料時為 `null`}
+        realm: {type: string, enum: [mercato-buyer, mercato-staff]}
+        roles:
+          type: array
+          items: {type: string}
+          description: 角色代碼，只供顯示；判斷功能是否可用請看 `permissions`
+        permissions:
+          type: array
+          items: {$ref: '#/components/schemas/PermissionCode'}
+          description: 目前擁有的權限點
+
+    AccountSummary:
+      type: object
+      required: [accountId, realmType, status, displayName, email, createdAt, updatedAt]
+      properties:
+        accountId: {$ref: '#/components/schemas/AccountId'}
+        realmType: {$ref: '#/components/schemas/RealmType'}
+        status: {$ref: '#/components/schemas/AccountStatus'}
+        displayName: {type: [string, 'null'], maxLength: 128}
+        email: {type: [string, 'null'], maxLength: 256, description: 顯示用快照，可能過期}
+        createdAt: {type: string, format: date-time}
+        updatedAt: {type: string, format: date-time}
+    AccountPage:
+      type: object
+      required: [items, nextCursor, hasMore]
+      properties:
+        items:
+          type: array
+          items: {$ref: '#/components/schemas/AccountSummary'}
+        nextCursor: {$ref: '#/components/schemas/NextCursor'}
+        hasMore: {type: boolean}
+    AccountDetail:
+      description: 帳號詳情。開帳與狀態異動成功時也回傳這個結構。
+      allOf:
+        - $ref: '#/components/schemas/AccountSummary'
+        - type: object
+          required: [roleAssignments, version, keycloakSync]
+          properties:
+            roleAssignments:
+              type: array
+              items: {$ref: '#/components/schemas/RoleAssignment'}
+            version: {type: integer, format: int64, minimum: 1, description: 從 1 開始，帳號狀態真的改變才加 1；指派或移除角色不加}
+            keycloakSync: {$ref: '#/components/schemas/KeycloakSync'}
+    Warnings:
+      type: array
+      items: {type: string, enum: [CHECK_REMAINING_SUPER_ADMIN_LOGIN]}
+      description: |
+        停用 `SUPER_ADMIN` 或移除其角色成功時才有。`CHECK_REMAINING_SUPER_ADMIN_LOGIN` 提醒立即確認其他管理員能正常登入；只是提醒，操作已經生效。
+    AccountDetailWithWarnings:
+      allOf:
+        - $ref: '#/components/schemas/AccountDetail'
+        - type: object
+          properties:
+            warnings: {$ref: '#/components/schemas/Warnings'}
+
+    RoleAssignment:
+      type: object
+      description: 指派角色成功時回傳這個結構。
+      required: [assignmentId, roleId, roleCode, scopeType, scopeId, createdAt]
+      properties:
+        assignmentId: {type: string, format: uuid}
+        roleId: {type: string, format: uuid}
+        roleCode: {type: string, maxLength: 64}
+        scopeType: {$ref: '#/components/schemas/ScopeType'}
+        scopeId: {$ref: '#/components/schemas/ScopeId'}
+        createdAt: {type: string, format: date-time}
+    RoleGrant:
+      type: object
+      required: [roleId, scopeType]
+      properties:
+        roleId: {type: string, format: uuid}
+        scopeType: {$ref: '#/components/schemas/ScopeType'}
+        scopeId: {$ref: '#/components/schemas/ScopeId'}
+    CreateStaffAccountRequest:
+      type: object
+      required: [email, roles, reason]
+      properties:
+        email: {type: string, format: email, maxLength: 256}
+        displayName: {type: string, maxLength: 128, description: 選填}
+        roles:
+          type: array
+          minItems: 1
+          items: {$ref: '#/components/schemas/RoleGrant'}
+        reason: {$ref: '#/components/schemas/Reason'}
+    AssignRoleRequest:
+      allOf:
+        - $ref: '#/components/schemas/RoleGrant'
+        - $ref: '#/components/schemas/ReasonRequest'
+    RevokeRoleResponse:
+      type: object
+      description: 移除角色成功時的回應。
+      required: [assignmentId, accountId]
+      properties:
+        assignmentId: {type: string, format: uuid}
+        accountId: {$ref: '#/components/schemas/AccountId'}
+        warnings: {$ref: '#/components/schemas/Warnings'}
+
+    Role:
+      type: object
+      required: [roleId, roleCode, displayName, realmType, scopeType, system, permissionCodes, version]
+      properties:
+        roleId: {type: string, format: uuid}
+        roleCode: {type: string, maxLength: 64}
+        displayName: {type: string, maxLength: 128}
+        realmType: {$ref: '#/components/schemas/RealmType'}
+        scopeType: {$ref: '#/components/schemas/ScopeType'}
+        system: {type: boolean, description: "系統角色（`SUPER_ADMIN`、`BUYER`）的權限不可經 API 修改"}
+        permissionCodes:
+          type: array
+          items: {$ref: '#/components/schemas/PermissionCode'}
+        version: {type: integer, format: int64, minimum: 1, description: 從 1 開始，每次異動加 1}
+    RolePage:
+      type: object
+      required: [items, nextCursor, hasMore]
+      properties:
+        items:
+          type: array
+          items: {$ref: '#/components/schemas/Role'}
+        nextCursor: {$ref: '#/components/schemas/NextCursor'}
+        hasMore: {type: boolean}
+    CreateRoleRequest:
+      type: object
+      required: [roleCode, displayName, permissionCodes, reason]
+      properties:
+        roleCode:
+          type: string
+          pattern: '^[A-Z][A-Z0-9_]{2,63}$'
+          not: {enum: [ADMIN, OPERATOR, SYSTEM, NONE, KEYCLOAK_ADMIN]}
+          description: 3 至 64 字元。`ADMIN`、`OPERATOR`、`SYSTEM`、`NONE`、`KEYCLOAK_ADMIN` 不可使用。
+        displayName: {type: string, minLength: 1, maxLength: 128}
+        permissionCodes:
+          type: array
+          minItems: 1
+          uniqueItems: true
+          items: {$ref: '#/components/schemas/PermissionCode'}
+        reason: {$ref: '#/components/schemas/Reason'}
+    ReplaceRolePermissionsRequest:
+      type: object
+      required: [permissionCodes, expectedVersion, reason]
+      properties:
+        permissionCodes:
+          type: array
+          uniqueItems: true
+          items: {$ref: '#/components/schemas/PermissionCode'}
+          description: 完整的權限點清單；空陣列代表清空
+        expectedVersion: {type: integer, format: int64, minimum: 1, description: 讀取角色時得到的 `version`；不是最新時回 `409 VERSION_CONFLICT`}
+        reason: {$ref: '#/components/schemas/Reason'}
+    Permission:
+      type: object
+      required: [permissionCode, description, reserved]
+      properties:
+        permissionCode: {$ref: '#/components/schemas/PermissionCode'}
+        description: {type: string, maxLength: 256}
+        reserved: {type: boolean, description: 為 `true` 時只能屬於 `SUPER_ADMIN`}
+    PermissionPage:
+      type: object
+      required: [items, nextCursor, hasMore]
+      properties:
+        items:
+          type: array
+          items: {$ref: '#/components/schemas/Permission'}
+        nextCursor: {$ref: '#/components/schemas/NextCursor'}
+        hasMore: {type: boolean}
+
+    AuditOutcome:
+      type: string
+      enum: [SUCCESS, DENIED, FAILED]
+      description: "`FAILED` 用於登入失敗等「試了但沒成功」的事件，`DENIED` 用於被拒絕的操作。"
+    AuditLog:
+      type: object
+      required: [auditId, actorId, actorRole, actorRealm, action, resourceType, resourceId, outcome, beforeState, afterState, reason, metadata, correlationId, traceId, source, occurredAt, createdAt]
+      properties:
+        auditId: {type: string, format: uuid}
+        actorId: {type: string, maxLength: 128, description: 系統操作為 `SYSTEM`}
+        actorRole: {type: string, maxLength: 64, description: 主要角色代碼；切換前的舊紀錄保留 `ADMIN`、`OPERATOR`}
+        actorRealm: {type: string, maxLength: 64}
+        action:
+          type: string
+          maxLength: 128
+          description: |
+            動作名稱，用戶端必須能接受不認得的值。本 API 的寫入操作，成功與業務檢查被拒時使用同一個名稱，以 `outcome` 區分：
+
+            `STAFF_ACCOUNT_CREATE`、`SETUP_EMAIL_RESEND`、`ACCOUNT_DISABLE`、`ACCOUNT_ENABLE`、`ACCOUNT_SUSPEND`、`ACCOUNT_UNSUSPEND`、`ACCOUNT_UNLOCK`、`SESSIONS_REVOKE_ALL`、`ROLE_ASSIGN`、`ROLE_REVOKE`、`ROLE_CREATE`、`ROLE_PERMISSIONS_REPLACE`、`OUTBOX_EVENT_REPLAY`。
+
+            Keycloak 事件的名稱見設計第六節。
+        resourceType: {type: string, maxLength: 64}
+        resourceId: {type: string, maxLength: 128}
+        outcome: {$ref: '#/components/schemas/AuditOutcome'}
+        beforeState: {type: [object, 'null'], additionalProperties: true, description: 異動前的狀態；沒有異動資料的事件為 `null`}
+        afterState: {type: [object, 'null'], additionalProperties: true, description: 異動後的狀態；沒有異動資料的事件為 `null`}
+        reason: {type: [string, 'null']}
+        metadata: {type: [object, 'null'], additionalProperties: true, description: 補充資料，內容依 `action` 而定}
+        correlationId: {type: string, maxLength: 128}
+        traceId: {type: [string, 'null'], maxLength: 64}
+        source: {type: string, enum: [MERCATO, KEYCLOAK], description: 紀錄來源}
+        occurredAt: {type: [string, 'null'], format: date-time, description: 拉取的事件為實際發生時間，其他為 `null`}
+        createdAt: {type: string, format: date-time, description: 寫入時間}
+    AuditLogPage:
+      type: object
+      description: 取代現有的陣列回應。
+      required: [items, nextCursor, hasMore]
+      properties:
+        items:
+          type: array
+          items: {$ref: '#/components/schemas/AuditLog'}
+        nextCursor: {$ref: '#/components/schemas/NextCursor'}
+        hasMore: {type: boolean}
+
+    OutboxEventSummary:
+      type: object
+      required: [eventId, sequenceId, topic, eventType, aggregateType, aggregateId, partitionKey, status, retryCount, lastError, occurredAt, nextRetryAt]
+      properties:
+        eventId: {type: string, format: uuid}
+        sequenceId: {type: integer, format: int64}
+        topic: {type: string}
+        eventType: {type: string}
+        aggregateType: {type: string}
+        aggregateId: {type: string}
+        partitionKey: {type: string}
+        status: {type: string, enum: [FAILED]}
+        retryCount: {type: integer, format: int32}
+        lastError: {type: [string, 'null']}
+        occurredAt: {type: string, format: date-time}
+        nextRetryAt: {type: string, format: date-time}
+    OutboxEventPage:
+      type: object
+      required: [items, nextCursor, hasMore]
+      properties:
+        items:
+          type: array
+          items: {$ref: '#/components/schemas/OutboxEventSummary'}
+        nextCursor: {$ref: '#/components/schemas/NextCursor'}
+        hasMore: {type: boolean}
+    ReplayOutboxEventRequest:
+      type: object
+      properties:
+        reason: {type: [string, 'null'], maxLength: 512, description: 選填；不可含 NUL}
+    ReplayOutboxEventResponse:
+      type: object
+      required: [eventId, topic, eventType, status, retryCount, nextRetryAt]
+      properties:
+        eventId: {type: string, format: uuid}
+        topic: {type: string}
+        eventType: {type: string}
+        status: {type: string, enum: [PENDING]}
+        retryCount: {type: integer, format: int32}
+        nextRetryAt: {type: string, format: date-time}
+
+    Problem:
+      type: object
+      description: RFC 9457 ProblemDetail，加上 `code`、`correlationId`、`details`
+      required: [type, title, status, detail, code, correlationId, details]
+      properties:
+        type: {type: string, format: uri}
+        title: {type: string}
+        status: {type: integer, minimum: 400, maximum: 599}
+        detail: {type: string, description: 給人看的說明，不可用來判斷}
+        instance: {type: string, format: uri-reference}
+        code: {type: string, description: 錯誤碼，見文件開頭的錯誤表；用戶端必須能接受不認得的值}
+        correlationId: {type: string, maxLength: 128}
+        details:
+          type: object
+          description: 補充資料，沒有時為空物件
+          properties:
+            errors:
+              type: array
+              description: 選填，`400` 時指出有問題的欄位。
+              items: {$ref: '#/components/schemas/FieldError'}
+          additionalProperties: true
+    FieldError:
+      type: object
+      description: 單一欄位的錯誤。`code` 供程式判斷，`reason` 供除錯。
+      required: [field, code, reason]
+      properties:
+        field: {type: string, description: '欄位路徑，例如 `reason`、`roles[0].roleId`'}
+        code:
+          type: string
+          description: |
+            固定代碼，用戶端必須能接受不認得的值：
+
+            * `REQUIRED`：缺少必填欄位，或清單不可為空
+            * `TOO_SHORT`：長度不足
+            * `TOO_LONG`：超過長度上限
+            * `INVALID_FORMAT`：格式不符
+            * `INVALID_VALUE`：格式正確但不接受這個值，例如權限點不存在、重複，或使用禁用的角色代碼
+          examples: [REQUIRED]
+        reason: {type: string, description: 錯誤說明；不含使用者輸入的內容}
+
+  examples:
+    OpsAssignment:
+      summary: OPS_ADMIN 的角色指派
+      value:
+        assignmentId: 019403f0-8a1c-7b2e-9c44-00000000a002
+        roleId: 019403f0-8a1c-7b2e-9c44-000000000002
+        roleCode: OPS_ADMIN
+        scopeType: PLATFORM
+        scopeId: null
+        createdAt: '2026-12-29T03:00:00Z'
+    StaffActive:
+      summary: 使用中的員工，已同步
+      value:
+        accountId: 0a9d8c7b-6e5f-4a3b-8c2d-1e0f9a8b7c6d
+        realmType: STAFF
+        status: ACTIVE
+        displayName: 測試營運員
+        email: ops@example.com
+        createdAt: '2026-12-29T03:00:00Z'
+        updatedAt: '2026-12-29T03:00:00Z'
+        roleAssignments:
+          - assignmentId: 019403f0-8a1c-7b2e-9c44-00000000a002
+            roleId: 019403f0-8a1c-7b2e-9c44-000000000002
+            roleCode: OPS_ADMIN
+            scopeType: PLATFORM
+            scopeId: null
+            createdAt: '2026-12-29T03:00:00Z'
+        version: 1
+        keycloakSync: SYNCED
+    StaffPending:
+      summary: 使用中的員工，等待同步
+      value:
+        accountId: 0a9d8c7b-6e5f-4a3b-8c2d-1e0f9a8b7c6d
+        realmType: STAFF
+        status: ACTIVE
+        displayName: 測試營運員
+        email: ops@example.com
+        createdAt: '2026-12-29T03:00:00Z'
+        updatedAt: '2026-12-29T03:00:00Z'
+        roleAssignments:
+          - assignmentId: 019403f0-8a1c-7b2e-9c44-00000000a002
+            roleId: 019403f0-8a1c-7b2e-9c44-000000000002
+            roleCode: OPS_ADMIN
+            scopeType: PLATFORM
+            scopeId: null
+            createdAt: '2026-12-29T03:00:00Z'
+        version: 1
+        keycloakSync: PENDING
+    StaffEnabled:
+      summary: 剛重新啟用的員工，等待同步
+      value:
+        accountId: 0a9d8c7b-6e5f-4a3b-8c2d-1e0f9a8b7c6d
+        realmType: STAFF
+        status: ACTIVE
+        displayName: 測試營運員
+        email: ops@example.com
+        createdAt: '2026-12-29T03:00:00Z'
+        updatedAt: '2026-12-29T03:10:00Z'
+        roleAssignments:
+          - assignmentId: 019403f0-8a1c-7b2e-9c44-00000000a002
+            roleId: 019403f0-8a1c-7b2e-9c44-000000000002
+            roleCode: OPS_ADMIN
+            scopeType: PLATFORM
+            scopeId: null
+            createdAt: '2026-12-29T03:00:00Z'
+        version: 3
+        keycloakSync: PENDING
+    StaffDisabled:
+      summary: 已停用的一般員工，沒有 warnings
+      value:
+        accountId: 0a9d8c7b-6e5f-4a3b-8c2d-1e0f9a8b7c6d
+        realmType: STAFF
+        status: DISABLED
+        displayName: 測試營運員
+        email: ops@example.com
+        createdAt: '2026-12-29T03:00:00Z'
+        updatedAt: '2026-12-29T03:10:00Z'
+        roleAssignments:
+          - assignmentId: 019403f0-8a1c-7b2e-9c44-00000000a002
+            roleId: 019403f0-8a1c-7b2e-9c44-000000000002
+            roleCode: OPS_ADMIN
+            scopeType: PLATFORM
+            scopeId: null
+            createdAt: '2026-12-29T03:00:00Z'
+        version: 2
+        keycloakSync: PENDING
+    SuperAdminDisabled:
+      summary: 已停用的 SUPER_ADMIN，附 warnings
+      value:
+        accountId: 3c4d5e6f-1a2b-4c3d-8e9f-a0b1c2d3e4f5
+        realmType: STAFF
+        status: DISABLED
+        displayName: 測試管理員
+        email: admin@example.com
+        createdAt: '2026-12-29T03:00:00Z'
+        updatedAt: '2026-12-29T03:10:00Z'
+        roleAssignments:
+          - assignmentId: 019403f0-8a1c-7b2e-9c44-00000000a001
+            roleId: 019403f0-8a1c-7b2e-9c44-000000000001
+            roleCode: SUPER_ADMIN
+            scopeType: PLATFORM
+            scopeId: null
+            createdAt: '2026-12-29T03:00:00Z'
+        version: 2
+        keycloakSync: PENDING
+        warnings: [CHECK_REMAINING_SUPER_ADMIN_LOGIN]
+    BuyerActive:
+      summary: 使用中的買家，已同步
+      value:
+        accountId: 5f0c2b1e-7a34-4d0e-9b7f-1c2d3e4f5a6b
+        realmType: BUYER
+        status: ACTIVE
+        displayName: null
+        email: buyer@example.com
+        createdAt: '2026-12-29T03:00:00Z'
+        updatedAt: '2026-12-29T03:00:00Z'
+        roleAssignments:
+          - assignmentId: 019403f0-8a1c-7b2e-9c44-00000000a003
+            roleId: 019403f0-8a1c-7b2e-9c44-000000000003
+            roleCode: BUYER
+            scopeType: PLATFORM
+            scopeId: null
+            createdAt: '2026-12-29T03:00:00Z'
+        version: 1
+        keycloakSync: SYNCED
+    BuyerSuspended:
+      summary: 已停權的買家，等待同步
+      value:
+        accountId: 5f0c2b1e-7a34-4d0e-9b7f-1c2d3e4f5a6b
+        realmType: BUYER
+        status: SUSPENDED
+        displayName: null
+        email: buyer@example.com
+        createdAt: '2026-12-29T03:00:00Z'
+        updatedAt: '2026-12-29T03:10:00Z'
+        roleAssignments:
+          - assignmentId: 019403f0-8a1c-7b2e-9c44-00000000a003
+            roleId: 019403f0-8a1c-7b2e-9c44-000000000003
+            roleCode: BUYER
+            scopeType: PLATFORM
+            scopeId: null
+            createdAt: '2026-12-29T03:00:00Z'
+        version: 2
+        keycloakSync: PENDING
+    BuyerPending:
+      summary: 剛解封的買家，等待同步
+      value:
+        accountId: 5f0c2b1e-7a34-4d0e-9b7f-1c2d3e4f5a6b
+        realmType: BUYER
+        status: ACTIVE
+        displayName: null
+        email: buyer@example.com
+        createdAt: '2026-12-29T03:00:00Z'
+        updatedAt: '2026-12-29T03:10:00Z'
+        roleAssignments:
+          - assignmentId: 019403f0-8a1c-7b2e-9c44-00000000a003
+            roleId: 019403f0-8a1c-7b2e-9c44-000000000003
+            roleCode: BUYER
+            scopeType: PLATFORM
+            scopeId: null
+            createdAt: '2026-12-29T03:00:00Z'
+        version: 3
+        keycloakSync: PENDING
+    INVALID_REQUEST:
+      summary: reason 去除空白後不足 5 字元
+      value:
+        type: https://mercato.dev/problems/invalid-request
+        title: Bad Request
+        status: 400
+        detail: The request is invalid
+        code: INVALID_REQUEST
+        correlationId: req_9f2a4c1d8b3e4a70
+        details:
+          errors:
+            - field: reason
+              code: TOO_SHORT
+              reason: must be 5 to 500 characters after trimming
+    UNAUTHENTICATED:
+      summary: 沒登入或 Token 無效
+      value:
+        type: https://mercato.dev/problems/unauthenticated
+        title: Unauthenticated
+        status: 401
+        detail: Authentication is required
+        code: UNAUTHENTICATED
+        correlationId: req_9f2a4c1d8b3e4a70
+        details: {}
+    FORBIDDEN:
+      summary: 權限不足或跨 realm
+      value:
+        type: https://mercato.dev/problems/forbidden
+        title: Forbidden
+        status: 403
+        detail: Access denied
+        code: FORBIDDEN
+        correlationId: req_9f2a4c1d8b3e4a70
+        details: {}
+    ACCOUNT_NOT_ACTIVE:
+      summary: 帳號不是 ACTIVE
+      value:
+        type: https://mercato.dev/problems/account-not-active
+        title: Account Not Active
+        status: 403
+        detail: The account is not active
+        code: ACCOUNT_NOT_ACTIVE
+        correlationId: req_9f2a4c1d8b3e4a70
+        details: {}
+    SELF_ROLE_CHANGE_FORBIDDEN:
+      summary: 修改自己的角色
+      value:
+        type: https://mercato.dev/problems/self-role-change-forbidden
+        title: Self Role Change Forbidden
+        status: 403
+        detail: You cannot change your own roles or the permissions of a role you hold
+        code: SELF_ROLE_CHANGE_FORBIDDEN
+        correlationId: req_9f2a4c1d8b3e4a70
+        details: {}
+    NOT_FOUND:
+      summary: 資源不存在
+      value:
+        type: https://mercato.dev/problems/not-found
+        title: Not Found
+        status: 404
+        detail: Resource not found
+        code: NOT_FOUND
+        correlationId: req_9f2a4c1d8b3e4a70
+        details: {}
+    LAST_SUPER_ADMIN:
+      summary: 最後一位 SUPER_ADMIN
+      value:
+        type: https://mercato.dev/problems/last-super-admin
+        title: Last Super Admin
+        status: 409
+        detail: At least one active SUPER_ADMIN must remain
+        code: LAST_SUPER_ADMIN
+        correlationId: req_9f2a4c1d8b3e4a70
+        details: {}
+    INVALID_STATUS_TRANSITION:
+      summary: 帳號的類型或狀態不適用
+      value:
+        type: https://mercato.dev/problems/invalid-status-transition
+        title: Invalid Status Transition
+        status: 409
+        detail: This operation is not allowed for the current account type or status
+        code: INVALID_STATUS_TRANSITION
+        correlationId: req_9f2a4c1d8b3e4a70
+        details: {}
+    ACCOUNT_ALREADY_EXISTS:
+      summary: 開帳的 Email 已存在
+      value:
+        type: https://mercato.dev/problems/account-already-exists
+        title: Account Already Exists
+        status: 409
+        detail: An account with this email already exists
+        code: ACCOUNT_ALREADY_EXISTS
+        correlationId: req_9f2a4c1d8b3e4a70
+        details: {}
+    ROLE_CODE_EXISTS:
+      summary: 角色代碼重複
+      value:
+        type: https://mercato.dev/problems/role-code-exists
+        title: Role Code Exists
+        status: 409
+        detail: A role with this code already exists
+        code: ROLE_CODE_EXISTS
+        correlationId: req_9f2a4c1d8b3e4a70
+        details: {}
+    SYSTEM_ROLE_IMMUTABLE:
+      summary: 修改系統角色
+      value:
+        type: https://mercato.dev/problems/system-role-immutable
+        title: System Role Immutable
+        status: 409
+        detail: System role permissions cannot be changed
+        code: SYSTEM_ROLE_IMMUTABLE
+        correlationId: req_9f2a4c1d8b3e4a70
+        details: {}
+    VERSION_CONFLICT:
+      summary: 版本不是最新
+      value:
+        type: https://mercato.dev/problems/version-conflict
+        title: Version Conflict
+        status: 409
+        detail: The role was modified by someone else
+        code: VERSION_CONFLICT
+        correlationId: req_9f2a4c1d8b3e4a70
+        details: {}
+    RESERVED_PERMISSION:
+      summary: 內容含保留權限
+      value:
+        type: https://mercato.dev/problems/reserved-permission
+        title: Reserved Permission
+        status: 409
+        detail: Reserved permissions can only belong to SUPER_ADMIN
+        code: RESERVED_PERMISSION
+        correlationId: req_9f2a4c1d8b3e4a70
+        details: {}
+    EVENT_NOT_FAILED:
+      summary: 事件不是 FAILED
+      value:
+        type: https://mercato.dev/problems/event-not-failed
+        title: Event Not Failed
+        status: 409
+        detail: Only FAILED events can be replayed
+        code: EVENT_NOT_FAILED
+        correlationId: req_9f2a4c1d8b3e4a70
+        details:
+          eventId: 019403f0-8a1c-7b2e-9c44-1f3a6b7c8d90
+          currentStatus: PUBLISHED
+    INTERNAL_ERROR:
+      summary: 未預期的錯誤
+      value:
+        type: https://mercato.dev/problems/internal-error
+        title: Internal Server Error
+        status: 500
+        detail: An unexpected error occurred
+        code: INTERNAL_ERROR
+        correlationId: req_9f2a4c1d8b3e4a70
+        details: {}
+    SERVICE_UNAVAILABLE:
+      summary: 沒有金鑰可驗證 Token
+      value:
+        type: https://mercato.dev/problems/service-unavailable
+        title: Service Unavailable
+        status: 503
+        detail: Token verification keys are currently unavailable
+        code: SERVICE_UNAVAILABLE
+        correlationId: req_9f2a4c1d8b3e4a70
+        details: {}

@@ -234,7 +234,7 @@ mercato-core/
 | 資源不存在，或屬於別人 | `404 NOT_FOUND` |
 | 重送的事件不是 `FAILED` | `409 EVENT_NOT_FAILED` |
 | 停用或降權將使 `ACTIVE` 的 `SUPER_ADMIN` 歸零 | `409 LAST_SUPER_ADMIN` |
-| 不在帳號狀態圖上的轉換（含對買家用 `disable`、對員工用 `suspend`） | `409 INVALID_STATUS_TRANSITION` |
+| 不在帳號狀態圖上的轉換，或帳號的類型或狀態不適用這個操作（含對買家用 `disable`、對員工用 `suspend`） | `409 INVALID_STATUS_TRANSITION` |
 | 內部開帳的 Email 已存在 | `409 ACCOUNT_ALREADY_EXISTS` |
 | 角色代碼重複 | `409 ROLE_CODE_EXISTS` |
 | 修改系統角色（`SUPER_ADMIN`、`BUYER`）的權限 | `409 SYSTEM_ROLE_IMMUTABLE` |
@@ -249,7 +249,7 @@ mercato-core/
 | 同一個 `Idempotency-Key` 還在處理中 | `409 CHECKOUT_IN_PROGRESS`，稍後用同一個 key 重試 |
 | 同一個 `Idempotency-Key` 搭配不同內容 | `422 IDEMPOTENCY_KEY_REUSED_WITH_DIFFERENT_PAYLOAD` |
 | 未預期的錯誤 | `500 INTERNAL_ERROR`，不透露內部細節 |
-| 沒有金鑰可驗證 token | `503 SERVICE_UNAVAILABLE` |
+| 沒有金鑰可驗證 token、授權查詢的資料庫故障，或開帳時 Keycloak 無法使用 | `503 SERVICE_UNAVAILABLE` |
 
 結帳 API 必須帶 `Idempotency-Key`，以及每項商品的 `expectedPriceMinor`。
 
