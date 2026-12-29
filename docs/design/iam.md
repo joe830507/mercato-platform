@@ -103,13 +103,13 @@ stateDiagram-v2
     ACTIVE --> DISABLED: 停用（只限員工）
     DISABLED --> ACTIVE: 重新啟用
     ACTIVE --> DEACTIVATED: 買家註銷（P1）
-    DEACTIVATED --> ANONYMIZED: 去識別化（P1）
-    ANONYMIZED --> [*]
+    DEACTIVATED --> [*]
 ```
 
 * 圖上沒有的轉換一律拒絕，回 `409 INVALID_STATUS_TRANSITION`。
 * 要求轉到目前的狀態視為重複：回 `200` 與現況，不改版本，也不新增成功審計。
 * 只有 `ACTIVE` 能使用受保護 API。停權或停用不刪除角色指派，解封後恢復原本權限。
+* `DEACTIVATED` 是註銷的終態。去識別化不是另一個狀態，完成時填 `anonymized_at`；空值代表尚未完成。
 * 停權買家不會動到訂單，`iam` 也不通知 `ordering`。
 
 ## 四、資料模型
@@ -133,6 +133,7 @@ erDiagram
         varchar_24 status
         varchar_128 display_name "可空，顯示用快照"
         varchar_256 email "可空，顯示用快照"
+        timestamptz anonymized_at "可空，只有 DEACTIVATED 能填"
         bigint version
         timestamptz created_at
         timestamptz updated_at
@@ -226,7 +227,8 @@ erDiagram
 | ----- | ----- | ----- |
 | `accounts` | `UNIQUE (account_id, realm_type)` | 供複合外鍵參照 |
 | `accounts` | CHECK `realm_type` 為 `BUYER` 或 `STAFF` | |
-| `accounts` | CHECK 狀態與 realm 的組合：`SUSPENDED`、`DEACTIVATED`、`ANONYMIZED` 只給 `BUYER`；`DISABLED` 只給 `STAFF` | 擋下不合理的狀態 |
+| `accounts` | CHECK 狀態與 realm 的組合：`SUSPENDED`、`DEACTIVATED` 只給 `BUYER`；`DISABLED` 只給 `STAFF` | 擋下不合理的狀態 |
+| `accounts` | CHECK `anonymized_at IS NULL OR status = 'DEACTIVATED'` | 只有註銷的帳號能標記已去識別化 |
 | `roles` | `UNIQUE (role_id, realm_type, scope_type)` | 供複合外鍵參照 |
 | `roles` | CHECK `allows_reserved = (role_code = 'SUPER_ADMIN')`，以及 `UNIQUE (role_id, allows_reserved)` | 只有 `SUPER_ADMIN` 能持有保留權限 |
 | `permissions` | `UNIQUE (permission_code, is_reserved)` | 供複合外鍵參照 |
@@ -365,6 +367,8 @@ sequenceDiagram
     end
 ```
 
+**待同步工作在狀態異動的同一個交易寫入**，不是呼叫失敗後才入列。若先 commit 再呼叫、失敗才排入重試，程式在 commit 後當機就不會留下任何紀錄，撤銷會永久漏掉。同一交易寫入時，只要停權成功，工作就一定存在。API 因此不等 Keycloak 就回應，由 worker 立即處理。
+
 **為什麼不用既有 Outbox**。對照 [`OutboxRelay`](../../mercato-core/libs/outbox-core/src/main/java/io/github/joe830507/mercato/libs/outbox/OutboxRelay.java) 後，改用專用的 `keycloak_sync_tasks`：
 
 | Outbox 現有行為 | 用在 Keycloak HTTP 的後果 |
@@ -386,11 +390,11 @@ worker 規則：
 3. 狀態是 `ACTIVE`：先查目前的 `enabled`，**不同才更新**。實測對已啟用的帳號再送 `enabled=true`，會清掉暴力破解鎖定。接著依標記登出、解鎖、寄設定信。
 4. 完成時驗證 `lease_owner`。驗證失敗代表別人已接手，而自己較晚的 HTTP 可能蓋掉結果，因此把 `requested_version` 加 1 再同步一次。
 5. 完成時只有 `requested_version` 仍等於 V 才清除標記。重做時設定信可能寄兩次，屬可接受。
-6. 重試從 1 秒起每次加倍，上限 5 分鐘，不設次數上限，也沒有 `FAILED`。新的異動會把 `next_attempt_at` 改成現在並歸零次數。
-7. 失敗 5 次，或最舊的待同步工作超過 2 分鐘就告警。Keycloak 回 `403` 或 `404` 代表設定或資料不一致，立即寫 `ERROR`。
+6. 重試間隔從 1 秒起每次加倍，上限 30 秒，實際等待取其 50% 至 100% 的隨機值，避免 Keycloak 恢復時所有工作同時湧入。不設次數上限，也沒有 `FAILED`。新的異動會把 `next_attempt_at` 改成現在並歸零次數。
+7. 最舊的待同步工作超過 2 分鐘發 Warning，超過 5 分鐘發 Critical。不以失敗次數告警，短暫重啟就會誤報。Keycloak 回 `403` 或 `404` 代表設定或資料不一致，立即寫 `ERROR`。
 8. 使用自己的執行緒，不可加進預設的 `@Scheduled` 排程器，否則同樣會卡住 Outbox。
 
-同步失敗只影響「還能不能登入或換發 Token」；帳號換到新的 Access Token 也過不了 5.1。正常情況 commit 後 2 秒內完成。
+同步失敗只影響「還能不能登入或換發 Token」；帳號換到新的 Access Token 也過不了 5.1。正常情況 commit 後 2 秒內完成。**5 分鐘是告警門檻，不是保證**：Keycloak 停機更久時無法完成撤銷，但會持續重試，恢復後約 30 秒內開始補上；期間 API 仍即時阻擋。
 
 ### 5.3 兩位 SUPER_ADMIN 互相停用
 
@@ -430,7 +434,7 @@ sequenceDiagram
 * **取得鎖後再確認操作者自己仍是 `ACTIVE` 且有權限**，否則回 `403`。有三位管理員時，A 停用 B 後，B 已在等鎖的請求仍能停用 C；只算人數擋不住這種情況。檢查順序為先最後一位、再操作者。
 * 如果 B 的請求在交易 1 commit 之後才開始，會在 5.1 就得到 `403 ACCOUNT_NOT_ACTIVE`。測試應接受兩種結果，不變的是至少留下一位 `ACTIVE`。
 * `SUPER_ADMIN` 與 `BUYER` 是系統角色（`is_system`），權限不可經 API 修改。
-* 任何人都不能改自己的角色指派，也不能改自己持有的角色的權限；這項檢查先於鎖，回 `409 SELF_ROLE_CHANGE_FORBIDDEN`。停用自己是允許的，但最後一位會得到 `409 LAST_SUPER_ADMIN`。
+* 任何人都不能改自己的角色指派，也不能改自己持有的角色的權限；不區分是否為提權，一律回 `403 SELF_ROLE_CHANGE_FORBIDDEN`。這項檢查先於取鎖，也先於最後一位管理員的檢查。停用自己是允許的，但最後一位會得到 `409 LAST_SUPER_ADMIN`。
 
 ### 5.4 員工開帳
 
@@ -500,9 +504,33 @@ sequenceDiagram
 | 登出目前裝置 | 瀏覽器走 Keycloak 的 [RP-Initiated Logout](https://www.keycloak.org/docs/26.8.4/server_admin/#_oidc-logout)，mercato 不提供 API |
 | 登出所有裝置 | `POST /api/v1/me/sessions/revoke-all`，寫審計與待同步工作（標記登出） |
 | 改密碼 | 以 `kc_action=UPDATE_PASSWORD` 導向 Keycloak 頁面。完成後保留目前裝置，登出其他裝置 |
-| 忘記密碼 | Keycloak 頁面，同樣登出其他裝置 |
+| 忘記密碼 | Keycloak 頁面，登出全部舊 Session，例外見下 |
+| 買家自行啟用 MFA | 以 `kc_action=CONFIGURE_TOTP` 導向 Keycloak 頁面，實測下次登入即要求驗證碼 |
 
-改密碼與忘記密碼都靠 theme 固定送出 `logout-sessions=on`，見 [5.7](#57-p0-的畫面範圍)與 [D7](#十需求差異與決定)。
+改密碼與忘記密碼都要靠 theme 固定送出 `logout-sessions=on`，見 [5.7](#57-p0-的畫面範圍)與 [D7](#十需求差異與決定)。
+
+Access Token 效期設為 **270 秒**，加上 30 秒容許誤差，從 Session 失效起最長 5 分鐘後完全無法使用。
+
+**忘記密碼的例外**。`logout-sessions=on` 會保留「執行重設的那個 Session」。裝置 A、B 都已登入時，實測如下：
+
+| 送出忘記密碼 | 開啟信件連結 | A 的舊 Session | B 的舊 Session |
+| ----- | ----- | :-----: | :-----: |
+| 全新瀏覽器 | 同一個瀏覽器 | 失效 | 失效 |
+| 全新瀏覽器 | A | 失效 | 失效 |
+| A，直接開啟忘記密碼網址 | A | 失效 | 失效 |
+| A，從「請重新驗證」頁 | 全新瀏覽器 | 失效 | 失效 |
+| **A，從「請重新驗證」頁** | **A** | **仍有效** | 失效 |
+| **A，送出後又用舊密碼登入** | **A** | **仍有效** | 失效 |
+
+失效的 Session，Refresh Token 也同時失效；仍有效的，舊 Refresh Token 還能換發。把 Reset Credentials flow 的 `force-login` 設為 `true` 也一樣會留下。
+
+處理方式：拉取事件時，若同一個 Session 依序出現 `LOGIN`、`UPDATE_CREDENTIAL`（密碼），且兩者之間或之前有同一 Session 的 `SEND_RESET_PASSWORD`，就在寫入審計的同一個交易標記 `logout_requested`，登出該帳號全部 Session。
+
+* 一般改密碼沒有 `SEND_RESET_PASSWORD`，不受影響，仍保留目前裝置。
+* 例外情況下 A 約 30 秒後才登出，之後要用新密碼登入。
+* 曾在同一個 Session 送出忘記密碼、後來改用一般改密碼的人，也會被登出，無害。
+* 買家沒有 `accounts` 列時，先依 5.1 的規則建檔再標記。
+* 事件漏拉時不會補登出，屬已知限制。
 
 ### 5.7 P0 的畫面範圍
 
@@ -518,14 +546,16 @@ P0 使用 Keycloak 頁面加後端 API，不做自製 SPA。Keycloak theme 只�
 
 **買家註冊**（D21，以下路徑都已實測）：
 
-1. 填寫 Email 與姓名，沒有密碼欄位。Keycloak 寄出驗證信。
-2. 點驗證信後設定密碼。同一個瀏覽器會直接登入；換裝置點信也能完成，但要再自行登入。
+1. 只填 Email，沒有姓名與密碼欄位。Keycloak 寄出驗證信。
+2. 驗證信連結 24 小時內有效。點開後設定密碼。同一個瀏覽器會直接登入；換裝置點信也能完成，但要再自行登入。
 3. 首次呼叫受保護 API 時建檔，見 [5.1](#51-每次請求授權)。此時 Token 已有 `sub`、`email_verified=true` 與 `mercato-buyer` 的 audience，建檔前提成立。
 
 中途離開時都從「忘記密碼」繼續：
 
 * **還沒驗證 Email**：會收到兩封信。先開重設密碼信，Keycloak 再寄出驗證信，點驗證信後才能設定密碼。
 * **已驗證但還沒設密碼**：只需要重設密碼信。
+
+重設密碼信的連結維持 5 分鐘有效。帳號鎖定期間也能重設密碼，實測完成後鎖定立即解除。
 
 **後台管理在 P0 只有 API**：
 
@@ -544,9 +574,9 @@ P0 使用 Keycloak 頁面加後端 API，不做自製 SPA。Keycloak theme 只�
 | `traceparent` | `trace_id` | 沿用；`trace_id` 已足夠查追蹤 |
 | 發生時間 | `created_at` 是寫入時間 | 拉取的事件另填 `occurred_at` |
 | 敏感資料守衛 | 只移除 NUL 並裁切長度 | 改為欄位白名單；鍵名命中 `password`、`token`、`secret`、`cookie`、`authorization` 就剔除，遞增 `mercato_iam_sensitive_field_blocked_total` 並寫 `ERROR` |
-| 後台被拒都要記錄 | 目前所有 403 都寫，含買家路徑 | 只有 `/api/v1/admin/**` 寫審計；買家路徑寫日誌與指標，避免被停權的 Token 灌爆審計表 |
+| 後台被拒都要記錄 | 目前所有 403 都寫，含買家路徑 | `/api/v1/admin/**` 的 `403`、`404`、`409` 都寫審計；買家路徑寫日誌與指標，避免被停權的 Token 灌爆審計表 |
 
-* **`before_state`、`after_state` 白名單**：`status`、`roleCode`、`scopeType`、`scopeId`、`permissionCodes`、`version`。不放 Email、姓名。`reason` 由人輸入，API 文件要註明不可填個資，P1 的畫面也要提示。
+* **`before_state`、`after_state` 白名單**：`status`、`roleCode`、`scopeType`、`scopeId`、`permissionCodes`、`version`。不放 Email、姓名。登入、登出等沒有異動資料的事件，兩欄都為空。`reason` 由人輸入，API 文件要註明不可填個資，P1 的畫面也要提示。
 * **IP 與 User-Agent 分表**：`audit_logs` 永遠不能刪改，個資一旦寫入就無法到期清除。分表後審計主體保持不可變，過期只刪個資。該表的 trigger 擋 `UPDATE`、`TRUNCATE`，以及 `purge_after` 之前的 `DELETE`。`purge_after` 為寫入後 180 天，由每日排程清除。
 * **操作者**（mercato 自己的操作）：`actor_role` 填主要角色代碼，有 `SUPER_ADMIN` 就填它，否則取字母順序第一個；全部角色放 `metadata.actorRoles`。系統操作三個 `actor_*` 欄位都填 `SYSTEM`。舊紀錄的 `ADMIN`、`OPERATOR` 保持原樣。
 
@@ -570,7 +600,7 @@ P0 使用 Keycloak 頁面加後端 API，不做自製 SPA。Keycloak theme 只�
 * `details.username` 是使用者輸入的原文，可能是 Email，甚至是誤填的密碼，一律丟棄。
 * **首次設定密碼與之後改密碼，單看事件無法區分**。實測註冊、忘記密碼與改密碼都送出內容相同的 `UPDATE_CREDENTIAL`，因此一律記為 `PASSWORD_CHANGED`。
   * 該帳號已有 `REGISTER`、之前沒有 `PASSWORD_CHANGED` 時，加上 `metadata.initialPassword=true`。
-  * 這是推定值。事件漏拉、較晚到達，或管理員先代設密碼時都可能標錯；開始拉取前就註冊的帳號也不會標示。只供查閱，不可用來觸發任何動作。
+  * 這是推定值。事件漏拉、較晚到達，或管理員先代設密碼時都可能標錯；開始拉取前就註冊的帳號也不會標示。只供查閱，不可用來觸發任何動作。5.6 的重設密碼規則不使用這個標記。
 
 **欄位來源**。`audit_logs` 的下列欄位都是 `NOT NULL`，Keycloak 事件依此填寫：
 
@@ -586,6 +616,7 @@ P0 使用 Keycloak 頁面加後端 API，不做自製 SPA。Keycloak theme 只�
 * **管理事件的對象**：`resourcePath` 含 `users/<id>` 時填 `account` 與該 ID。其他填 `keycloak_` 加小寫的 `resourceType`，ID 取路徑第二段；實測修改 realm 設定的事件沒有 `resourcePath`，改填 realm 名稱。`metadata` 保留 `operationType` 與 `resourcePath`。
 * **同步 client 的判斷**：比對 `authDetails.userId` 與它自己 Token 的 `sub`。這些事件也要保存，Secret 外洩時才看得到異常操作；對應的業務審計仍由管理服務寫入。
 * **`correlation_id`**：填 `kc_<事件 ID>`，`source_event_key` 填同一個值。缺口紀錄兩欄都填 `gap:<realm 名稱>:<USER 或 ADMIN>:<缺口起點毫秒>`，重做時不會重複。`trace_id` 為空。
+* **`metadata.sessionHash`**：使用者事件的 `details.code_id` 就是 Session ID，存 SHA-256 雜湊，供 [5.6](#56-登出與改密碼) 判斷。
 * **`metadata.realm`** 一律填拉取的 realm 名稱，操作者是 `SYSTEM` 時才查得到來源。
 * **註冊、登入失敗與要求重設密碼** 的 `actor_id` 只是對方宣稱的帳號，沒有經過驗證，另填 `metadata.actorVerified=false`。
 * `occurred_at` 取事件的 `time`，缺口紀錄取缺口起點。`reason` 為空。`audit_client_info` 只有 IP；Keycloak 事件不含 User-Agent。
@@ -635,7 +666,7 @@ P0 使用 Keycloak 頁面加後端 API，不做自製 SPA。Keycloak theme 只�
 
 ### 7.2 API 邊界
 
-所有方法都需登入。`reason` 去除前後空白後須為 1 至 512 字。清單分頁規則同 `mercato.md` 第 5 項。
+所有方法都需登入。`reason` 去除前後空白後須為 5 至 500 字（以 Unicode 字元計），不符就回 `400 INVALID_REQUEST`，不可截斷後接受。清單分頁規則同 `mercato.md` 第 5 項。
 
 **由 Keycloak 頁面提供，mercato 沒有對應 API**：註冊、Email 驗證與重寄、登入、忘記密碼、改密碼、綁定 MFA、登出目前裝置。
 
@@ -668,6 +699,7 @@ P0 使用 Keycloak 頁面加後端 API，不做自製 SPA。Keycloak theme 只�
 
 冪等與併發：
 
+* 移除自己的 `SUPER_ADMIN`，即使自己是最後一位，也回 `403 SELF_ROLE_CHANGE_FORBIDDEN`。
 * 停用、啟用、停權、解封：重送視為重複，見[第三節](#三帳號狀態)。併發時以帳號列鎖排隊，後到的依最新狀態判斷。
 * 指派角色：同一角色與範圍已存在時回 `200` 與既有指派，不重複寫審計。移除已不存在的指派回 `404`。
 * 開帳：以 Email 為自然鍵。回應遺失後重送會得到 `409`，管理員改用 Email 查詢確認。
@@ -682,8 +714,8 @@ P0 使用 Keycloak 頁面加後端 API，不做自製 SPA。Keycloak theme 只�
 | 狀態 | `code` | 情況 |
 | ----- | ----- | ----- |
 | 403 | `ACCOUNT_NOT_ACTIVE` | 帳號不是 `ACTIVE`；不透露是哪一種狀態 |
-| 409 | `SELF_ROLE_CHANGE_FORBIDDEN` | 改自己的角色，或改自己持有角色的權限 |
-| 409 | `LAST_SUPER_ADMIN` | 會使 `ACTIVE` 的 `SUPER_ADMIN` 變成 0 位 |
+| 403 | `SELF_ROLE_CHANGE_FORBIDDEN` | 改自己的角色，或改自己持有角色的權限；優先於 `LAST_SUPER_ADMIN` |
+| 409 | `LAST_SUPER_ADMIN` | 會使 `ACTIVE` 的 `SUPER_ADMIN` 變成 0 位，含停用自己與併發時較晚取得鎖的一方 |
 | 409 | `INVALID_STATUS_TRANSITION` | 不在狀態圖上的轉換，含對買家用 `disable`、對員工用 `suspend` |
 | 409 | `ACCOUNT_ALREADY_EXISTS` | 開帳的 Email 已存在 |
 | 409 | `ROLE_CODE_EXISTS` | 角色代碼重複 |
@@ -752,15 +784,15 @@ P0 使用 Keycloak 頁面加後端 API，不做自製 SPA。Keycloak theme 只�
 
 | # | 需求或現況 | 實際情況 | 決定 | 負責 |
 | ----- | ----- | ----- | ----- | ----- |
-| D1 | 同一 IP 錯 5 次鎖定並回 `429` | Keycloak [Brute Force](https://www.keycloak.org/docs/26.8.4/server_admin/#password-guess-brute-force-attacks) 只以帳號為單位。本機沒有入口層 | 入口層限流，起始門檻為單一 IP 5 分鐘 20 次，超過回 `429`，上線後依數據調整。不用 5 次，否則同一辦公室或電信 NAT 的使用者會互相影響。入口層看不出登入成敗（失敗也回 `200`），所以計算的是登入、註冊、忘記密碼與重寄驗證信的**請求次數**，不是失敗次數 | Dennis |
+| D1 | 同一 IP 錯 5 次鎖定並回 `429` | Keycloak [Brute Force](https://www.keycloak.org/docs/26.8.4/server_admin/#password-guess-brute-force-attacks) 只以帳號為單位。本機沒有入口層 | 入口層限流，起始門檻為單一 IP 5 分鐘 20 次，超過回 `429`，上線後依數據調整。不用 5 次，否則同一辦公室或電信 NAT 的使用者會互相影響。入口層看不出登入成敗（失敗也回 `200`），所以計算的是登入（含驗證碼）、註冊與忘記密碼的**請求次數**，合併計算，不是失敗次數。只計算送出表單的請求；開啟頁面、靜態檔與換發 Token 不計入。重寄驗證信是連結而不是表單，也不計入，由每帳號 60 秒冷卻限制 | Dennis |
 | D2 | 錯 5 次鎖 15 分鐘，到期計數歸零 | Keycloak 沒有「到期就歸零」的設定，要靠 `maxDeltaTimeSeconds`：距離上次失敗超過它，計數就清除。它也會限制鎖定的實際長度，實測鎖 12 秒、此值 4 秒時，4 秒就解鎖。預設另有「1 秒內連錯兩次鎖 1 分鐘」 | `failureFactor=5`、`waitIncrementSeconds=901`、`maxFailureWaitSeconds=901`、`maxDeltaTimeSeconds=900`、`quickLoginCheckMilliSeconds=0`。以縮短的秒數實測：鎖滿設定時間，到期後計數為 0，再錯一次只算 1 次。**三個值不可都設 900**：秒數捨去會提早不到 1 秒解鎖，實測這時再錯一次就重新鎖滿。官方建議重設時間大於鎖定時間，那會變成到期後再錯一次就鎖。`maxSecondaryAuthFailures` 維持 0，它會永久停用 Keycloak 帳號，與資料庫狀態不一致 | Dennis |
 | D3 | 畫面提示帳號已鎖定 | Keycloak 刻意顯示與密碼錯誤相同的訊息，避免洩漏帳號存在 | 保留預設，改在登入頁固定顯示提示，見 [5.7](#57-p0-的畫面範圍) | Alex |
-| D4 | 重寄驗證信每 60 秒 1 次、每小時 5 次，超過回 `429` | Keycloak 的[驗證信](https://github.com/keycloak/keycloak/blob/26.8.4/services/src/main/java/org/keycloak/authentication/requiredactions/VerifyEmail.java)與[重設密碼信](https://github.com/keycloak/keycloak/blob/26.8.4/services/src/main/java/org/keycloak/authentication/authenticators/resetcred/ResetCredentialEmail.java)各有獨立的冷卻時間，預設 30 秒，沒有每小時上限，冷卻中也不回 `429`。實測見[下方](#寄信冷卻實測) | 兩處的 `emailResendCooldownSeconds` 都設為 60，再加 D1 的 IP 限流。放棄「每小時 5 次」，否則要自製 Keycloak 擴充 | Dennis |
+| D4 | 重寄驗證信每 60 秒 1 次、每小時 5 次，超過回 `429` | Keycloak 的[驗證信](https://github.com/keycloak/keycloak/blob/26.8.4/services/src/main/java/org/keycloak/authentication/requiredactions/VerifyEmail.java)與[重設密碼信](https://github.com/keycloak/keycloak/blob/26.8.4/services/src/main/java/org/keycloak/authentication/authenticators/resetcred/ResetCredentialEmail.java)各有獨立的冷卻時間，預設 30 秒，沒有每小時上限，冷卻中也不回 `429`。實測見[下方](#寄信冷卻實測) | 兩處的 `emailResendCooldownSeconds` 都設為 60，註冊與忘記密碼再受 D1 的 IP 限流。放棄「每小時 5 次」，否則要自製 Keycloak 擴充。<br>連結時效：Keycloak 預設兩種信都是 5 分鐘。實測以 realm 屬性 `actionTokenGeneratedByUserLifespan.verify-email=86400` 只把驗證信改為 24 小時，重設密碼信不受影響 | Dennis |
 | D5 | 活動圖在登入當下查 `mercato_iam` | Keycloak 不會查我們的資料庫 | 靠同步停用擋登入，靠每次請求檢查擋 API。同步完成前可能登入成功，但所有受保護 API 都回 `403` | |
-| D6 | 登出所有裝置或改密碼後，裝置立即失效 | Session 與 Refresh Token 立即失效；已簽發的 Access Token 最長還能用 5 分鐘（加 30 秒誤差） | P0 接受。停權與停用不受影響，仍由 5.1 即時阻擋 | |
-| D7 | 改密碼後強制登出**所有**裝置 | [Keycloak](https://github.com/keycloak/keycloak/blob/26.8.4/services/src/main/java/org/keycloak/authentication/requiredactions/UpdatePassword.java) 只在表單帶 `logout-sessions=on` 時登出，而且保留目前這個 Session（實測 3 個 Session 剩 1 個；不帶則 3 個都在）。預設畫面是未勾選的選項 | 保留目前裝置，只登出其他裝置；theme 固定送出該欄位。使用者竄改表單只會影響自己的帳號。<br>未採用：拉到事件後約 30 秒內登出全部裝置，因為使用者剛改完密碼就會被登出 | Alex |
+| D6 | 登出所有裝置或改密碼後，裝置立即失效 | Session 與 Refresh Token 立即失效；已簽發的 Access Token 在到期前仍可使用 | P0 接受最長 5 分鐘：Access Token 效期設為 270 秒，加上 30 秒容許誤差（實測 26.8.4 簽發的效期為 270 秒）。停權與停用不受影響，仍由 5.1 即時阻擋 | Dennis |
+| D7 | 改密碼後強制登出**所有**裝置 | [Keycloak](https://github.com/keycloak/keycloak/blob/26.8.4/services/src/main/java/org/keycloak/authentication/requiredactions/UpdatePassword.java) 只在表單帶 `logout-sessions=on` 時登出，而且保留目前這個 Session（實測 3 個 Session 剩 1 個；不帶則 3 個都在）。預設畫面是未勾選的選項 | 保留目前裝置，只登出其他裝置；theme 固定送出該欄位。使用者竄改表單只會影響自己的帳號。<br>未採用：拉到事件後約 30 秒內登出全部裝置，因為使用者剛改完密碼就會被登出。<br>忘記密碼則要登出全部舊 Session，例外與處理見 [5.6](#56-登出與改密碼) | Alex、Joe |
 | D8 | 首次登入「更新臨時密碼」 | 本設計不產生臨時密碼，由本人從信件設定 | 採本設計，管理員不經手密碼 | |
-| D9 | `IAM-FR-007` 提到 `DELETED` 狀態 | 與 `DEACTIVATED`、`ANONYMIZED` 重複 | 不採用 | |
+| D9 | `IAM-FR-007` 提到 `DELETED` 狀態 | 與 `DEACTIVATED` 重複 | 不採用。註銷終態只有 `DEACTIVATED`，以 `anonymized_at` 記錄去識別化時間。原 Email 能否重新註冊留給 P1 決定：要禁止重用，就必須留下可比對的資料（例如 Email 雜湊），和不可逆去識別化衝突；允許重用則以新的 `sub` 建立新帳號，與舊資料無關 | P1 決定 |
 | D10 | 不透露 Email 是否已註冊 | Keycloak 註冊頁在 Email 重複時會顯示已存在；登入與忘記密碼沒有這個問題 | P0 接受，由入口層限流降低大量探測 | Dennis |
 | D11 | 交棒清單要求 `/api/v1/auth/**` 的 OpenAPI | 登入相關都是 Keycloak 頁面 | 不建立這組路徑 | |
 | D12 | 登入失敗都要寫審計 | 不存在的帳號任何人都能大量嘗試，會灌爆只能新增的審計表 | 帳號存在的才寫審計；不存在的只寫日誌與指標，與 `401` 的處理一致 | Joe |
@@ -812,6 +844,7 @@ P0 使用 Keycloak 頁面加後端 API，不做自製 SPA。Keycloak theme 只�
 2. 同步 worker 使用獨立執行緒與短交易；測試要包含租約過期、解封與停權交錯、Keycloak 停機超過 10 分鐘後恢復。
 3. 後台寫入共用一個取鎖入口，統一 5.3 的鎖順序。
 4. 停用 `SUPER_ADMIN` 或移除其角色時回傳 5.7 的 `warnings`。
+5. 事件拉取要包含 5.6 的重設密碼登出規則。
 
 **Hank**
 
@@ -829,7 +862,7 @@ P0 使用 Keycloak 頁面加後端 API，不做自製 SPA。Keycloak theme 只�
 2. 併發測試：互相停用、三位管理員的連鎖停用、同一買家 50 個併發首次請求、同時執行兩個 Bootstrap。
 3. 停權測試分兩段驗證：commit 後 API 立即 `403`；Keycloak 登出則等 `keycloakSync` 為 `SYNCED` 再驗。
 4. 權限提升測試：建立角色與修改權限時放入任一保留權限，都回 `409 RESERVED_PERMISSION` 且留下 `DENIED` 審計。
-5. 註冊與改密碼測試：5.7 的每一條註冊路徑、忘記密碼的寄信冷卻、改密碼後目前裝置保留而其他裝置失效、三處 theme 提示與欄位。
+5. 註冊與改密碼測試：5.7 的每一條註冊路徑、忘記密碼的寄信冷卻、改密碼後目前裝置保留而其他裝置失效、三處 theme 提示與欄位；忘記密碼要涵蓋 5.6 表中的每一種組合。
 6. 故障測試：授權查詢時資料庫中斷回 `503`、Keycloak 停機時停權仍成功。
 
 **Dennis**
@@ -837,9 +870,11 @@ P0 使用 Keycloak 頁面加後端 API，不做自製 SPA。Keycloak theme 只�
 1. 先把 compose 升級到 26.8.4（D18），再做 realm 設定：
    * D2 的鎖定參數、staff 的 OTP 設為 `REQUIRED`、事件保存 7 天，保存類型要含 `REGISTER`。
    * D4：驗證信（`VERIFY_EMAIL` 必要動作）與重設密碼信（Reset Credentials flow 的 Send Reset Email）的 `emailResendCooldownSeconds` 都設為 60。
-   * D21：買家 realm 開啟 `verifyEmail` 與 `resetPasswordAllowed`，不開啟「Always set password on register form」。
+   * D4：realm 屬性 `actionTokenGeneratedByUserLifespan.verify-email` 設為 86400；共用的 `actionTokenGeneratedByUserLifespan` 維持 300，不可調高，否則重設密碼信也會變長。
+   * D6：兩個 realm 的 `accessTokenLifespan` 都設為 270。
+   * D21：買家 realm 開啟 `verifyEmail` 與 `resetPasswordAllowed`，不開啟「Always set password on register form」。要讓註冊只填 Email，另開啟 `registrationEmailAsUsername`，並在 User Profile 把 `firstName`、`lastName` 設為選填且使用者不可見（實測可用）。
    * SMTP，本機可用假信箱容器。
 2. 建立 2.3 的服務帳號（含 `kc-admin-api` scope 與固定的 `hostname`）與 Secret 管理。
-3. 建立入口層與 IP 限流（D1）：單一 IP 5 分鐘 20 次，超過回 `429`；套用在登入、註冊、忘記密碼與重寄驗證信，並監控觸發次數以便調整。
-4. 告警：PRD 列出的五項，加上待同步超過 2 分鐘、事件拉取延遲超過 10 分鐘。Bootstrap 指令也由此產出。
-5. 復原手冊：所有管理員都無法登入時的處理，包含 D14 的重寄設定信步驟。操作手冊另寫 5.7 的停用前確認與 D20 的 MFA 重設。
+3. 建立入口層與 IP 限流（D1）：單一 IP 5 分鐘 20 次，超過回 `429`；依 D1 只計算登入、註冊與忘記密碼的表單送出，並監控觸發次數以便調整。
+4. 告警：PRD 列出的五項，加上最舊待同步工作超過 2 分鐘（Warning）與 5 分鐘（Critical）、事件拉取延遲超過 10 分鐘。Bootstrap 指令也由此產出。
+5. 復原手冊：所有管理員都無法登入時的處理，包含 D14 的重寄設定信步驟。操作手冊另寫 5.7 的停用前確認與 D20 的 MFA 重設。D20 的事件沒有原因與工單號，要在工單記錄這兩項與操作時間，供對照審計。
