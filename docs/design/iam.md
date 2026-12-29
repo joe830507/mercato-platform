@@ -504,14 +504,14 @@ sequenceDiagram
 | 登出目前裝置 | 瀏覽器走 Keycloak 的 [RP-Initiated Logout](https://www.keycloak.org/docs/26.8.4/server_admin/#_oidc-logout)，mercato 不提供 API |
 | 登出所有裝置 | `POST /api/v1/me/sessions/revoke-all`，寫審計與待同步工作（標記登出） |
 | 改密碼 | 以 `kc_action=UPDATE_PASSWORD` 導向 Keycloak 頁面。完成後保留目前裝置，登出其他裝置 |
-| 忘記密碼 | Keycloak 頁面，登出全部舊 Session，例外見下 |
+| 忘記密碼 | Keycloak 頁面。與改密碼同一條規則：登出其他裝置，執行重設的瀏覽器若已登入，可以保留 |
 | 買家自行啟用 MFA | 以 `kc_action=CONFIGURE_TOTP` 導向 Keycloak 頁面，實測下次登入即要求驗證碼 |
 
 改密碼與忘記密碼都要靠 theme 固定送出 `logout-sessions=on`，見 [5.7](#57-p0-的畫面範圍)與 [D7](#十需求差異與決定)。
 
 Access Token 效期設為 **270 秒**，加上 30 秒容許誤差，從 Session 失效起最長 5 分鐘後完全無法使用。
 
-**忘記密碼的例外**。`logout-sessions=on` 會保留「執行重設的那個 Session」。裝置 A、B 都已登入時，實測如下：
+**忘記密碼時哪些舊 Session 會保留**。裝置 A、B 都已登入時，實測如下：
 
 | 送出忘記密碼 | 開啟信件連結 | A 的舊 Session | B 的舊 Session |
 | ----- | ----- | :-----: | :-----: |
@@ -522,15 +522,13 @@ Access Token 效期設為 **270 秒**，加上 30 秒容許誤差，從 Session 
 | **A，從「請重新驗證」頁** | **A** | **仍有效** | 失效 |
 | **A，送出後又用舊密碼登入** | **A** | **仍有效** | 失效 |
 
-失效的 Session，Refresh Token 也同時失效；仍有效的，舊 Refresh Token 還能換發。把 Reset Credentials flow 的 `force-login` 設為 `true` 也一樣會留下。
+Refresh Token 與所屬的 Session 同時失效或保留。
 
-處理方式：拉取事件時，若同一個 Session 依序出現 `LOGIN`、`UPDATE_CREDENTIAL`（密碼），且兩者之間或之前有同一 Session 的 `SEND_RESET_PASSWORD`，就在寫入審計的同一個交易標記 `logout_requested`，登出該帳號全部 Session。
+接受保留，不另外處理：
 
-* 一般改密碼沒有 `SEND_RESET_PASSWORD`，不受影響，仍保留目前裝置。
-* 例外情況下 A 約 30 秒後才登出，之後要用新密碼登入。
-* 曾在同一個 Session 送出忘記密碼、後來改用一般改密碼的人，也會被登出，無害。
-* 買家沒有 `accounts` 列時，先依 5.1 的規則建檔再標記。
-* 事件漏拉時不會補登出，屬已知限制。
+* 舊 Session 只有在**同一個瀏覽器**完成重設時才會留下，而完成重設的人必須先拿到信箱裡的連結。
+* 連結在別的瀏覽器開啟時，A 會失效。因此帳號遭他人登入時，本人在自己的裝置重設，就能登出對方。
+* 在 A 完成重設不保證一定保留 A 的舊 Session（見表中第 2、3 列），測試依表中結果判斷。
 
 ### 5.7 P0 的畫面範圍
 
@@ -600,7 +598,7 @@ P0 使用 Keycloak 頁面加後端 API，不做自製 SPA。Keycloak theme 只�
 * `details.username` 是使用者輸入的原文，可能是 Email，甚至是誤填的密碼，一律丟棄。
 * **首次設定密碼與之後改密碼，單看事件無法區分**。實測註冊、忘記密碼與改密碼都送出內容相同的 `UPDATE_CREDENTIAL`，因此一律記為 `PASSWORD_CHANGED`。
   * 該帳號已有 `REGISTER`、之前沒有 `PASSWORD_CHANGED` 時，加上 `metadata.initialPassword=true`。
-  * 這是推定值。事件漏拉、較晚到達，或管理員先代設密碼時都可能標錯；開始拉取前就註冊的帳號也不會標示。只供查閱，不可用來觸發任何動作。5.6 的重設密碼規則不使用這個標記。
+  * 這是推定值。事件漏拉、較晚到達，或管理員先代設密碼時都可能標錯；開始拉取前就註冊的帳號也不會標示。只供查閱，不可用來觸發任何動作。
 
 **欄位來源**。`audit_logs` 的下列欄位都是 `NOT NULL`，Keycloak 事件依此填寫：
 
@@ -616,7 +614,6 @@ P0 使用 Keycloak 頁面加後端 API，不做自製 SPA。Keycloak theme 只�
 * **管理事件的對象**：`resourcePath` 含 `users/<id>` 時填 `account` 與該 ID。其他填 `keycloak_` 加小寫的 `resourceType`，ID 取路徑第二段；實測修改 realm 設定的事件沒有 `resourcePath`，改填 realm 名稱。`metadata` 保留 `operationType` 與 `resourcePath`。
 * **同步 client 的判斷**：比對 `authDetails.userId` 與它自己 Token 的 `sub`。這些事件也要保存，Secret 外洩時才看得到異常操作；對應的業務審計仍由管理服務寫入。
 * **`correlation_id`**：填 `kc_<事件 ID>`，`source_event_key` 填同一個值。缺口紀錄兩欄都填 `gap:<realm 名稱>:<USER 或 ADMIN>:<缺口起點毫秒>`，重做時不會重複。`trace_id` 為空。
-* **`metadata.sessionHash`**：使用者事件的 `details.code_id` 就是 Session ID，存 SHA-256 雜湊，供 [5.6](#56-登出與改密碼) 判斷。
 * **`metadata.realm`** 一律填拉取的 realm 名稱，操作者是 `SYSTEM` 時才查得到來源。
 * **註冊、登入失敗與要求重設密碼** 的 `actor_id` 只是對方宣稱的帳號，沒有經過驗證，另填 `metadata.actorVerified=false`。
 * `occurred_at` 取事件的 `time`，缺口紀錄取缺口起點。`reason` 為空。`audit_client_info` 只有 IP；Keycloak 事件不含 User-Agent。
@@ -790,7 +787,7 @@ P0 使用 Keycloak 頁面加後端 API，不做自製 SPA。Keycloak theme 只�
 | D4 | 重寄驗證信每 60 秒 1 次、每小時 5 次，超過回 `429` | Keycloak 的[驗證信](https://github.com/keycloak/keycloak/blob/26.8.4/services/src/main/java/org/keycloak/authentication/requiredactions/VerifyEmail.java)與[重設密碼信](https://github.com/keycloak/keycloak/blob/26.8.4/services/src/main/java/org/keycloak/authentication/authenticators/resetcred/ResetCredentialEmail.java)各有獨立的冷卻時間，預設 30 秒，沒有每小時上限，冷卻中也不回 `429`。實測見[下方](#寄信冷卻實測) | 兩處的 `emailResendCooldownSeconds` 都設為 60，註冊與忘記密碼再受 D1 的 IP 限流。放棄「每小時 5 次」，否則要自製 Keycloak 擴充。<br>連結時效：Keycloak 預設兩種信都是 5 分鐘。實測以 realm 屬性 `actionTokenGeneratedByUserLifespan.verify-email=86400` 只把驗證信改為 24 小時，重設密碼信不受影響 | Dennis |
 | D5 | 活動圖在登入當下查 `mercato_iam` | Keycloak 不會查我們的資料庫 | 靠同步停用擋登入，靠每次請求檢查擋 API。同步完成前可能登入成功，但所有受保護 API 都回 `403` | |
 | D6 | 登出所有裝置或改密碼後，裝置立即失效 | Session 與 Refresh Token 立即失效；已簽發的 Access Token 在到期前仍可使用 | P0 接受最長 5 分鐘：Access Token 效期設為 270 秒，加上 30 秒容許誤差（實測 26.8.4 簽發的效期為 270 秒）。停權與停用不受影響，仍由 5.1 即時阻擋 | Dennis |
-| D7 | 改密碼後強制登出**所有**裝置 | [Keycloak](https://github.com/keycloak/keycloak/blob/26.8.4/services/src/main/java/org/keycloak/authentication/requiredactions/UpdatePassword.java) 只在表單帶 `logout-sessions=on` 時登出，而且保留目前這個 Session（實測 3 個 Session 剩 1 個；不帶則 3 個都在）。預設畫面是未勾選的選項 | 保留目前裝置，只登出其他裝置；theme 固定送出該欄位。使用者竄改表單只會影響自己的帳號。<br>未採用：拉到事件後約 30 秒內登出全部裝置，因為使用者剛改完密碼就會被登出。<br>忘記密碼則要登出全部舊 Session，例外與處理見 [5.6](#56-登出與改密碼) | Alex、Joe |
+| D7 | 改密碼後強制登出**所有**裝置 | [Keycloak](https://github.com/keycloak/keycloak/blob/26.8.4/services/src/main/java/org/keycloak/authentication/requiredactions/UpdatePassword.java) 只在表單帶 `logout-sessions=on` 時登出，而且保留目前這個 Session（實測 3 個 Session 剩 1 個；不帶則 3 個都在）。預設畫面是未勾選的選項 | 保留目前裝置，只登出其他裝置；theme 固定送出該欄位。使用者竄改表單只會影響自己的帳號。<br>未採用：拉到事件後約 30 秒內登出全部裝置，因為使用者剛改完密碼就會被登出。<br>忘記密碼採同一條規則，理由與實測見 [5.6](#56-登出與改密碼) | Alex |
 | D8 | 首次登入「更新臨時密碼」 | 本設計不產生臨時密碼，由本人從信件設定 | 採本設計，管理員不經手密碼 | |
 | D9 | `IAM-FR-007` 提到 `DELETED` 狀態 | 與 `DEACTIVATED` 重複 | 不採用。註銷終態只有 `DEACTIVATED`，以 `anonymized_at` 記錄去識別化時間。原 Email 能否重新註冊留給 P1 決定：要禁止重用，就必須留下可比對的資料（例如 Email 雜湊），和不可逆去識別化衝突；允許重用則以新的 `sub` 建立新帳號，與舊資料無關 | P1 決定 |
 | D10 | 不透露 Email 是否已註冊 | Keycloak 註冊頁在 Email 重複時會顯示已存在；登入與忘記密碼沒有這個問題 | P0 接受，由入口層限流降低大量探測 | Dennis |
@@ -844,7 +841,6 @@ P0 使用 Keycloak 頁面加後端 API，不做自製 SPA。Keycloak theme 只�
 2. 同步 worker 使用獨立執行緒與短交易；測試要包含租約過期、解封與停權交錯、Keycloak 停機超過 10 分鐘後恢復。
 3. 後台寫入共用一個取鎖入口，統一 5.3 的鎖順序。
 4. 停用 `SUPER_ADMIN` 或移除其角色時回傳 5.7 的 `warnings`。
-5. 事件拉取要包含 5.6 的重設密碼登出規則。
 
 **Hank**
 
@@ -862,7 +858,7 @@ P0 使用 Keycloak 頁面加後端 API，不做自製 SPA。Keycloak theme 只�
 2. 併發測試：互相停用、三位管理員的連鎖停用、同一買家 50 個併發首次請求、同時執行兩個 Bootstrap。
 3. 停權測試分兩段驗證：commit 後 API 立即 `403`；Keycloak 登出則等 `keycloakSync` 為 `SYNCED` 再驗。
 4. 權限提升測試：建立角色與修改權限時放入任一保留權限，都回 `409 RESERVED_PERMISSION` 且留下 `DENIED` 審計。
-5. 註冊與改密碼測試：5.7 的每一條註冊路徑、忘記密碼的寄信冷卻、改密碼後目前裝置保留而其他裝置失效、三處 theme 提示與欄位；忘記密碼要涵蓋 5.6 表中的每一種組合。
+5. 註冊與改密碼測試：5.7 的每一條註冊路徑、忘記密碼的寄信冷卻、改密碼後目前裝置保留而其他裝置失效、三處 theme 提示與欄位；忘記密碼逐列驗證 5.6 的實測表，其他裝置一律失效，執行重設的瀏覽器依表中結果。
 6. 故障測試：授權查詢時資料庫中斷回 `503`、Keycloak 停機時停權仍成功。
 
 **Dennis**
