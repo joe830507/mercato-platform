@@ -1,7 +1,7 @@
 # IAM 細部資料庫設計與 ERD
 
-> **狀態**：草案，待 Tech Lead 審查。
-> **依據**：[IAM 系統設計](../design/iam.md)（以下簡稱「設計」）、[ADR-0008](../adr/ADR-0008-identity-and-authorization-boundary.md)、[ADR-0009](../adr/ADR-0009-immediate-revocation-and-keycloak-sync.md)、[ADR-0010](../adr/ADR-0010-login-event-auditing.md)、[IAM PRD & SRS](prd-srs.md)、[`mercato.md`](../mercato.md)。內容不一致時以設計與 ADR 為準，差異列在[第七節](#七待確認)。
+> **狀態**：草案。Tech Lead 已對第一版提出裁定，本版依裁定修改，待複審。
+> **依據**：[IAM 系統設計](../design/iam.md)（以下簡稱「設計」）、[ADR-0008](../adr/ADR-0008-identity-and-authorization-boundary.md)、[ADR-0009](../adr/ADR-0009-immediate-revocation-and-keycloak-sync.md)、[ADR-0010](../adr/ADR-0010-login-event-auditing.md)、[IAM PRD & SRS](prd-srs.md)、[`mercato.md`](../mercato.md)。內容不一致時以設計與 ADR 為準，裁定紀錄見[第七節](#七審查裁定)。
 > **範圍**：PostgreSQL 16 的 `mercato_iam` Schema。本文不是 migration，欄位與約束由後續的 V3 起實作。
 
 ## 一、閱讀方式
@@ -13,7 +13,6 @@
 | **現況** | [V1](../../mercato-core/modules/iam/src/main/resources/db/migration/iam/V1__init_schema.sql)、[V2](../../mercato-core/modules/iam/src/main/resources/db/migration/iam/V2__create_iam_tables.sql) 已建立，不改 |
 | **新增** | 設計已定，V3 起建立 |
 | **變更** | 既有資料表要調整的部分 |
-| **（補）** | 設計沒有逐條寫出，由本文從欄位語意補上的約束。需要審查同意才實作，見 [Q1](#七待確認) |
 
 ### 1.2 資料表總覽
 
@@ -36,10 +35,11 @@
 
 ### 1.3 共同規則
 
-* **時間**：一律 `TIMESTAMPTZ`，沒有預設值，由應用層的 `Clock` 傳入 UTC（沿用 V2）。
+* **時間**：一律 `TIMESTAMPTZ`，沒有預設值，由應用層的 `Clock` 傳入 UTC（沿用 V2）。唯一的例外是清除過期 IP：trigger 與清除 SQL 都用資料庫時間，見 [3.11](#311-audit_client_info新增)。
 * **識別碼**：`account_id` 就是 Keycloak 的 `sub`，不另造內部 ID。`audit_id` 沿用現有的 UUIDv7；其他 UUID 也由應用層或 migration 產生，資料庫不設預設值。
 * **外鍵**：只在 `mercato_iam` 內建立，不設 `ON DELETE CASCADE` 與 `ON UPDATE CASCADE`。其他模組只存 `account_id`，不跨 Schema 建外鍵。
 * **命名**：沿用現有慣例 `pk_`、`fk_`、`uq_`、`chk_`、`idx_`。本文列出的名稱是建議值。
+* **版本**：`accounts.version` 與 `roles.version` 都從 1 開始（沿用 `catalog` 的慣例）。
 * **`NULL` 與 CHECK**：CHECK 遇到 `NULL` 會視為通過，複合外鍵只要有一欄是 `NULL` 也不檢查。因此參與隔離的欄位（`realm_type`、`scope_type`、兩個保留旗標）全部必須是 `NOT NULL`。
 
 ## 二、ERD
@@ -123,6 +123,7 @@ erDiagram
         boolean setup_email_requested
         integer attempt_count
         timestamptz next_attempt_at
+        timestamptz pending_since "可空，已同步時為空"
         varchar_64 lease_owner "可空"
         timestamptz lease_until "可空"
         varchar_512 last_error "可空"
@@ -131,8 +132,8 @@ erDiagram
     keycloak_event_cursors {
         varchar_16 realm_type PK
         varchar_16 stream PK "USER 或 ADMIN"
-        timestamptz last_event_at
-        timestamptz last_success_at
+        timestamptz pulled_until "可空"
+        timestamptz last_success_at "可空"
         varchar_64 lease_owner "可空"
         timestamptz lease_until "可空"
     }
@@ -180,7 +181,7 @@ erDiagram
 | `display_name` | `VARCHAR(128)` | | 顯示用快照。買家註冊時沒有姓名 |
 | `email` | `VARCHAR(256)` | | 顯示用快照，可能過期，不可用來識別帳號 |
 | `anonymized_at` | `TIMESTAMPTZ` | | 完成去識別化的時間 |
-| `version` | `BIGINT` | ✓ | 狀態每次真的改變才加 1 |
+| `version` | `BIGINT` | ✓ | 從 1 開始，狀態每次真的改變才加 1 |
 | `created_at`、`updated_at` | `TIMESTAMPTZ` | ✓ | |
 
 | 約束 | 內容 | 擋下什麼 |
@@ -190,16 +191,18 @@ erDiagram
 | `chk_accounts_realm_type` | `realm_type IN ('BUYER', 'STAFF')` | 未知的 realm |
 | `chk_accounts_status_realm` | `status = 'ACTIVE'`，或 `BUYER` 搭配 `SUSPENDED`、`DEACTIVATED`，或 `STAFF` 搭配 `DISABLED` | 員工被停權、買家被停用，以及 `DELETED` 等未定義的狀態 |
 | `chk_accounts_anonymized_at` | `anonymized_at IS NULL OR status = 'DEACTIVATED'` | 不是 `DEACTIVATED` 卻填了 `anonymized_at` |
-| `chk_accounts_version`（補） | `version >= 1` | 沿用 `catalog` 的慣例，起始值見 [Q2](#七待確認) |
+| `chk_accounts_version` | `version >= 1` | 從 1 開始 |
 
 | 索引 | 服務的查詢 |
 | ----- | ----- |
 | `pk_accounts` | 每次請求授權（[4.1](#41-每次請求授權)）、鎖定帳號列 |
-| `idx_accounts_list (realm_type, status, created_at DESC, account_id)` | 後台帳號清單。同時給 `realmType` 與 `status` 時可直接依序讀取；只給一個條件時仍需排序，見 [Q10](#七待確認) |
+| `idx_accounts_list (realm_type, status, created_at DESC, account_id DESC)` | 後台帳號清單，同時指定 `realmType` 與 `status` |
+| `idx_accounts_realm_created (realm_type, created_at DESC, account_id DESC)` | 後台帳號清單，只指定 `realmType` |
 | `idx_accounts_email_lower (lower(email))` | 後台依 Email **完整比對**，條件必須寫成 `lower(email) = lower(:email)`；不支援部分比對 |
 
+* 帳號清單的 `realmType` 必填，依 `created_at DESC, account_id DESC` 排序。`status` 選填，兩個索引分別對應有填與沒填，都不必另外排序。
 * CHECK 只看得到最後的值，看不到前後狀態。`SUSPENDED` 直接轉 `DEACTIVATED`、或從 `DEACTIVATED` 轉回 `ACTIVE`，要由程式在鎖定帳號列後檢查，不符就回 `409 INVALID_STATUS_TRANSITION`。
-* `anonymized_at` 為空的 `DEACTIVATED` 是合法狀態，代表去識別化尚未完成。
+* `anonymized_at` 為空的 `DEACTIVATED` 是合法狀態，代表去識別化尚未完成。P1 註銷時先轉 `DEACTIVATED`，再把 `email` 與 `display_name` 清成空值並填 `anonymized_at`，不使用含帳號 ID 的假 Email。
 * `email` 不設唯一。唯一性由 Keycloak 保證。
 
 ### 3.2 `sellers`（現況，不變）
@@ -247,8 +250,8 @@ erDiagram
 | `uq_roles_id_realm_scope` | `UNIQUE (role_id, realm_type, scope_type)` | 供 `account_roles` 的複合外鍵參照 |
 | `uq_roles_id_reserved` | `UNIQUE (role_id, allows_reserved)` | 供 `role_permissions` 的複合外鍵參照 |
 | `chk_roles_allows_reserved` | `allows_reserved = (role_code = 'SUPER_ADMIN')` | 其他角色宣稱自己能持有保留權限 |
-| `chk_roles_realm_type`（補） | `realm_type IN ('BUYER', 'STAFF')` | 未知的 realm |
-| `chk_roles_version`（補） | `version >= 1` | |
+| `chk_roles_realm_type` | `realm_type IN ('BUYER', 'STAFF')` | 未知的 realm |
+| `chk_roles_version` | `version >= 1` | |
 
 P0 種子：
 
@@ -256,7 +259,7 @@ P0 種子：
 | ----- | ----- | ----- | :-----: | :-----: |
 | `SUPER_ADMIN` | `STAFF` | `PLATFORM` | ✓ | ✓ |
 | `OPS_ADMIN` | `STAFF` | `PLATFORM` | | |
-| `BUYER` | `BUYER` | `PLATFORM`（[Q3](#七待確認)） | ✓ | |
+| `BUYER` | `BUYER` | `PLATFORM` | ✓ | |
 
 角色數量很少，角色清單直接掃描整張表，不另建索引。
 
@@ -346,6 +349,7 @@ P0 種子：
 | `setup_email_requested` | `BOOLEAN` | ✓ | 要寄設定信 |
 | `attempt_count` | `INTEGER` | ✓ | 連續失敗次數，用來計算退避 |
 | `next_attempt_at` | `TIMESTAMPTZ` | ✓ | 最早可執行的時間 |
+| `pending_since` | `TIMESTAMPTZ` | | 從什麼時候開始等待同步。已同步時為空 |
 | `lease_owner` | `VARCHAR(64)` | | 認領者 |
 | `lease_until` | `TIMESTAMPTZ` | | 租約到期時間 |
 | `last_error` | `VARCHAR(512)` | | 只存錯誤代碼與摘要，不可含 Token、Email 或回應原文 |
@@ -355,17 +359,30 @@ P0 種子：
 | ----- | ----- |
 | `pk_keycloak_sync_tasks` | `(account_id)` |
 | `fk_keycloak_sync_tasks_account` | `account_id` → `accounts` |
-| `chk_keycloak_sync_tasks_version`（補） | `synced_version >= 0 AND requested_version >= synced_version` |
-| `chk_keycloak_sync_tasks_attempt`（補） | `attempt_count >= 0` |
-| `chk_keycloak_sync_tasks_lease`（補） | `(lease_owner IS NULL) = (lease_until IS NULL)` |
+| `chk_keycloak_sync_tasks_version` | `synced_version >= 0 AND requested_version >= synced_version` |
+| `chk_keycloak_sync_tasks_pending` | `(requested_version > synced_version) = (pending_since IS NOT NULL)` |
+| `chk_keycloak_sync_tasks_attempt` | `attempt_count >= 0` |
+| `chk_keycloak_sync_tasks_lease` | `(lease_owner IS NULL) = (lease_until IS NULL)` |
 
 | 索引 | 服務的查詢 |
 | ----- | ----- |
-| `idx_keycloak_sync_tasks_pending (next_attempt_at) WHERE requested_version > synced_version` | worker 撈待同步工作；已完成的列不進索引 |
+| `idx_keycloak_sync_tasks_pending (next_attempt_at) WHERE requested_version > synced_version` | worker 撈待同步工作，以及計算最舊的 `pending_since`；已完成的列不進索引 |
 | `pk_keycloak_sync_tasks` | 異動時更新、帳號詳情的 `keycloakSync` |
 
 * 沒有 `FAILED` 狀態，也沒有次數上限。
-* 「最舊的待同步工作等了多久」目前沒有欄位可以正確計算，見 [Q4](#七待確認)。這會影響 2 分鐘與 5 分鐘的告警，請優先確認。
+* `pending_since` 的規則：
+
+  | 時機 | 處理 |
+  | ----- | ----- |
+  | 從已同步變成待同步 | 寫入現在時間 |
+  | 已在等待，又有新異動 | 保留原值 |
+  | 重試失敗 | 不更新 |
+  | 完成，且沒有新異動 | 清空 |
+  | 完成，但處理期間又有新異動 | 保留原值 |
+  | 租約被接手，`requested_version` 再加 1 | 空的才補上現在時間 |
+
+* 2 分鐘（Warning）與 5 分鐘（Critical）的告警，都以最舊的 `pending_since` 起算。不可用 `updated_at` 或 `next_attempt_at`，兩者每次重試都會更新。
+* `keycloakSync` 也以這張表判斷：沒有資料列或已同步時為 `SYNCED`，待同步時為 `PENDING`，`pending_since` 超過 2 分鐘仍在重試時為 `DELAYED`。
 
 ### 3.9 `keycloak_event_cursors`（新增）
 
@@ -373,19 +390,23 @@ P0 種子：
 | ----- | ----- | :-----: | ----- |
 | `realm_type` | `VARCHAR(16)` | ✓ | `BUYER`、`STAFF` |
 | `stream` | `VARCHAR(16)` | ✓ | `USER`、`ADMIN` |
-| `last_event_at` | `TIMESTAMPTZ` | [Q5](#七待確認) | 游標。下次從這裡減 5 分鐘開始拉 |
-| `last_success_at` | `TIMESTAMPTZ` | [Q5](#七待確認) | 上次整輪成功的時間，超過 10 分鐘告警 |
+| `pulled_until` | `TIMESTAMPTZ` | | 游標：已完整拉取到什麼時間，填該輪查詢的結束時間（`dateTo`）。下次從這裡減 5 分鐘開始拉 |
+| `last_success_at` | `TIMESTAMPTZ` | | 上次整輪成功的時間，超過 10 分鐘告警 |
 | `lease_owner` | `VARCHAR(64)` | | 認領者 |
 | `lease_until` | `TIMESTAMPTZ` | | 租約到期時間 |
 
 | 約束 | 內容 |
 | ----- | ----- |
-| `pk_keycloak_event_cursors` | `(realm_type, stream)`，因此固定最多四列 |
-| `chk_keycloak_event_cursors_realm`（補） | `realm_type IN ('BUYER', 'STAFF')` |
-| `chk_keycloak_event_cursors_stream`（補） | `stream IN ('USER', 'ADMIN')` |
-| `chk_keycloak_event_cursors_lease`（補） | `(lease_owner IS NULL) = (lease_until IS NULL)` |
+| `pk_keycloak_event_cursors` | `(realm_type, stream)` |
+| `chk_keycloak_event_cursors_realm` | `realm_type IN ('BUYER', 'STAFF')` |
+| `chk_keycloak_event_cursors_stream` | `stream IN ('USER', 'ADMIN')` |
+| `chk_keycloak_event_cursors_lease` | `(lease_owner IS NULL) = (lease_until IS NULL)` |
 
-主鍵索引已足夠。
+* migration 先建立四列（兩種 realm × 兩種 stream），`pulled_until` 與 `last_success_at` 都留空。
+* `pulled_until` 為空代表第一次拉取：從 7 天前開始，**不寫**缺口紀錄。
+* `last_success_at` 為空時，停擺告警從程式啟動時間起算。
+* `pulled_until` 不可改填最後一筆事件的時間。staff realm 可能連續 7 天沒有事件，那樣會被誤判為漏拉。
+* 主鍵索引已足夠。
 
 ### 3.10 `audit_logs`（變更）
 
@@ -406,25 +427,30 @@ P0 種子：
 | `trace_id` | `VARCHAR(64)` | | 現況 | |
 | `created_at` | `TIMESTAMPTZ` | ✓ | 現況 | 寫入時間 |
 | `source` | `VARCHAR(16)` | ✓ | **新增** | `DEFAULT 'MERCATO'`；另一個值是 `KEYCLOAK` |
-| `source_event_key` | `VARCHAR(64)` | | **新增** | 去重鍵：`kc_<事件 ID>` 或 `gap:...` |
-| `occurred_at` | `TIMESTAMPTZ` | | **新增** | 事件發生時間。空值時以 `created_at` 代替 |
+| `source_event_key` | `VARCHAR(64)` | | **新增** | 去重鍵：`kc_<事件 ID>` 或 `gap:...`。`MERCATO` 必空，`KEYCLOAK` 必填 |
+| `occurred_at` | `TIMESTAMPTZ` | | **新增** | 事件發生時間。`MERCATO` 必空，`KEYCLOAK` 必填 |
 
 | 約束與保護 | 狀態 | 內容 |
 | ----- | ----- | ----- |
 | `pk_audit_logs` | 現況 | `(audit_id)` |
 | `chk_audit_logs_outcome` | **變更** | `outcome IN ('SUCCESS', 'DENIED', 'FAILED')` |
-| `chk_audit_logs_source`（補） | **新增** | `source IN ('MERCATO', 'KEYCLOAK')`，見 [Q6](#七待確認) |
+| `chk_audit_logs_source` | **新增** | `source IN ('MERCATO', 'KEYCLOAK')` |
+| `chk_audit_logs_source_event` | **新增** | `source = 'KEYCLOAK'` 時，`source_event_key` 與 `occurred_at` 都要有值；`source = 'MERCATO'` 時兩者都為空 |
 | `trg_audit_logs_prevent_mutation`、`trg_audit_logs_prevent_truncate` | 現況 | 擋下 `UPDATE`、`DELETE`、`TRUNCATE`。防不了資料庫超級使用者 |
 
 | 索引 | 狀態 | 服務的查詢 |
 | ----- | ----- | ----- |
-| `idx_audit_logs_created_at (created_at DESC)` | 現況 | 審計清單，依寫入時間由新到舊 |
+| `idx_audit_logs_created_at (created_at DESC)` | 現況 | 依寫入時間查詢。審計清單改用下方的新索引 |
 | `idx_audit_logs_actor_created (actor_id, created_at DESC)` | 現況 | 依操作者查詢 |
 | `idx_audit_logs_resource (resource_type, resource_id, created_at DESC)` | 現況 | 依對象查詢；判斷 `metadata.initialPassword` 時查該帳號先前的 `REGISTER`、`PASSWORD_CHANGED` |
 | `idx_audit_logs_correlation (correlation_id)` | 現況 | 依關聯碼查詢 |
+| `idx_audit_logs_event_time ((COALESCE(occurred_at, created_at)) DESC, audit_id DESC)` | **新增** | 審計清單的時間篩選、排序與游標分頁 |
 | `uq_audit_logs_source_event (source, source_event_key) WHERE source_event_key IS NOT NULL` | **新增** | 唯一，擋下重複的 Keycloak 事件 |
 
-* 既有資料**不能回填**，trigger 會擋 `UPDATE`。`source` 靠預設值補上，`occurred_at` 保持空值。
+* 既有資料**不能回填**，trigger 會擋 `UPDATE`。`source` 靠預設值補上，`occurred_at` 保持空值，符合新的 CHECK。
+* `source` 有預設值 `MERCATO`，寫入 Keycloak 事件時必須明確填 `KEYCLOAK`，漏填會被 CHECK 擋下。
+* `AUDIT_EVENT_GAP` 由我們的程式產生，但 `source` 一律填 `KEYCLOAK`，`occurred_at` 填缺口起點。
+* 命中敏感鍵名時，剔除該欄後照常寫入，並遞增計數、寫 `ERROR`、發告警，不擋下整筆紀錄。
 * `source_event_key` 的唯一索引有條件，`ON CONFLICT` 必須寫出同樣的條件才能對上：
 
   ```sql
@@ -454,26 +480,27 @@ IP 與 User-Agent 是個資，需要到期清除，而 `audit_logs` 永遠不能
 
 | 索引 | 服務的查詢 |
 | ----- | ----- |
-| `idx_audit_client_info_purge_after (purge_after)` | 每日清除：`DELETE ... WHERE purge_after <= :now` |
+| `idx_audit_client_info_purge_after (purge_after)` | 每日清除：`DELETE ... WHERE purge_after <= now()` |
 | `pk_audit_client_info` | 查審計時以 `audit_id` 帶出 IP |
 
 * 外鍵只限制被參照的 `audit_logs`。刪除這張表的列不會動到審計主體，也不會觸發它的 trigger。
 * 資料庫沒有約束能保證 `purge_after` 剛好是 180 天，要由測試把關。
-* 清除每天執行一次，資料實際會留 180 至 181 天，見 [Q7](#七待確認)。
+* 清除每天執行一次，資料最多留 181 天，這是可接受的誤差。查詢審計時不另外過濾 `purge_after`。
+* trigger 與清除 SQL 都用資料庫時間 `now()`，兩邊的判斷才會一致。測試無法靠假時鐘快轉，改為直接寫入 `purge_after` 已過期的資料。
 * 與審計在同一個交易寫入。
 
 ### 3.12 `users_profile`（現況，之後移除）
 
-| 欄位 | 型別 | `NOT NULL` | 對應到 `accounts` |
-| ----- | ----- | :-----: | ----- |
-| `subject_id` | `VARCHAR(128)` | ✓ | `account_id` |
-| `realm` | `VARCHAR(64)` | ✓ | `realm_type`：`mercato-buyer` → `BUYER`，`mercato-staff` → `STAFF` |
-| `display_name` | `VARCHAR(128)` | | 相同 |
-| `email` | `VARCHAR(256)` | | 相同 |
-| `status` | `VARCHAR(24)` | ✓ | 相同，但員工的 `SUSPENDED` → `DISABLED` |
-| `created_at`、`updated_at` | `TIMESTAMPTZ` | ✓ | 相同 |
+| 欄位 | 型別 | `NOT NULL` |
+| ----- | ----- | :-----: |
+| `subject_id` | `VARCHAR(128)` | ✓ |
+| `realm` | `VARCHAR(64)` | ✓ |
+| `display_name` | `VARCHAR(128)` | |
+| `email` | `VARCHAR(256)` | |
+| `status` | `VARCHAR(24)` | ✓ |
+| `created_at`、`updated_at` | `TIMESTAMPTZ` | ✓ |
 
-目前沒有任何 Java 程式讀寫，正常是 0 筆。
+目前沒有任何 Java 程式讀寫，正常是 0 筆，因此**不複製**到 `accounts`。若有任何資料，migration 直接中止，由人處理。
 
 ## 四、主要查詢
 
@@ -497,13 +524,29 @@ WHERE a.account_id = :sub AND a.realm_type = :realmType;
 | 查詢 | 使用的索引 |
 | ----- | ----- |
 | 每次請求授權 | `pk_accounts`、`uq_account_roles_assignment`、`pk_role_permissions` |
-| 後台帳號清單 | `idx_accounts_list` |
+| 後台帳號清單 | 有 `status`：`idx_accounts_list`；沒有：`idx_accounts_realm_created` |
 | 後台依 Email 查詢 | `idx_accounts_email_lower` |
 | `ACTIVE` 的 `SUPER_ADMIN` 人數 | `uq_roles_code`、`idx_account_roles_role_account`、`pk_accounts` |
-| 待同步工作 | `idx_keycloak_sync_tasks_pending` |
-| 審計清單與篩選 | 四個現有的 `idx_audit_logs_*` |
+| 待同步工作、最舊的等待時間 | `idx_keycloak_sync_tasks_pending` |
+| 審計清單、時間篩選與分頁 | `idx_audit_logs_event_time` |
+| 審計依操作者、對象或關聯碼篩選 | 對應的現有索引先縮小範圍，再依事件時間排序 |
 | Keycloak 事件去重 | `uq_audit_logs_source_event` |
 | 清除過期 IP | `idx_audit_client_info_purge_after` |
+
+### 4.3 審計清單分頁
+
+排序、時間篩選與游標都用同一個運算式，寫法必須與索引一致才用得到索引：
+
+```sql
+SELECT ... FROM mercato_iam.audit_logs
+WHERE (COALESCE(occurred_at, created_at), audit_id) < (:cursorTime, :cursorAuditId)
+ORDER BY COALESCE(occurred_at, created_at) DESC, audit_id DESC
+LIMIT :limit;
+```
+
+* 第一頁不帶 `WHERE` 的游標條件。游標要保留微秒，捨去成毫秒會漏掉資料。
+* 較晚拉到的事件會依發生時間插入較舊的位置。已翻過的頁面不會再出現，重新查詢才看得到。
+* 現有的 `AuditLogRepository.findRecent` 依 `created_at` 排序，要一併修改。
 
 ## 五、交易與鎖
 
@@ -582,16 +625,19 @@ COMMIT;
 -- 同一個交易內，帳號列已鎖定、狀態已更新、審計已寫入
 INSERT INTO mercato_iam.keycloak_sync_tasks AS t
     (account_id, requested_version, synced_version, logout_requested,
-     unlock_requested, setup_email_requested, attempt_count, next_attempt_at, updated_at)
-VALUES (:accountId, 1, 0, TRUE, FALSE, FALSE, 0, :now, :now)
+     unlock_requested, setup_email_requested, attempt_count, next_attempt_at,
+     pending_since, updated_at)
+VALUES (:accountId, 1, 0, TRUE, FALSE, FALSE, 0, :now, :now, :now)
 ON CONFLICT (account_id) DO UPDATE SET
     requested_version = t.requested_version + 1,
     logout_requested  = TRUE,
     attempt_count     = 0,
     next_attempt_at   = EXCLUDED.next_attempt_at,
+    pending_since     = COALESCE(t.pending_since, EXCLUDED.pending_since),
     updated_at        = EXCLUDED.updated_at;
 ```
 
+* `pending_since` 用 `COALESCE`：已在等待就保留最早的時間，已同步時才寫入現在時間。
 * 更新時**不清除**其他標記，也不動租約。例如尚未寄出的設定信不會因為停用而消失。
 * 併發停權與解封會在帳號列排隊，後到的依最新狀態判斷。要求轉到目前的狀態視為重複，不加版本、不寫審計，也不寫工作。
 * commit 就是撤權的生效點，不等 Keycloak。
@@ -603,7 +649,7 @@ ON CONFLICT (account_id) DO UPDATE SET
 | 認領 | 短交易 | 選出待同步、`next_attempt_at` 已到、沒有有效租約的列，用 `FOR UPDATE SKIP LOCKED`；寫入 `lease_owner` 與 60 秒租約，記下當時的 `requested_version` 為 V |
 | 執行 | 無交易 | 讀取帳號目前的狀態與標記，再呼叫 Keycloak。單次逾時 5 秒，整筆上限 20 秒 |
 | 完成 | 短交易 | 確認 `lease_owner` 仍是自己，把 `synced_version` 設為 V 並釋放租約 |
-| 失敗 | 短交易 | 確認租約，`attempt_count` 加 1，寫入 `last_error` 與下次時間，釋放租約 |
+| 失敗 | 短交易 | 確認租約，`attempt_count` 加 1，寫入 `last_error` 與下次時間，釋放租約。不更新 `pending_since` |
 
 ```sql
 -- 完成。等號右邊使用更新前的值，標記只在沒有新異動時才清除。
@@ -612,12 +658,22 @@ UPDATE mercato_iam.keycloak_sync_tasks SET
     logout_requested      = logout_requested      AND requested_version > :v,
     unlock_requested      = unlock_requested      AND requested_version > :v,
     setup_email_requested = setup_email_requested AND requested_version > :v,
+    pending_since         = CASE WHEN requested_version > :v THEN pending_since END,
     attempt_count = 0, last_error = NULL,
     lease_owner = NULL, lease_until = NULL, updated_at = :now
 WHERE account_id = :accountId AND lease_owner = :me;
 ```
 
-* 更新 0 列代表租約已被別人接手，自己較晚的 HTTP 可能蓋掉對方的結果。這時把 `requested_version` 加 1，讓它再同步一次。
+* 更新 0 列代表租約已被別人接手，自己較晚的 HTTP 可能蓋掉對方的結果。這時要讓它再同步一次。對方可能已經完成並清空 `pending_since`，所以同樣要用 `COALESCE` 補上：
+
+  ```sql
+  UPDATE mercato_iam.keycloak_sync_tasks SET
+      requested_version = requested_version + 1,
+      pending_since     = COALESCE(pending_since, :now),
+      updated_at        = :now
+  WHERE account_id = :accountId;
+  ```
+
 * `requested_version` 仍大於 V 時，這一列留在待同步索引內，會再次被認領。
 * `lease_owner` 每次認領都要不同，不可只用主機名稱，否則同一個實例的舊執行緒會被誤認為仍持有租約。
 * worker 不鎖 `accounts`，管理交易則是先鎖帳號、再更新工作列，因此兩者不會互相死結。
@@ -631,9 +687,9 @@ WHERE account_id = :accountId AND lease_owner = :me;
 
 ### 5.6 事件拉取與清除
 
-* **事件拉取**：短交易以 `FOR UPDATE SKIP LOCKED` 認領游標列並設定租約，HTTP 期間不持鎖。每頁一個交易，寫入 `audit_logs` 與對應的 `audit_client_info`。整段完成後，確認租約仍屬於自己才推進游標。中途當機就從舊游標重做，由去重鍵擋下重複。
+* **事件拉取**：短交易以 `FOR UPDATE SKIP LOCKED` 認領游標列並設定租約，HTTP 期間不持鎖。每頁一個交易，寫入 `audit_logs` 與對應的 `audit_client_info`。整段完成後，確認租約仍屬於自己才把 `pulled_until` 推進到本輪的 `dateTo`。中途當機就從舊游標重做，由去重鍵擋下重複。
 * **缺口紀錄**：`AUDIT_EVENT_GAP` 與推進游標在同一個交易。
-* **IP 清除**：每天執行，可分批，每批一個交易。重複執行沒有副作用。
+* **IP 清除**：每天執行，可分批，每批一個交易，以資料庫時間判斷是否到期。重複執行沒有副作用。
 
 ## 六、由現況演進
 
@@ -641,8 +697,8 @@ V1、V2 不修改。依設計 [4.4](../design/iam.md#44-由-v2-演進) 的順序
 
 | 步驟 | 內容 | 注意事項 |
 | ----- | ----- | ----- |
-| 1 | 建立新表，寫入種子 | 先 `scope_types`，再 `roles`、`permissions`，最後 `role_permissions` |
-| 2 | 把 `users_profile` 複製到 `accounts` | 對應見 [3.12](#312-users_profile現況之後移除)。正常是 0 筆；有資料時的角色問題見 [Q8](#七待確認) |
+| 1 | 檢查 `users_profile`，有任何資料就中止 | 丟出例外讓整個 migration 回滾，由人處理。不寫複製邏輯 |
+| 2 | 建立新表，寫入種子 | 先 `scope_types`，再 `roles`、`permissions`，最後 `role_permissions`；另建立 `keycloak_event_cursors` 的四列 |
 | 3 | 擴充 `audit_logs`，建立 `audit_client_info` | 只新增欄位與放寬 CHECK，不可用 `UPDATE` 回填 |
 | 4 | 下一個版本以獨立 migration 刪除 `users_profile` | 先確認沒有舊實例 |
 
@@ -664,27 +720,38 @@ V1、V2 不修改。依設計 [4.4](../design/iam.md#44-由-v2-演進) 的順序
 | `audit_client_info` 到期前刪除、`UPDATE`、`TRUNCATE` | 全部被擋；到期後可刪除，`audit_logs` 不變 |
 | 兩個連線同時互相停用 `SUPER_ADMIN` | 只有一邊成功，另一邊算出剩 0 位 |
 | 持有 `SUPER_ADMIN` 角色列的鎖時新增指派 | 同角色被擋住等待，`BUYER` 角色不受影響 |
-| 5.3 的寫入與 5.4 的完成 SQL | 處理期間又有異動時標記保留、仍待同步；完成最新版後才清除標記 |
+| 5.3、5.4 的 SQL 與 `pending_since` | 重複異動保留原值；完成時若有新異動保留，全部同步才清空；完成後被接手的情況會重新補上；版本與 `pending_since` 不一致時被 CHECK 拒絕 |
+| `source` 與 `source_event_key`、`occurred_at` 的組合 | 不符的全部被拒絕，既有資料通過 |
+| 帳號清單兩種篩選、審計清單分頁 | 各自使用對應的索引，沒有額外排序 |
+| `users_profile` 有一筆資料時的中止檢查 | migration 失敗並回滾 |
 
 索引效能、worker 認領與租約接手，以及買家併發建檔不在這次驗證範圍，由實作的整合測試涵蓋。
 
-## 七、待確認
+## 七、審查裁定
 
-以下來源文件互相矛盾或沒有寫清楚，本文不自行決定。Q4、Q5 會影響欄位或告警，建議在寫 V3 之前確認。
+第一版列出的 14 項待確認，已由 Tech Lead 全部裁定，內容都已寫入前面各節。只有「原 Email 能否重新註冊」留給 P1。
 
-| # | 問題 | 影響 | 建議由誰確認 |
+| # | 問題 | 裁定 | 位置 |
 | ----- | ----- | ----- | ----- |
-| Q1 | 標「（補）」的 CHECK 是否採用？設計 4.2 沒有列出，但 4.1 的欄位說明已寫出值域 | 不採用時，錯誤的值只能靠程式擋 | Tech Lead |
-| Q2 | `accounts.version`、`roles.version` 從 0 還是 1 開始？設計沒寫；`catalog` 的慣例是從 1 開始 | API 第一次回傳的 `version`，以及 `chk_*_version` | Tech Lead |
-| Q3 | `BUYER` 角色的 `scope_type` 是否為 `PLATFORM`？設計 7.4 說 `hasAuthority` 只看得到 `PLATFORM`，可推得如此，但沒有明寫；PRD 2.3 則說 `PLATFORM` 適用於平台角色 | 種子資料 | Tech Lead |
-| Q4 | **「最舊的待同步工作超過 2／5 分鐘」要從哪個時間算起？** `keycloak_sync_tasks` 只有 `updated_at` 與 `next_attempt_at`，兩者每次重試都會更新。Keycloak 持續停機時，算出來的等待時間會一直很短，告警不會觸發。是否新增欄位（例如 `pending_since`，從已同步變成待同步時寫入）？ | 欄位、告警是否有效 | Tech Lead、DevOps |
-| Q5 | **`last_event_at` 要推進到哪裡？** 欄位名稱像是最後一筆事件的時間，ADR-0010 只說「推進游標」。若填最後一筆事件的時間，staff realm 連續 7 天沒有事件，就會被誤判為漏拉並發 Critical；若填本輪的 `dateTo` 則不會。另外，第一次拉取前兩個時間欄位要留空，還是由種子給起始值？ | 欄位可否為空、缺口誤報 | Tech Lead |
-| Q6 | `AUDIT_EVENT_GAP` 的 `source` 填 `KEYCLOAK` 還是 `MERCATO`？設計只定義了其他欄位 | 去重鍵包含 `source`，前後不一致會重複寫入 | Tech Lead |
-| Q7 | 180 天是否允許每日排程造成的最多 1 天誤差？若不允許，查詢審計時要一併過濾 `purge_after`。另外，trigger 判斷是否到期若用資料庫時間，會與「時間由應用層 `Clock` 傳入」的規則不同，測試也無法以假時鐘快轉 | 查詢條件、trigger 寫法、QA-20 的測試方式 | Tech Lead、QA |
-| Q8 | `users_profile` 若真的有買家資料，複製到 `accounts` 時要不要同時建立 `BUYER` 指派？設計 5.1 規定帳號已存在就不補角色，不處理的話，這些買家會永久沒有權限 | migration；正常是 0 筆 | Tech Lead |
-| Q9 | 註銷時 `anonymized_at` 的寫入時機與覆寫方式。設計允許先轉 `DEACTIVATED`、完成去識別化後再填；PRD `IAM-FR-008` 寫成同時完成。PRD 舉例的 `deleted_<accountId>@anonymized.local` 仍含帳號識別碼，是否算不可逆？原 Email 能否重新註冊也待決（D9） | P1，P0 的欄位與約束兩種做法都能容納 | PM、Tech Lead |
-| Q10 | 帳號清單的 `realmType` 是否必填？Email 是完整比對還是部分比對（UI Spec Q-11 也未定）？ | 現有索引在沒有 `realm_type` 或做部分比對時幫助有限 | PM、Tech Lead |
-| Q11 | 審計清單以 `created_at` 還是 `COALESCE(occurred_at, created_at)` 排序、篩選與分頁？設計只寫「補游標分頁與時間篩選」；拉取的事件兩者約差 30 秒，補拉時可能差數天 | 後者需要新的運算式索引；設計 4.3 沒有列出 | Tech Lead |
-| Q12 | 命中敏感鍵名時，是剔除該欄後照常寫入（設計第六節），還是阻擋整筆寫入（維運基線 `IAM-NFR-002`）？ | 後者會讓業務交易一併回滾 | Tech Lead、DevOps |
-| Q13 | 帳號沒有 `keycloak_sync_tasks` 列時（例如剛建檔的買家），API 的 `keycloakSync` 回 `SYNCED` 還是空值？ | API 回應；不影響資料表 | Tech Lead |
-| Q14 | `reason` 上限：設計與 PRD 是 5 至 500 字，UI Spec 仍寫 512 字、下限提案為 1。本文保留現有的 `VARCHAR(512)`，兩者都放得下 | UI Spec 需要同步，資料庫不變 | UI/UX、PM |
+| Q1 | 本文補上的 CHECK 是否採用 | 全部採用 | [第三節](#三資料表) |
+| Q2 | `version` 的起始值 | 從 1 開始 | [1.3](#13-共同規則) |
+| Q3 | `BUYER` 角色的範圍類型 | `PLATFORM` | [3.4](#34-roles新增) |
+| Q4 | 待同步工作的等待時間從何時算起 | 新增 `pending_since` 與對應的 CHECK，兩個告警都由此起算 | [3.8](#38-keycloak_sync_tasks新增)、[5.3](#53-停權與撤銷任務)、[5.4](#54-worker-的短交易) |
+| Q5 | 事件游標推進到哪裡 | 記本輪的 `dateTo`，欄位改名為 `pulled_until`。migration 建立四列且時間留空；第一次從 7 天前拉，不寫缺口紀錄；`last_success_at` 為空時從程式啟動時間起算 | [3.9](#39-keycloak_event_cursors新增) |
+| Q6 | `AUDIT_EVENT_GAP` 的 `source` | `KEYCLOAK`，並加 CHECK 約束來源與兩個事件欄位的關係 | [3.10](#310-audit_logs變更) |
+| Q7 | 180 天的誤差與到期判斷的時間來源 | 接受最多 181 天，查詢不另過濾；trigger 與清除 SQL 用資料庫時間；測試改用已到期的資料 | [3.11](#311-audit_client_info新增) |
+| Q8 | `users_profile` 有資料時怎麼處理 | 不複製，有任何資料就中止 migration | [3.12](#312-users_profile現況之後移除) |
+| Q9 | 註銷與去識別化 | P0 不變。P1 先轉 `DEACTIVATED`，再把 Email 與姓名清成空值，不用含帳號 ID 的假 Email。**原 Email 能否重新註冊仍待 P1 決定** | [3.1](#31-accounts新增) |
+| Q10 | 帳號清單的篩選 | `realmType` 必填，Email 完整比對 | [3.1](#31-accounts新增) |
+| Q11 | 審計清單的時間依據 | 排序、篩選與游標都用 `COALESCE(occurred_at, created_at)`，再比 `audit_id`，並新增運算式索引 | [3.10](#310-audit_logs變更)、[4.3](#43-審計清單分頁) |
+| Q12 | 命中敏感鍵名 | 剔除該欄後照常寫入，並計數、寫 `ERROR`、發告警 | [3.10](#310-audit_logs變更) |
+| Q13 | 沒有同步工作列時的 `keycloakSync` | `SYNCED` | [3.8](#38-keycloak_sync_tasks新增) |
+| Q14 | `reason` 的欄位長度 | 維持 `VARCHAR(512)` | [3.10](#310-audit_logs變更) |
+
+審查另外裁定：新增 `idx_accounts_realm_created`，`idx_accounts_list` 的 `account_id` 改為 `DESC`。
+
+以下文件的文字與裁定不同，不在本 PR 修改，需另行同步：
+
+* PRD `IAM-FR-008`：去識別化的範例仍是 `deleted_<accountId>@anonymized.local`（Q9）。
+* 維運基線 `IAM-NFR-002`：仍寫「遇違規資料阻擋寫入」（Q12）。
+* UI Spec：`reason` 上限仍是 512 字，下限提案為 1；API 規則是 5 至 500 字（Q14）。
