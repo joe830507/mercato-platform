@@ -6,11 +6,11 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 import org.testcontainers.utility.DockerImageName;
 
 /**
- * Shared Testcontainers PostgreSQL 16 and Redis 7 container definitions for integration tests.
+ * Shared Testcontainers PostgreSQL 18.7 and Redis 7 container definitions for integration tests.
  */
 public final class MercatoContainers {
 
-    private static final DockerImageName POSTGRES_IMAGE = DockerImageName.parse("postgres:16-alpine");
+    private static final DockerImageName POSTGRES_IMAGE = DockerImageName.parse("postgres:18.7-alpine");
     private static final DockerImageName REDIS_IMAGE = DockerImageName.parse("redis:7-alpine");
 
     private MercatoContainers() {

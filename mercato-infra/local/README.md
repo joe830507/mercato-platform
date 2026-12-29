@@ -3,12 +3,24 @@
 One-command local Docker Compose stack for P0a development.
 
 Included services (per `docs/mercato.md` Section 5):
-- **PostgreSQL 16** (`postgres:16-alpine`) — primary database (schema-per-module)
+- **PostgreSQL 18.7** (`postgres:18.7-alpine`) — primary database (schema-per-module)
 - **Redis 7** (`redis:7-alpine`) — rate limiting & short sold-out cache
 - **Keycloak 26.8.4** (`start-dev`), Mailpit and Prometheus for local IAM
 - **Grafana LGTM** (`grafana/otel-lgtm:0.44.0`) — OpenTelemetry Collector + Grafana / Tempo / Loki / Mimir
 
 > OpenSearch (P0b) and Kafka/Redpanda (P2) are intentionally excluded from P0a. All host ports are bound to `127.0.0.1` (localhost-only).
+
+## PostgreSQL 18 upgrade
+
+With the default project name, PostgreSQL 18 starts with a new, empty volume
+(`mercato-local_mercato-postgres-18-data`). Existing PostgreSQL 16 data stays in
+`mercato-local_mercato-postgres-data`. Compose does not migrate it automatically.
+Keep the old volume separate. If you need its data, use a PostgreSQL 16 instance
+to export it and restore the dump into PostgreSQL 18.
+
+The [official image](https://github.com/docker-library/docs/blob/master/postgres/README.md#pgdata)
+mounts the volume at `/var/lib/postgresql` and sets `PGDATA` to
+`/var/lib/postgresql/18/docker`.
 
 ## Default Ports & Local-Only Credentials
 

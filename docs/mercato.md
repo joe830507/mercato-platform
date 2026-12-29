@@ -85,7 +85,7 @@ github.com/mercato-platform/
 | **語言與框架** | Java 25 LTS＋Spring Boot 4.2.x、Maven 多模組 | 相容性以實際建置與測試通過為準 |
 | **JSON** | Jackson 3（`tools.jackson.*`） | 用 `dependency:tree` 攔截 2.x 的 `jackson-databind` 與 `jackson-core`；`jackson-annotations` 為官方沿用，不在此限 |
 | **模組邊界** | Spring Modulith＋ArchUnit | 違規時 CI 失敗 |
-| **資料庫** | PostgreSQL 16+＋Flyway | 每個模組有獨立 Schema 與 migration 路徑 |
+| **資料庫** | PostgreSQL 18.7＋Flyway | 每個模組有獨立 Schema 與 migration 路徑 |
 | **搜尋** | P0a：PostgreSQL 索引；P0b：OpenSearch | 兩者以同一份資料集比較，寫入 ADR-0006 |
 | **快取** | Redis | 只做限流與售罄短快取（短快取等 P0b 壓測後決定） |
 | **身份驗證** | Keycloak | 買家與員工分開管理 |

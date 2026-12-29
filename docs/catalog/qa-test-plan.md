@@ -7,7 +7,7 @@
 | 階段 | 環境與資料 | 執行與門檻 |
 |---|---|---|
 | 文件核對 | 對照 [PRD §三、四、七](prd-srs.md)、[設計 §十二](../design/catalog-search.md)、[ADR-0011](../adr/ADR-0011-product-aggregate-boundary.md)、[OpenAPI](../api/catalog-search-openapi.yaml)、[DB 設計](db-schema.md)、[UI 規格](ui-spec.md)、[mercato.md](../mercato.md) | 核對 10 條 FR、5 條 NFR 及其子條件，每個案例可回查來源。規格差異列於末節。 |
-| P0a 整合 | 隔離的 PostgreSQL 16、正式 Flyway、候選版模組與 HTTP 服務、Outbox／Inbox、IAM 與庫存；兩條獨立交易連線、可控時鐘、可暫停的 Relay。使用固定自營賣家、三層分類及另一空葉、單／多 SKU、不同權限測試帳號。 | 執行 CAT-QA-01～20、23 的當期部分；單核對 SQL 草稿或 mock 無法驗收 DB、鎖與交易。硬性預期逐項符合，正常同步 5 秒內；失敗附缺陷與重驗證據。 |
+| P0a 整合 | 隔離的 PostgreSQL 18.7、正式 Flyway、候選版模組與 HTTP 服務、Outbox／Inbox、IAM 與庫存；兩條獨立交易連線、可控時鐘、可暫停的 Relay。使用固定自營賣家、三層分類及另一空葉、單／多 SKU、不同權限測試帳號。 | 執行 CAT-QA-01～20、23 的當期部分；單核對 SQL 草稿或 mock 無法驗收 DB、鎖與交易。硬性預期逐項符合，正常同步 5 秒內；失敗附缺陷與重驗證據。 |
 | P0b | PostgreSQL 對照組、OpenSearch、相同資料與買家用戶端 | CAT-QA-22 完成百萬規格與契約驗證。 |
 | P1／P2 | Nuxt／React、可控 CDN／ISR 與 Webhook、測試物件儲存及分賣家帳號 | 於 UI 交付時補跑畫面部分；CAT-QA-21 量測 HTML 與回源，P1 驗事件清除。CAT-QA-24 依實際交付階段驗收。 |
 
@@ -149,7 +149,7 @@
 
 ### CAT-QA-17 正式 migration 與 spec_key
 
-- **前提與步驟**　在 PG16 先套原 V1/V2；分空庫與合法非空資料（分別覆蓋 category／product／sku 有列）執行交付的 Flyway V3。空庫升級後由正式 Java 寫 SKU，再用 SQL 查 spec_key，與 DB 設計 §3.3 兩組固定向量及獨立以 UTF-8 標準化序列求出的 SQL 對照值逐字比對。另測屬性換序、全半形、Unicode 空白、非 BMP、含冒號、空規格與滿 5 組。
+- **前提與步驟**　在 PG18 先套原 V1/V2；分空庫與合法非空資料（分別覆蓋 category／product／sku 有列）執行交付的 Flyway V3。空庫升級後由正式 Java 寫 SKU，再用 SQL 查 spec_key，與 DB 設計 §3.3 兩組固定向量及獨立以 UTF-8 標準化序列求出的 SQL 對照值逐字比對。另測屬性換序、全半形、Unicode 空白、非 BMP、含冒號、空規格與滿 5 組。
 - **預期**　任一舊表非空即中止、回滾、保留資料並提示重設，無回填。空庫建約束與 product_image；search V3 清讀模型建 category_index。Java 按 trim→NFKC→Locale.ROOT 小寫→NFKC→空白收斂→trim、依名稱 code point 排序、以 code point 長度前綴序列化，64 位小寫 SHA-256 與 SQL 讀值／向量一致。DB 不自算正規化鍵；重複 (product_id,spec_key)、跨賣家 SKU 均被 DB 約束拒絕。
 - **可查證據**　實際 migration 檔名及 checksum、Flyway history、升級前後列數、Java 原始向量／序列／SQL 實存值與唯一約束結果。空屬性的預期值為 `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855`；尺寸 L、顏色黑的序列 `2:尺寸1:l2:顏色1:黑` 對應 `47348feb4770060eaf09fee86978fe0971fdc59a9e4bbd2025f3c97e88708a1b`。
 

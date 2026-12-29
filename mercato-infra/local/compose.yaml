@@ -1,7 +1,7 @@
 name: mercato-local
 
 # P0a local infrastructure stack ONLY:
-# - PostgreSQL 16+
+# - PostgreSQL 18.7
 # - Redis
 # - Keycloak (dev mode)
 # - Grafana LGTM (OpenTelemetry Collector + Grafana/Tempo/Loki/Mimir)
@@ -11,7 +11,7 @@ name: mercato-local
 
 services:
   postgres:
-    image: postgres:16-alpine
+    image: postgres:18.7-alpine
     container_name: mercato-postgres
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-mercato}
@@ -20,7 +20,7 @@ services:
     ports:
       - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
     volumes:
-      - mercato-postgres-data:/var/lib/postgresql/data
+      - mercato-postgres-18-data:/var/lib/postgresql
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-mercato} -d ${POSTGRES_DB:-mercato}"]
       interval: 5s
@@ -93,6 +93,6 @@ services:
       start_period: 15s
 
 volumes:
-  mercato-postgres-data:
+  mercato-postgres-18-data:
   mercato-redis-data:
   mercato-keycloak-data:

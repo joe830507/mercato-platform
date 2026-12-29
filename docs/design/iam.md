@@ -3,6 +3,7 @@
 > **依據**：[IAM PRD & SRS](../iam/prd-srs.md)（以下簡稱 PRD）與 [`mercato.md`](../mercato.md)。需求內容不在此重抄，只寫怎麼做。
 > **狀態**：草案。架構取捨見 [ADR-0008](../adr/ADR-0008-identity-and-authorization-boundary.md)、[ADR-0009](../adr/ADR-0009-immediate-revocation-and-keycloak-sync.md)、[ADR-0010](../adr/ADR-0010-login-event-auditing.md)。
 > **查證基準**：Keycloak 以升級目標 **26.8.4** 為準（compose 目前仍是 26.1，見 [D18](#十需求差異與決定)）；PostgreSQL 是 16（實測 16.15）。標「實測」的行為在 2026-12-29 以這兩個版本的容器驗證；標「待驗證」的尚未確認。
+> **版本更新**：本機 Compose 與 Testcontainers 已升級至 PostgreSQL 18.7。下列 16.15 實測紀錄保留原測試版本。
 
 ## 一、範圍、現況與差距
 
@@ -239,7 +240,7 @@ erDiagram
 | `account_roles` | FK `(role_id, realm_type, scope_type)` → `roles` | 同時擋範圍類型不符 |
 | `account_roles` | CHECK `(scope_type = 'PLATFORM') = (scope_id IS NULL)` | `PLATFORM` 必空，其他類型必填；新增類型不用改 |
 | `account_roles` | `seller_id` 為 `GENERATED ALWAYS AS (CASE WHEN scope_type = 'SELLER' THEN scope_id END) STORED`，並有 FK → `sellers` | 補回 `SELLER` 範圍的完整性 |
-| `account_roles` | `UNIQUE NULLS NOT DISTINCT (account_id, role_id, scope_id)` | 空值也視為相同，擋下重複指派（[PostgreSQL 15 起支援](https://www.postgresql.org/docs/16/sql-createtable.html)） |
+| `account_roles` | `UNIQUE NULLS NOT DISTINCT (account_id, role_id, scope_id)` | 空值也視為相同，擋下重複指派（[PostgreSQL 15 起支援](https://www.postgresql.org/docs/18/sql-createtable.html)） |
 | `accounts`、`roles` | CHECK `version >= 1`；`roles.realm_type` 為 `BUYER` 或 `STAFF` | |
 | `keycloak_sync_tasks` | CHECK `(requested_version > synced_version) = (pending_since IS NOT NULL)` | 待同步時一定有起算時間，已同步時一定為空 |
 | `keycloak_sync_tasks` | CHECK `synced_version >= 0 AND requested_version >= synced_version`、`attempt_count >= 0` | |
