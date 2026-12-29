@@ -1,5 +1,7 @@
 package io.github.joe830507.mercato.arch;
 
+import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.classes;
+import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.noClasses;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -38,6 +40,20 @@ class ModuleArchitectureTest {
                             ModuleBoundaryRules.BASE_PACKAGE, targetModule)
                     .check(PRODUCTION_CLASSES);
         }
+    }
+
+    @Test
+    void generatedJooqClassesAreOnlyUsedByTheirOwnModule() {
+        for (String module : DISCOVERED_DOMAIN_MODULES) {
+            String modulePackage = ModuleBoundaryRules.BASE_PACKAGE + "." + module;
+            noClasses().that().resideOutsideOfPackage(modulePackage + ".internal..")
+                    .should().dependOnClassesThat().resideInAPackage(modulePackage + ".internal.jooq..")
+                    .check(PRODUCTION_CLASSES);
+        }
+        // jOOQ classes elsewhere would escape the rule above.
+        classes().that().areAssignableTo("org.jooq.Table").or().areAssignableTo("org.jooq.Record")
+                .should().resideInAPackage(ModuleBoundaryRules.BASE_PACKAGE + ".*.internal.jooq..")
+                .check(PRODUCTION_CLASSES);
     }
 
     @Test
