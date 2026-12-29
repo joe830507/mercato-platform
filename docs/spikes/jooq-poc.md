@@ -62,12 +62,13 @@
 
 結果相同：20 種篩選組合（`bothQueriesReturnTheSameForEveryCombinationOfFilters`，2 萬個商品）。執行計畫節點相同，都用到 `uq_sku_position`，有分類時也用到 `idx_product_category`（`plansMatchAndUseTheExpectedIndexes`）。不篩選時兩份都要全表掃描再排序，因為 V2 沒有 `(created_at DESC, product_id)` 索引，與 jOOQ 無關。
 
-jOOQ（33 行）：
+jOOQ（34 行）：
 
 ```java
 List<AdminProductListItem> list(AdminProductListItem.Filter filter, int pageSize) {
     return listQuery(filter, pageSize).fetch(mapping(AdminProductListItem::new));
 }
+ResultQuery<Record8<String, String, ProductStatus, String, Instant, Integer, Long, Long>>
         listQuery(AdminProductListItem.Filter filter, int pageSize) {
     var where = noCondition();
     if (filter.status() != null) {
