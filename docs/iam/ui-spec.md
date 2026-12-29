@@ -960,7 +960,10 @@ QR Code 需有替代文字並提供設定金鑰，讓無法掃描的人也能完
 ------------------------------------------------------------------
   權限點                        SUPER_ADMIN（唯讀）  OPS_ADMIN
   ----------------------------------------------------------------
+  catalog:product:read                [x]              [x]
   catalog:product:write               [x]              [x]
+  catalog:product:publish             [x]              [x]
+  catalog:category:write              [x]              [x]
   order:ship                          [x]              [x]
   outbox:event:replay                 [x]              [ ]
   iam:role:manage                     [x]              [ ]

@@ -764,11 +764,11 @@ LIMIT :size_plus_one
 * `mercato.md` 第 4 項「不需登入的路徑」少了 `GET /api/v1/inventory/availability`；第七節 topic 表的 `mercato.catalog.events.v1` 只寫 `productId`，分類事件用分類 ID。
 * `iam-openapi.yaml` 的 `OPS_ADMIN` 回應範例、`docs/iam` 的資料庫與 UI 文件，還沒有三個新權限點。
 
-### B. 待 James／owner 決定
+### B. 已由 owner 決定
 
-| # | 問題 | 建議 |
+| # | 問題 | 決定 |
 | ----- | ----- | ----- |
-| B1 【待確認】 | 可以用品牌篩選，但沒有任何地方列出品牌，買家不知道能選什麼 | P0 只做「點商品卡或詳情頁的品牌名稱，看同品牌商品」，不提供品牌清單；有需要再加查詢 API |
+| B1 【已決定】 | 可以用品牌篩選，但沒有任何地方列出品牌，買家不知道能選什麼 | P0 僅支援「點商品卡或詳情頁的品牌名稱，看同品牌商品」，P0 不提供品牌清單 API；後續有需要再另行評估新增 |
 
 ## 十二、下一步
 

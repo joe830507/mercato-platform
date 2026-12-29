@@ -323,7 +323,7 @@ mercato-core/
 
 | Kafka Topic | Partition Key | 發布者 | 消費者（跨階段） | 
 | ----- | ----- | ----- | ----- | 
-| `mercato.catalog.events.v1` | `productId` | `catalog` | `search`、P1 `storefront`（快取失效） | 
+| `mercato.catalog.events.v1` | `productId`（分類事件用分類 ID） | `catalog` | `search`、P1 `storefront`（快取失效） |
 | `mercato.order.events.v1` | `checkoutId` | `ordering` | `cart`、`payment`、**P3 以後：`mercato-notifier-go`、`mercato-chat`、`mercato-risk-py`** | 
 | `mercato.inventory.commands.v1` | `checkoutId` | `ordering` | `inventory` | 
 | `mercato.payment.events.v1` | `checkoutId` | `payment` | `ordering`、**P3 以後：`mercato-notifier-go`** | 
@@ -483,7 +483,7 @@ CREATE TABLE mercato_outbox.processed_events (
 **第 4 項：登入與權限**
 
 * 買家與員工使用 Keycloak 的兩個獨立 realm。沒登入或 token 無效回 `401`；用另一個 realm 的有效 token 或角色不足回 `403`。
-* 不需登入的路徑只有 `GET /api/v1/products/**`、`GET /api/v1/search/**` 與 `/actuator/health/**`；API 文件只在本機公開。未設定規則的路徑預設拒絕。
+* 不需登入的路徑只有 `GET /api/v1/products/**`、`GET /api/v1/search/**`、`GET /api/v1/inventory/availability` 與 `/actuator/health/**`；API 文件只在本機公開。未設定規則的路徑預設拒絕。
 * 要檢查 token 的簽發者與 `audience`。Access token 有效 270 秒，容許 30 秒的時鐘誤差（合計最長 5 分鐘）。停用帳號或收回角色改為**即時生效**（透過每次受保護 API 請求查核 `mercato_iam` 狀態與權限；註：此行為於 `docs/design/iam.md` 第八節**過渡步驟 4** 將授權來源切換為 `database` 後正式生效，過渡期前仍最慢於 Access Token 到期時生效）。沒有金鑰可驗證時回 `503`，不可放行。
 * 買家只能存取自己的資料；存取別人的資源回 `404`，不透露是否存在。本項先用測試用路徑驗證，第 7 項再用訂單查詢 API 驗證。
 * 員工角色演進為 `SUPER_ADMIN`（原 `ADMIN`；最高管理與 IAM 權限，含 5 項保留權限、檢視審計日誌與重送事件）與 `OPS_ADMIN`（原 `OPERATOR`；日常營運，不可重送事件、不可檢視審計日誌）。後端授權一律採**資料驅動權限點（Permission）檢查**，不在業務邏輯中寫死角色名稱；`OPS_ADMIN` 的其他營運權限在第 11 項驗收。
