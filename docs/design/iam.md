@@ -484,6 +484,7 @@ sequenceDiagram
 * 不可改成「刪掉殘留再重建」：另一位管理員可能剛建立它、正要寫入資料庫。
 * 兩位管理員同時開同一個 Email 時，後寫入的一方違反 `accounts` 主鍵，回 `409 ACCOUNT_ALREADY_EXISTS`。
 * 設定連結預設 12 小時有效，完成後不能再用（實測再開回 `400`）。過期用「重寄設定信」API。
+* 重寄前由 worker 先查 Keycloak 上的憑證：密碼與 TOTP 都有就不寄，直接視為完成；只缺一項就只要求補那一項，避免已設定好的憑證被要求重設。API 不等查詢結果，一律回 `202`。因此前端可以對所有 `ACTIVE` 的員工顯示「重寄設定信」，不必先知道是否已完成設定。
 * 強制 TOTP 不能只靠設定信：staff realm 的 Browser flow 要把 OTP 設為 `REQUIRED`，沒有綁定的人登入時會被要求綁定（[官方說明](https://www.keycloak.org/docs/26.8.4/server_admin/#_authentication-flows)）。
 
 ### 5.5 Bootstrap
@@ -577,6 +578,20 @@ P0 使用 Keycloak 頁面加後端 API，不做自製 SPA。Keycloak theme 只�
 * **`before_state`、`after_state` 白名單**：`status`、`roleCode`、`scopeType`、`scopeId`、`permissionCodes`、`version`。不放 Email、姓名。登入、登出等沒有異動資料的事件，兩欄都為空。`reason` 由人輸入，API 文件要註明不可填個資，P1 的畫面也要提示。
 * **IP 與 User-Agent 分表**：`audit_logs` 永遠不能刪改，個資一旦寫入就無法到期清除。分表後審計主體保持不可變，過期只刪個資。該表的 trigger 擋 `UPDATE`、`TRUNCATE`，以及 `purge_after` 之前的 `DELETE`。`purge_after` 為寫入後 180 天，由每日排程清除。
 * **操作者**（mercato 自己的操作）：`actor_role` 填主要角色代碼，有 `SUPER_ADMIN` 就填它，否則取字母順序第一個；全部角色放 `metadata.actorRoles`。系統操作三個 `actor_*` 欄位都填 `SYSTEM`。舊紀錄的 `ADMIN`、`OPERATOR` 保持原樣。
+* **`action` 名稱**：沿用 `OUTBOX_EVENT_REPLAY` 的寫法。業務檢查被拒時使用同一個名稱，以 `outcome` 區分；沒有權限點、還沒進入操作就被擋下的，維持現有的 `HTTP_ACCESS_DENIED`。
+
+  | 操作 | `action` |
+  | ----- | ----- |
+  | 開帳 | `STAFF_ACCOUNT_CREATE` |
+  | 重寄設定信 | `SETUP_EMAIL_RESEND` |
+  | 停用、啟用員工 | `ACCOUNT_DISABLE`、`ACCOUNT_ENABLE` |
+  | 停權、解封買家 | `ACCOUNT_SUSPEND`、`ACCOUNT_UNSUSPEND` |
+  | 解除鎖定 | `ACCOUNT_UNLOCK` |
+  | 登出所有裝置 | `SESSIONS_REVOKE_ALL` |
+  | 指派、移除角色 | `ROLE_ASSIGN`、`ROLE_REVOKE` |
+  | 建立角色、修改角色權限 | `ROLE_CREATE`、`ROLE_PERMISSIONS_REPLACE` |
+
+* **查詢**：排序、`from`（含）／`to`（不含）篩選與游標都用同一個時間 `COALESCE(occurred_at, created_at)`，由新到舊，同時間再比 `audit_id`。`before_state`、`after_state`、`metadata` 以 JSON 物件回傳，不是字串；IP 與 User-Agent 不經 API 提供。
 
 ### 登入類事件
 
@@ -663,29 +678,29 @@ P0 使用 Keycloak 頁面加後端 API，不做自製 SPA。Keycloak theme 只�
 
 ### 7.2 API 邊界
 
-所有方法都需登入。`reason` 去除前後空白後須為 5 至 500 字（以 Unicode 字元計），不符就回 `400 INVALID_REQUEST`，不可截斷後接受。清單分頁規則同 `mercato.md` 第 5 項。
+所有方法都需登入。`reason` 去除前後空白後須為 5 至 500 字（以 Unicode 字元計），不符就回 `400 INVALID_REQUEST`，不可截斷後接受。清單分頁規則同 `mercato.md` 第 5 項，回應為 `items`、`nextCursor`、`hasMore`。請求與回應的完整定義見 [OpenAPI](../api/iam-openapi.yaml)。
 
 **由 Keycloak 頁面提供，mercato 沒有對應 API**：註冊、Email 驗證與重寄、登入、忘記密碼、改密碼、綁定 MFA、登出目前裝置。
 
 | 方法與路徑 | 權限點 | 重要欄位 | 成功 | 特有錯誤 |
 | ----- | ----- | ----- | :-----: | ----- |
-| `GET /api/v1/me`（既有） | `iam:self:read` | `accountId`、`realm`、`roles`、`permissions` | 200 | |
+| `GET /api/v1/me`（既有） | `iam:self:read` | `accountId`（取代現有的 `subjectId`）、`displayName`（可為空）、`realm`、`roles`、`permissions` | 200 | |
 | `POST /api/v1/me/sessions/revoke-all` | `iam:self:revoke_sessions` | | 202 | |
 | `GET /api/v1/admin/me` | `iam:self:read` | 同 `/me`，供 P1 後台決定顯示哪些功能 | 200 | |
 | `POST /api/v1/admin/me/sessions/revoke-all` | `iam:self:revoke_sessions` | | 202 | |
-| `GET /api/v1/admin/iam/accounts` | `iam:account:read` | 篩選 `realmType`、`status`、`email` | 200 | |
+| `GET /api/v1/admin/iam/accounts` | `iam:account:read` | `realmType`（必填）；篩選 `status`、`email` | 200 | |
 | `GET /api/v1/admin/iam/accounts/{accountId}` | `iam:account:read` | 狀態、角色指派、`version`、`keycloakSync` | 200 | |
 | `POST /api/v1/admin/iam/staff-accounts` | `iam:account:create`＋`iam:role:manage` | `email`、`displayName`、`roles[]`、`reason` | 201 | `ACCOUNT_ALREADY_EXISTS` |
-| `POST /api/v1/admin/iam/accounts/{accountId}/setup-email` | `iam:account:create` | `reason`；只限員工 | 202 | |
-| `POST /api/v1/admin/iam/accounts/{accountId}/disable`、`/enable` | `iam:account:disable` | `reason`；只限員工 | 200 | `LAST_SUPER_ADMIN`、`INVALID_STATUS_TRANSITION` |
+| `POST /api/v1/admin/iam/accounts/{accountId}/setup-email` | `iam:account:create` | `reason`；只限員工 | 202 | `INVALID_STATUS_TRANSITION` |
+| `POST /api/v1/admin/iam/accounts/{accountId}/disable`、`/enable` | `iam:account:disable` | `reason`；只限員工 | 200 | `LAST_SUPER_ADMIN`（只有停用）、`INVALID_STATUS_TRANSITION` |
 | `POST /api/v1/admin/iam/accounts/{accountId}/suspend`、`/unsuspend` | `iam:account:suspend` | `reason`；只限買家 | 200 | `INVALID_STATUS_TRANSITION` |
-| `POST /api/v1/admin/iam/accounts/{accountId}/unlock` | `iam:account:unlock` | `reason`；解除暴力破解鎖定 | 202 | |
-| `POST /api/v1/admin/iam/accounts/{accountId}/roles` | `iam:role:manage` | `roleId`、`scopeType`、`scopeId`、`reason`；只限員工 | 201 | `SELF_ROLE_CHANGE_FORBIDDEN` |
-| `POST /api/v1/admin/iam/accounts/{accountId}/roles/{assignmentId}/revoke` | `iam:role:manage` | `reason` | 200 | `SELF_ROLE_CHANGE_FORBIDDEN`、`LAST_SUPER_ADMIN` |
+| `POST /api/v1/admin/iam/accounts/{accountId}/unlock` | `iam:account:unlock` | `reason`；解除暴力破解鎖定 | 202 | `INVALID_STATUS_TRANSITION` |
+| `POST /api/v1/admin/iam/accounts/{accountId}/roles` | `iam:role:manage` | `roleId`、`scopeType`、`scopeId`、`reason`；只限員工 | 201 | `SELF_ROLE_CHANGE_FORBIDDEN`、`INVALID_STATUS_TRANSITION` |
+| `POST /api/v1/admin/iam/accounts/{accountId}/roles/{assignmentId}/revoke` | `iam:role:manage` | `reason` | 200 | `SELF_ROLE_CHANGE_FORBIDDEN`、`LAST_SUPER_ADMIN`、`INVALID_STATUS_TRANSITION` |
 | `GET /api/v1/admin/iam/roles`、`/permissions` | `iam:role:read` | 角色含權限點與 `version`；權限點含 `reserved` | 200 | |
 | `POST /api/v1/admin/iam/roles` | `iam:role:manage` | `roleCode`、`displayName`、`permissionCodes[]`、`reason` | 201 | `ROLE_CODE_EXISTS`、`RESERVED_PERMISSION` |
-| `PUT /api/v1/admin/iam/roles/{roleId}/permissions` | `iam:role:manage` | 完整的 `permissionCodes[]`、`expectedVersion`、`reason` | 200 | `SELF_ROLE_CHANGE_FORBIDDEN`、`SYSTEM_ROLE_IMMUTABLE`、`VERSION_CONFLICT`、`RESERVED_PERMISSION` |
-| `GET /api/v1/admin/audit-logs`（既有） | `audit:log:read` | 補游標分頁與時間篩選 | 200 | |
+| `PUT /api/v1/admin/iam/roles/{roleId}/permissions` | `iam:role:manage` | 完整的 `permissionCodes[]`、`expectedVersion`、`reason` | 200 | `SELF_ROLE_CHANGE_FORBIDDEN`、`SYSTEM_ROLE_IMMUTABLE`、`RESERVED_PERMISSION`、`VERSION_CONFLICT` |
+| `GET /api/v1/admin/audit-logs`（既有） | `audit:log:read` | 補游標分頁與 `from`、`to` 時間篩選，見[第六節](#六審計) | 200 | |
 | `GET /api/v1/admin/outbox/events`（既有） | `outbox:event:read` | 行為不變 | 200 | |
 | `POST /api/v1/admin/outbox/{eventId}/replay`（既有） | `outbox:event:replay` | 行為不變 | 200 | `EVENT_NOT_FAILED` |
 | `POST /api/v1/me/deactivation`（P1） | P1 決定 | 二次確認方式 P1 決定 | P1 | `UNFINISHED_ORDERS` |
@@ -694,26 +709,44 @@ P0 使用 Keycloak 頁面加後端 API，不做自製 SPA。Keycloak theme 只�
 
 移除角色用 `POST .../revoke` 而不是 `DELETE`，因為必須帶 `reason`，而 `DELETE` 的請求內容不保證會被送達。
 
+成功回應：開帳與狀態異動回完整帳號詳情，指派角色回該筆指派，移除角色回 `assignmentId` 與 `accountId`；`202` 沒有內容。
+
+輸入與適用對象：
+
+* **請求內容有錯回 `400`，網址上的帳號不適用這個操作回 `409 INVALID_STATUS_TRANSITION`**。前者例如指派不存在或屬於買家的角色；後者例如對買家重寄設定信或指派角色、對非 `ACTIVE` 帳號重寄設定信或解鎖。
+* 停用、啟用、停權、解封先檢查帳號類型，再判斷是否為重複操作。`enable` 用在買家、`unsuspend` 用在員工，一律回 `409`。
+* 買家的 `BUYER` 角色不能移除，回 `409 INVALID_STATUS_TRANSITION`。
+* 已停用的員工仍可指派或移除角色，重新啟用後生效。
+* 開帳的 `displayName` 選填，`roles[]` 至少一筆。
+* `permissionCodes[]` 含不存在或重複的權限點回 `400`。建立角色至少要有一個權限點；修改時可以清空。
+* `roleCode` 格式為 `^[A-Z][A-Z0-9_]{2,63}$`。`ADMIN`、`OPERATOR`、`SYSTEM`、`NONE`、`KEYCLOAK_ADMIN` 不可使用，回 `400`，避免與舊角色或審計的特殊值混淆。
+* 帳號清單的 `realmType` 必填，沒帶回 `400`。`email` 篩選是不分大小寫的完整比對。存取日誌與追蹤資料必須遮罩這個參數。
+
+登出所有裝置的撤銷是背景執行，前端收到 `202` 後要自己呼叫 Keycloak 登出，結束目前裝置的 Session。
+
+現有的 `GET /api/v1/buyers/{buyerId}/profile` 只是測試用路徑，實作時移除。刪除前要先把整合測試中「不能看別人資料」的檢查移到別的端點。
+
 冪等與併發：
 
 * 移除自己的 `SUPER_ADMIN`，即使自己是最後一位，也回 `403 SELF_ROLE_CHANGE_FORBIDDEN`。
 * 停用、啟用、停權、解封：重送視為重複，見[第三節](#三帳號狀態)。併發時以帳號列鎖排隊，後到的依最新狀態判斷。
 * 指派角色：同一角色與範圍已存在時回 `200` 與既有指派，不重複寫審計。移除已不存在的指派回 `404`。
 * 開帳：以 Email 為自然鍵。回應遺失後重送會得到 `409`，管理員改用 Email 查詢確認。
-* 修改角色權限：整組取代，以 `expectedVersion` 防止覆蓋別人的修改。
+* 修改角色權限：整組取代，以 `expectedVersion` 防止覆蓋別人的修改。同時違反多項時，檢查順序為 `400` → `404` → `SELF_ROLE_CHANGE_FORBIDDEN` → `SYSTEM_ROLE_IMMUTABLE` → `RESERVED_PERMISSION` → `VERSION_CONFLICT`。
+* 帳號與角色的 `version` 從 1 開始。
 * 建立角色與修改角色權限：`permissionCodes[]` 含任何保留權限就整筆拒絕，不會略過後繼續，並以獨立交易寫入 `DENIED` 審計。
-* `202` 代表已記錄並會執行，不代表 Keycloak 已完成；用帳號詳情的 `keycloakSync`（`PENDING`、`SYNCED`）查看。
+* `202` 代表已記錄並會執行，不代表 Keycloak 已完成；用帳號詳情的 `keycloakSync`（`PENDING`、`DELAYED`、`SYNCED`）查看。帳號沒有待同步工作時回 `SYNCED`；從 `pending_since` 起等待超過 2 分鐘回 `DELAYED`，代表仍在自動重試，不是失敗。
 
 ### 7.3 錯誤碼
 
-通用錯誤（`400`、`401`、`403 FORBIDDEN`、`404`、`500`、`503`）照 [`mercato.md`](../mercato.md) 第六節。IAM 新增：
+通用錯誤（`400`、`401`、`403 FORBIDDEN`、`404`、`500`、`503`）照 [`mercato.md`](../mercato.md) 第六節。`400` 以選填的 `details.errors[]` 指出欄位，每筆含 `field`、固定代碼 `code`（`REQUIRED`、`TOO_SHORT`、`TOO_LONG`、`INVALID_FORMAT`、`INVALID_VALUE`）與 `reason`。IAM 新增：
 
 | 狀態 | `code` | 情況 |
 | ----- | ----- | ----- |
 | 403 | `ACCOUNT_NOT_ACTIVE` | 帳號不是 `ACTIVE`；不透露是哪一種狀態 |
 | 403 | `SELF_ROLE_CHANGE_FORBIDDEN` | 改自己的角色，或改自己持有角色的權限；優先於 `LAST_SUPER_ADMIN` |
 | 409 | `LAST_SUPER_ADMIN` | 會使 `ACTIVE` 的 `SUPER_ADMIN` 變成 0 位，含停用自己與併發時較晚取得鎖的一方 |
-| 409 | `INVALID_STATUS_TRANSITION` | 不在狀態圖上的轉換，含對買家用 `disable`、對員工用 `suspend` |
+| 409 | `INVALID_STATUS_TRANSITION` | 不在狀態圖上的轉換，或網址上的帳號不適用這個操作。含對買家用 `disable`、`enable`、`setup-email` 或指派角色，對員工用 `suspend`、`unsuspend`，對非 `ACTIVE` 帳號用 `setup-email`、`unlock`，以及移除買家的 `BUYER` 角色 |
 | 409 | `ACCOUNT_ALREADY_EXISTS` | 開帳的 Email 已存在 |
 | 409 | `ROLE_CODE_EXISTS` | 角色代碼重複 |
 | 409 | `SYSTEM_ROLE_IMMUTABLE` | 修改系統角色的權限；操作者自己持有該角色時先回 `SELF_ROLE_CHANGE_FORBIDDEN` |
