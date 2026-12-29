@@ -229,8 +229,18 @@ mercato-core/
 | 輸入錯誤、缺少必要標頭 | `400 INVALID_REQUEST` |
 | 沒登入或 token 無效 | `401 UNAUTHENTICATED` |
 | 權限不足 | `403 FORBIDDEN` |
+| 帳號非 `ACTIVE`（停權、停用或已註銷，不透露具體狀態） | `403 ACCOUNT_NOT_ACTIVE` |
 | 資源不存在，或屬於別人 | `404 NOT_FOUND` |
 | 重送的事件不是 `FAILED` | `409 EVENT_NOT_FAILED` |
+| 改自己的角色，或改自己持有角色的權限 | `409 SELF_ROLE_CHANGE_FORBIDDEN` |
+| 停用或降權將使 `ACTIVE` 的 `SUPER_ADMIN` 歸零 | `409 LAST_SUPER_ADMIN` |
+| 不在帳號狀態圖上的轉換（含對買家用 `disable`、對員工用 `suspend`） | `409 INVALID_STATUS_TRANSITION` |
+| 內部開帳的 Email 已存在 | `409 ACCOUNT_ALREADY_EXISTS` |
+| 角色代碼重複 | `409 ROLE_CODE_EXISTS` |
+| 修改系統角色（`SUPER_ADMIN`、`BUYER`）的權限 | `409 SYSTEM_ROLE_IMMUTABLE` |
+| 樂觀鎖 `expectedVersion` 不是最新 | `409 VERSION_CONFLICT` |
+| 建立角色或修改角色權限時包含 `SUPER_ADMIN` 保留權限 | `409 RESERVED_PERMISSION` |
+| P1 買家仍有未完成訂單／未結案退換貨鑑賞期，不能註銷 | `409 UNFINISHED_ORDERS` |
 | 購物車累加後超過上限 | `409 CART_LIMIT_EXCEEDED` |
 | 被限流 | `429 RATE_LIMITED`（請稍後再試） |
 | 商品無法購買（下架、草稿或不存在） | `409 ITEM_UNAVAILABLE`，列出全部無法購買的商品 |
@@ -464,9 +474,9 @@ CREATE TABLE mercato_outbox.processed_events (
 
 * 買家與員工使用 Keycloak 的兩個獨立 realm。沒登入或 token 無效回 `401`；用另一個 realm 的有效 token 或角色不足回 `403`。
 * 不需登入的路徑只有 `GET /api/v1/products/**`、`GET /api/v1/search/**` 與 `/actuator/health/**`；API 文件只在本機公開。未設定規則的路徑預設拒絕。
-* 要檢查 token 的簽發者與 `audience`。Access token 有效 5 分鐘，停用帳號或收回角色後最慢於到期時生效。容許 30 秒的時鐘誤差。沒有金鑰可驗證時回 `503`，不可放行。
+* 要檢查 token 的簽發者與 `audience`。Access token 有效 5 分鐘，容許 30 秒的時鐘誤差。停用帳號或收回角色改為**即時生效**（透過每次受保護 API 請求查核 `mercato_iam` 狀態與權限；註：此行為於 `docs/design/iam.md` 第八節**過渡步驟 4** 將授權來源切換為 `database` 後正式生效，過渡期前仍最慢於 Access Token 到期時生效）。沒有金鑰可驗證時回 `503`，不可放行。
 * 買家只能存取自己的資料；存取別人的資源回 `404`，不透露是否存在。本項先用測試用路徑驗證，第 7 項再用訂單查詢 API 驗證。
-* 員工分兩種角色：`ADMIN`（全部後台功能）與 `OPERATOR`（日常營運，不能重送事件）。`OPERATOR` 的其他權限在第 11 項驗收。
+* 員工角色演進為 `SUPER_ADMIN`（原 `ADMIN`；最高管理與 IAM 權限，含 5 項保留權限、檢視審計日誌與重送事件）與 `OPS_ADMIN`（原 `OPERATOR`；日常營運，不可重送事件、不可檢視審計日誌）。後端授權一律採**資料驅動權限點（Permission）檢查**，不在業務邏輯中寫死角色名稱；`OPS_ADMIN` 的其他營運權限在第 11 項驗收。
 * 後台寫入成功就一定有審計紀錄，寫入回滾則不留「成功」紀錄。內容包含操作者、時間、動作、對象、異動前後與 `correlationId`。
 * 已登入者被拒絕的後台操作（`403`、`404`、`409`）用獨立交易寫審計；`401` 只寫日誌與指標。審計寫入失敗時仍維持拒絕並告警。
 * 審計紀錄只能新增，以資料庫 trigger 擋下 `UPDATE`、`DELETE`、`TRUNCATE`；不防範資料庫管理者。
@@ -538,3 +548,6 @@ CREATE TABLE mercato_outbox.processed_events (
 5. `ADR-0005`：付款、逾時、取消的競態仲裁與庫存狀態機
 6. `ADR-0006`：PostgreSQL 與 OpenSearch 百萬筆搜尋比較
 7. `ADR-0007`：Mock PSP 故障注入與 Stripe 測試模式
+8. `ADR-0008`：身分與授權邊界
+9. `ADR-0009`：每次請求查資料庫的即時撤權與 Keycloak 最終同步
+10. `ADR-0010`：登入類事件如何進入審計

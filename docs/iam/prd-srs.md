@@ -28,14 +28,14 @@
 | 需求編號 | 名稱 | P0 範圍 | P1 / P2 預留 |
 | :--- | :--- | :--- | :--- |
 | `IAM-FR-001` | 訪客邊界 | 僅可瀏覽與搜尋公開商品；加入購物車前須登入 | P1：匿名購物車與登入後合併 |
-| `IAM-FR-002` | 買家註冊與 Email 驗證 | 先驗證 Email（TTL 24h）再設定密碼（D21）；重寄 60 秒冷卻＋IP 限流（D4）；P0 註冊頁可提示 Email 已存在（D10） | P1/P2：第三方 OAuth 登入、手機簡訊驗證 |
-| `IAM-FR-003` | 登入、暴力破解保護與 MFA | 單帳號連錯 5 次鎖 15 分鐘（D3 不明示鎖定狀態）；入口層單 IP 每 5 分鐘 20 次限流（D1）；內部強制 MFA、買家選配 | P1/P2：買家 SPA 自助 MFA 管理、風險觸發式 MFA |
-| `IAM-FR-004` | 密碼變更／重設與裝置登出 | 改密保留目前裝置並撤銷其他裝置（D7）；忘記密碼重設撤銷全部 Session；單／全裝置登出（已發 Access Token 最長留存 5 分鐘，D6） | — |
-| `IAM-FR-005` | 內部人員開帳與生命週期 | 關閉公開註冊；`SUPER_ADMIN` 開帳指派角色；首登設密＋綁定 MFA；Bootstrap 首位 `SUPER_ADMIN`；遺失 MFA 走維運 Runbook 重設（D20） | P2：員工群組與批次入離職整合 |
-| `IAM-FR-006` | 角色與權限管理防呆 | 限 `SUPER_ADMIN` 管理；禁自我提權（`403`，優先於最後一位檢查）；禁停用／降權最後一位 `SUPER_ADMIN`（同交易加鎖回 `409`）；高風險必填 `reason`（5–500 字元） | P2：雙人覆核（Maker-Checker）、後台 IP 白名單 |
+| `IAM-FR-002` | 買家註冊與 Email 驗證 | 先驗證 Email（TTL 24h）再設定密碼（D21）；重寄 60 秒冷卻（不回 429）＋入口 IP 限流（D4）；P0 註冊頁可提示 Email 已存在（D10）；首次受保護 API 建 `users_profile` | P1/P2：第三方 OAuth 登入、手機簡訊驗證 |
+| `IAM-FR-003` | 登入、暴力破解保護與 MFA | 單帳號連錯 5 次鎖 15 分鐘（D3 登入頁固定提示）；入口層單 IP 每 5 分鐘 20 次限流回 `429`（D1）；內部強制 MFA、買家選配 | P1/P2：買家 SPA 自助 MFA 管理、風險觸發式 MFA |
+| `IAM-FR-004` | 密碼變更／重設與裝置登出 | 改密與忘記密碼重設皆保留目前裝置、撤銷其他裝置（D7）；已發 Access Token 最長留存 5 分鐘（D6）；忘記密碼為 Keycloak 託管頁（非後端 API） | — |
+| `IAM-FR-005` | 內部人員開帳與生命週期 | 關閉公開註冊；`SUPER_ADMIN` 開帳指派角色；不產臨時密碼，由邀請信連結設密＋綁定 MFA；Bootstrap 首位 `SUPER_ADMIN`；遺失 MFA 走維運 Runbook 重設（D20） | P2：員工群組與批次入離職整合 |
+| `IAM-FR-006` | 角色與權限管理防呆 | 限 `SUPER_ADMIN` 管理並獨佔 5 項保留權限；禁自我提權（`403`，優先於最後一位檢查）；禁停用／降權最後一位 `ACTIVE` `SUPER_ADMIN`（同交易加鎖回 `409`，附復原路徑）；高風險必填 `reason`（5–500 字元） | P2：雙人覆核（Maker-Checker）、後台 IP 白名單 |
 | `IAM-FR-007` | 帳號停權與離職停用即時生效 | 每次請求查核 `mercato_iam` 狀態 0 秒即時阻擋；同步撤銷 Keycloak Session，失敗入非同步重試（補償 SLA ≤ 5 分鐘）並告警；買家進行中訂單不自動取消 | — |
 | `IAM-FR-008` | 買家主動註銷 | **P0 僅定規格**（資料模型與邊界預留） | **P1 實作**：未完成訂單／退換貨鑑賞期檢核、終態 `DEACTIVATED`＋`anonymized_at`、原 Email 不可重用、保留歷史帳務 |
-| `IAM-FR-009` | 安全審計日誌（Audit Log） | 必記認證、帳號、權限異動事件；不存在帳號登入失敗僅記應用／存取日誌（D12）；IP 保留 180 天（D13）；限 `SUPER_ADMIN`（P2 含 `FINANCE_AUDITOR`）檢視，`OPS_ADMIN` 不可看（D15） | P2：外部 SIEM 匯出與長週期歸檔 |
+| `IAM-FR-009` | 安全審計日誌（Audit Log） | 必記認證（含 `REGISTER`、改密／重設皆記 `PASSWORD_CHANGED`）、帳號、權限異動事件；不存在帳號登入失敗不入 `audit_logs`（D12）；IP 與 User-Agent 存分表保留 180 天（D13）；限 `SUPER_ADMIN`（P2 含 `FINANCE_AUDITOR`）檢視，`OPS_ADMIN` 不可看（D15） | P2：外部 SIEM 匯出與長週期歸檔 |
 
 #### 非功能需求（Non-Functional Requirements）
 
@@ -112,8 +112,8 @@
   3. **未驗證帳號嘗試登入處理（D21）**：尚未完成 Email 驗證與設密之帳號無法取得正式登入 Session / Access Token；若使用者嘗試以該 Email 登入，系統僅回傳**通用帳密錯誤訊息**（不明示未驗證狀態），並於登入頁面提供固定提示文字，引導尚未完成註冊驗證之使用者點擊「忘記密碼」以重新取得設定連結。
   4. **驗證連結時效與重寄限流（D4）**：
      - Email 驗證連結有效時間（TTL）為 **24 小時**（Keycloak 預設值，單次使用）。
-     - 放棄「每小時上限 5 次」規則，改採**同帳號 60 秒重寄冷卻（cooldown）＋入口／邊緣層 IP 限流**（超過 IP 限流回傳 `429 RATE_LIMITED`）。
-  5. **帳號狀態同步**：買家完成驗證並於首次認證請求進入系統後，於 `mercato_iam` 建立對應之買家主檔與預設 `BUYER` 角色關聯。
+     - 移除「每小時上限 5 次」規則，改採**同帳號 60 秒重寄冷卻（cooldown）＋入口／閘道層 IP 限流**。Keycloak 60 秒冷卻期間僅於頁面顯示剩餘秒數，**不回傳 `429`**；超過入口層 IP 限流時由入口／閘道層回傳 `429 RATE_LIMITED`。
+  5. **帳號主檔建立時機**：買家完成驗證並設定密碼後，於**首次呼叫受保護 API** 時由後端即時於 `mercato_iam` 建立對應之買家主檔（`users_profile`／`accounts`）與預設 `BUYER` 角色關聯（登入當下 Keycloak 不查 `mercato_iam`）。
   6. **P1 / P2 預留**：第三方 OAuth（Google / Apple 等）社交登入留 P1，手機號碼簡訊驗證（SMS OTP）留 P2。
 
 ### `IAM-FR-003`：登入、暴力破解保護與 MFA（P0 實作）
@@ -133,13 +133,12 @@
 
 - **需求描述**：使用者變更密碼、透過忘記密碼重設密碼，或主動執行登出時，系統須確實撤銷對應的登入工作階段，避免憑證外洩後持續被濫用。
 - **業務規則**：
-  1. **已登入變更密碼——保留目前裝置、撤銷其他裝置（D7）**：使用者於已登入狀態修改密碼時，**保留目前操作裝置的 Session**，並立即撤銷該帳號於所有其他裝置的既有 Keycloak Session 與 Refresh Token。
-  2. **忘記密碼重設——撤銷所有裝置（D7）**：透過「忘記密碼」完成密碼重設時，必須**強制撤銷該帳號全部既有 Keycloak Session 與 Refresh Token**，所有裝置皆須以新密碼重新認證。
-  3. **登出目前裝置**：P0 提供單一裝置登出，僅撤銷當前裝置對應的 Session / Refresh Token，不影響其他裝置。
-  4. **登出所有裝置與 Token 生效邊界（D6）**：
+  1. **變更密碼與忘記密碼重設——保留目前裝置、撤銷所有其他裝置（D7）**：無論是「已登入狀態修改密碼」或「透過忘記密碼完成重設」，透過 Keycloak「設定新密碼」頁固定送出 `logout-sessions=on`，**保留目前操作裝置的 Session，並立即撤銷該帳號於所有其他裝置的既有 Keycloak Session 與 Refresh Token**。已簽發之其他裝置 Access Token 最長仍可能於剩餘效期（上限 5 分鐘，含 30 秒時鐘誤差）內有效（D6）。
+  2. **登出目前裝置**：P0 由 Keycloak 託管頁提供單一裝置登出，僅撤銷當前裝置對應的 Session / Refresh Token，不影響其他裝置。
+  3. **登出所有裝置與 Token 生效邊界（D6）**：
      - P0 提供「登出所有裝置（Revoke All Sessions）」功能，立即撤銷該帳號於 Keycloak 的全部活躍 Session 與 Refresh Token，並留下審計紀錄。
-     - **P0 生效邊界（D6）**：執行「登出所有裝置」或密碼異動後，Refresh Token 立即失效，但**已簽發之 Access Token 最長仍可於剩餘效期（上限 5 分鐘，含 30 秒時鐘誤差）內有效**直到自然過期。相對地，帳號停權／員工離職停用（`IAM-FR-007`）仍維持透過每次請求查核 `mercato_iam` 狀態達成 **0 秒即時阻擋**。
-  5. **忘記密碼防列舉**：送出忘記密碼請求時，不論 Email 是否存在，皆回傳一致的成功訊息，避免洩漏註冊名單。
+     - **P0 生效邊界（D6）**：執行「登出所有裝置」或密碼變更／重設後，Refresh Token 立即失效，但**已簽發之 Access Token 最長仍可於剩餘效期（上限 5 分鐘，含 30 秒時鐘誤差）內有效**直到自然過期。相對地，帳號停權／員工離職停用（`IAM-FR-007`）仍維持透過每次請求查核 `mercato_iam` 狀態達成 **0 秒即時阻擋**。
+  4. **忘記密碼為 Keycloak 託管頁（非後端 API）**：忘記密碼流程完全由 Keycloak 託管頁面承載，**不建立後端忘記密碼 API**；送出請求時不論 Email 是否存在，皆呈現一致的提示訊息，避免洩漏註冊名單。
 
 ### `IAM-FR-005`：內部人員開帳與生命週期（P0 實作）
 
@@ -147,21 +146,29 @@
 - **業務規則**：
   1. **關閉公開註冊**：`mercato-staff` 嚴禁任何自助註冊端點或頁面。
   2. **集中開帳與指派**：內部人員帳號一律由 `SUPER_ADMIN` 建立，建立時同步指定所屬角色（如 `OPS_ADMIN`、`SUPER_ADMIN`）與授權範圍（`scope_type`）。
-  3. **首次登入強制動作（Required Actions）**：新建立的內部帳號首次啟用／登入時，強制要求「設定新密碼」並「綁定 MFA（TOTP）」，兩項皆完成後方可進入後台系統。
-  4. **首位 `SUPER_ADMIN` 初始化（Bootstrap）**：系統初次部署時，由受控的初始化流程（Bootstrap Script / 啟動期一次性 Seed，透過安全環境變數或一次性憑證）建立第一位 `SUPER_ADMIN`。該流程須具備**冪等性**，若系統已存在任何 `SUPER_ADMIN` 則自動略過，且首位管理員首次登入同樣須設定密碼與綁定 MFA。
+  3. **不產生臨時密碼，由邀請信連結設定密碼＋綁定 MFA（Required Actions）**：開帳時**不產生臨時密碼**、管理員不經手密碼；由系統寄發邀請／設定信，新進內部人員點擊信件連結後直接「設定密碼」並「綁定 MFA（TOTP）」，兩項皆完成後方可進入後台系統。
+  4. **首位 `SUPER_ADMIN` 初始化（Bootstrap）**：系統初次部署時，由受控的初始化流程（Bootstrap Script / 啟動期一次性 Seed，透過安全環境變數或一次性憑證）建立第一位 `SUPER_ADMIN`。該流程須具備**冪等性**，若系統已存在任何 `SUPER_ADMIN` 則自動略過，且首位管理員首次啟用同樣須設定密碼與綁定 MFA。
   5. **內部人員遺失 MFA 裝置之 P0 處置（D20）**：P0 階段若內部人員遺失 MFA 裝置，由維運人員依據標準 Runbook（詳見 `docs/iam/operations-baseline.md`）透過可信管道核實身分後，於受控管理介面手動移除遺失裝置之 MFA 綁定、撤銷既有工作階段，並強制該員工重新綁定 TOTP 後方可恢復後台存取；整段處置**必須留存完整審計紀錄**（含操作者、目標帳號、工單關聯碼、原因與結果），且工單與審計紀錄嚴禁附上 QR 碼、種子碼或一次性驗證碼。
 
 ### `IAM-FR-006`：角色與權限管理防呆（P0 實作；Maker-Checker 與 IP 白名單留 P2）
 
 - **需求描述**：系統須對高風險的權限異動與管理員維護提供內建防呆規則，避免誤操作導致系統鎖死或內賊自我提權。
 - **業務規則**：
-  1. **唯一管理權限**：僅具備 IAM 角色管理權限之 `SUPER_ADMIN` 可建立／修改角色權限、指派／移除內部人員角色及管理帳號狀態。
+  1. **唯一管理權限與 5 項 `SUPER_ADMIN` 保留權限**：
+     - 僅具備 IAM 角色管理權限之 `SUPER_ADMIN` 可建立／修改角色權限、指派／移除內部人員角色及管理帳號狀態。
+     - 以下 **5 項保留權限點（Reserved Permissions）專屬於 `SUPER_ADMIN`**，不可指派予任何自訂角色或非 `SUPER_ADMIN` 角色（API 與資料庫約束雙重阻擋，違者回傳 `409 RESERVED_PERMISSION`）：
+       - `iam:role:manage`
+       - `iam:account:create`
+       - `iam:account:disable`
+       - `iam:account:suspend`
+       - `iam:account:unlock`
   2. **禁止自我提權與檢查優先順序（No Self-Privilege Escalation）**：
      - 任何帳號（含 `SUPER_ADMIN`）皆禁止修改自己所屬的角色清單或替自己附加額外權限點，違者一律回傳 **`403 FORBIDDEN`**。
      - **優先順序規則**：若單一請求同時觸犯權限違規（例如自我提權／修改自身角色）與「最後一位 `SUPER_ADMIN` 降權／停用」防呆，**權限檢查（`403 FORBIDDEN`）必須優先執行**；僅當具備合法權限之 `SUPER_ADMIN` 執行異動並觸及最後一位保護時，方回傳 `409 CONFLICT`（`LAST_SUPER_ADMIN`）。
-  3. **禁止移除最後一位 `SUPER_ADMIN` 與併發原子性**：
+  3. **禁止移除最後一位 `ACTIVE` `SUPER_ADMIN`、併發原子性與復原路徑**：
      - 系統在執行「停用帳號」或「移除／降級 `SUPER_ADMIN` 角色」前，必須於**同一資料庫交易內搭配列鎖或諮詢鎖（row / advisory locking，例如 `SELECT ... FOR UPDATE` 鎖定 `SUPER_ADMIN` 角色列）**原子性地完成人數檢核與角色／狀態異動。
-     - 若目標帳號是目前系統中**最後一位處於啟用狀態（`ACTIVE`）的 `SUPER_ADMIN`**，或併發請求中搶輸導致剩餘人數將歸零，一律拒絕操作並回傳 **`409 CONFLICT`**（`LAST_SUPER_ADMIN`）。
+     - 最後一位 `SUPER_ADMIN` 的計算以 **`ACTIVE` 狀態**為準：若扣除目標後系統中處於 `ACTIVE` 的 `SUPER_ADMIN` 將歸零（含併發請求搶輸），一律拒絕操作並回傳 **`409 CONFLICT`**（`LAST_SUPER_ADMIN`）。
+     - **防鎖死提醒與復原路徑（D14）**：停用 `SUPER_ADMIN` 或移除其角色成功時，回應帶 `CHECK_REMAINING_SUPER_ADMIN_LOGIN` 提醒立即確認其餘管理員可正常登入；若仍發生所有 `SUPER_ADMIN` 均無法登入之極端情況，依維運復原手冊（`docs/iam/operations-baseline.md`／D14，含重寄設定信與受控復原程序）處置並留存審計紀錄。
   4. **高風險操作必填原因（`reason`）與嚴格長度檢核**：
      - 以下操作必須於請求中提供操作原因 `reason`，系統須先**去除前後空白（trim）**，驗證長度介於 **5 至 500 字元（含）**；不符長度（空白、少於 5 字元或超過 500 字元）一律回傳 **`400 INVALID_REQUEST`**，**嚴禁靜默截斷（never silently truncated）**，通過驗證後方可寫入審計日誌：
        - 調整角色所含權限點
@@ -198,22 +205,22 @@
 
 - **需求描述**：系統必須完整、不可竄改地記錄所有關鍵安全與權限異動事件，作為資安事件調查、法遵稽核與責任歸屬之依據。
 - **必記事件清單與排除邊界**：
-  1. **認證類**：既有帳號之登入成功、登入失敗（含暴力破解觸發鎖定）、登出目前裝置、登出所有裝置。
+  1. **認證與註冊類**：買家註冊完成（`REGISTER`）、既有帳號之登入成功（`LOGIN`）、登入失敗（含暴力破解觸發鎖定）、登出目前裝置、登出所有裝置。
      - **不存在帳號登入失敗排除（D12）**：針對系統中**不存在的帳號**之登入失敗嘗試，**僅寫入應用程式／存取日誌（application / access logs）與監控指標，不寫入 `audit_logs`**，避免撞庫掃描灌爆審計資料表。
-  2. **憑證與 MFA 類**：密碼變更、密碼重設、MFA 綁定／變更／重設（含 D20 維運 Runbook 協助重設）。
+  2. **憑證與 MFA 類**：密碼變更與忘記密碼重設（兩者皆統一記為 **`PASSWORD_CHANGED`**）、MFA 綁定／變更／重設（員工遺失裝置之 MFA 重設由維運人員依 D20 Runbook 執行並留存審計）。
   3. **帳號生命週期類**：內部人員帳號建立、內部帳號停用／啟用、買家帳號停權／解封、（P1）買家主動註銷。
   4. **角色與權限類**：角色建立／修改、角色權限點增刪、人員角色指派／移除。
   5. **後台受拒操作**：已認證使用者存取後台被拒（`403`、`404`、`409`）須以獨立交易（`REQUIRES_NEW`）記錄審計；未認證請求（`401`）則寫入結構化日誌與指標，避免遭惡意灌爆審計資料表。
 - **必記欄位與狀態快照規則**：
   - 事件唯一識別碼（UUIDv7）、發生時間（UTC，由應用層 `Clock` 傳入）
-  - 操作者資訊（`actor_id`、`actor_realm`、`actor_ip`、`user_agent`）
+  - 操作者資訊（`actor_id`、`actor_realm`；來源 IP 與 User-Agent 存於獨立分表 `audit_client_info`）
   - 動作類型（`action`）、結果（`SUCCESS` / `DENIED` / `FAILED`）
   - 目標對象（`target_type`、`target_id`）
   - 異動前後狀態快照（`before_state`、`after_state`，採 JSONB 白名單欄位）；**非資料異動型事件（如登入、登出）之 `before_state` 與 `after_state` 一律留為 `null`**
   - 操作原因（`reason`，高風險操作必填，經 trim 後為 5–500 字元）與關聯追蹤碼（`correlation_id`、`traceparent`）
-- **審計日誌存取權限與 IP 保存期限（D13 / D15）**：
+- **審計日誌存取權限與 IP／User-Agent 分表保留期限（D13 / D15）**：
   - **檢視權限（D15）**：`audit_logs` 僅限 **`SUPER_ADMIN`**（以及 P2 啟用之 **`FINANCE_AUDITOR`**）檢視；**`OPS_ADMIN` 明確禁止存取 `audit_logs`**。
-  - **來源 IP 保留期限（D13）**：審計日誌中之來源 IP 位址保留 **180 天**，屆期須清除 IP 資料（可透過受控關聯儲存定期清除，同時維持不可竄改之審計事件主體）。
+  - **IP 與 User-Agent 分表保留 180 天（D13）**：來源 IP 與 User-Agent 存於與 `audit_logs` 分離之獨立資料表（`audit_client_info`），**保留 180 天**後由排程定期清除，使 `audit_logs` 主體維持永久不可竄改（Append-Only），同時滿足個資屆期清理合規要求。
 - **嚴格敏感資料禁令**：
   - 審計日誌（包含 `before_state`、`after_state`、`reason` 與結構化應用日誌）**嚴禁寫入**任何明文或雜湊密碼、Access Token、Refresh Token、ID Token、Authorization Header、完整 Cookie、MFA Secret／Recovery Codes 或金流卡號。
   - 業務寫入成功時，審計紀錄須在同一交易提交（業務回滾則不留下「成功」紀錄）；若審計寫入失敗，業務不得靜默忽略，且須遞增 `mercato_audit_write_failed_total` 並觸發告警。
@@ -232,7 +239,7 @@
 ### `IAM-NFR-002`：審計不可否認性與防洩漏
 
 1. **不可竄改（Append-Only）**：`mercato_iam` 審計表須透過 PostgreSQL Trigger 強制阻擋任何應用程式層發起的 `UPDATE`、`DELETE` 與 `TRUNCATE` 操作（註：資料庫超級管理者層級防範屬 DBA / 雲端 KMS 與獨立日誌外送範疇）。
-2. **審計 IP 180 天留存與屆期清理（D13）**：來源 IP 僅保留 **180 天**，須設計為可於屆期清除 IP（例如將 IP 存於受控關聯儲存並以事件 ID 關聯，屆期刪除 IP 而不影響不可竄改之事件主體），驗收時須確認逾期後無法再由事件回查 IP。
+2. **審計 IP 與 User-Agent 分表 180 天留存與屆期清理（D13）**：來源 IP 與 User-Agent 存於獨立分表（`audit_client_info`）並以事件 ID 關聯，僅保留 **180 天**，屆期由排程刪除而不影響不可竄改之 `audit_logs` 事件主體；驗收時須確認逾期後無法再由事件回查 IP 與 User-Agent。
 3. **零敏感資料外洩**：審計寫入元件須實作白名單序列化與關鍵字過濾守衛（Sanitizer），阻擋 `password`、`token`、`secret`、`cookie`、`authorization` 等欄位進入資料庫與日誌系統。
 4. **防注入與輸入長度規範**：對審計欄位中的 `sub`、`user_agent` 等外部輸入執行控制字元過濾與長度上限處理以防 Log Injection；高風險操作之 `reason` 須於進入業務層前以 trim 後 5–500 字元嚴格驗證，不符者回傳 `400 INVALID_REQUEST`，嚴禁靜默截斷。
 
@@ -254,7 +261,7 @@
    - 跨 Realm Token、權限點不足、**自我提權／修改自身角色**、或帳號已停權／停用：`403 FORBIDDEN`（註：自我提權等權限檢查**優先於** `409 LAST_SUPER_ADMIN`）
    - 資源不存在或跨人存取：`404 NOT_FOUND`
    - 違反業務防呆（如具合法權限之 `SUPER_ADMIN` 嘗試停用／降權最後一位 `SUPER_ADMIN`、併發搶輸觸發最後一位保護、有未完成訂單申請註銷）：`409 CONFLICT` 搭配專屬業務錯誤碼（如 `LAST_SUPER_ADMIN`、`UNFINISHED_ORDERS`）
-   - 觸發重寄驗證信 IP 限流或登入入口 IP 限流（20 次／5 分鐘）：`429 RATE_LIMITED`
+   - 觸發入口／閘道層 IP 限流（登入 20 次／5 分鐘或重寄驗證信 IP 限流）：由**入口／閘道層**回傳 `429 RATE_LIMITED`（Keycloak 60 秒重寄冷卻僅於頁面顯示倒數，不回 `429`）
    - JWKS 金鑰不可用或授權查詢資料庫異常：`503 SERVICE_UNAVAILABLE`
 
 ### `IAM-NFR-005`：可觀測性與告警需求（對接 DevOps）
@@ -353,55 +360,58 @@ flowchart LR
 
 ### 5.2 Activity 圖 1：買家註冊（先驗 Email 再設密）、登入與暴力破解保護流程
 
-對應 `IAM-FR-002`、`IAM-FR-003`、`IAM-FR-009`、`IAM-NFR-004`（含 D1、D3、D4、D10、D12、D21）：
+對應 `IAM-FR-002`、`IAM-FR-003`、`IAM-FR-009`、`IAM-NFR-004`（含 D1、D3、D4、D5、D10、D12、D21）：
 
 ```mermaid
 flowchart TD
-    START(["開始：訪客進入註冊或登入"]) --> CHOOSE{"選擇動作"}
+    START(["開始：訪客進入 Keycloak 託管註冊或登入頁"]) --> CHOOSE{"選擇動作"}
 
-    %% 註冊與驗證分支（D21：先驗 Email 再設密）
-    CHOOSE -- "註冊新帳號" --> REG_SUBMIT["提交 Email<br/>(mercato-buyer)"]
+    %% 註冊與驗證分支（D21：無密碼欄位 → 先驗 Email → 再設密碼）
+    CHOOSE -- "註冊新帳號（無密碼欄位）" --> REG_SUBMIT["提交 Email 與姓名<br/>(mercato-buyer，尚未設密碼)"]
     REG_SUBMIT --> REG_VALID{"Email 格式與唯一性<br/>檢查通過？"}
-    REG_VALID -- "否（格式錯或 Email 已存在）" --> REG_ERR["回傳驗證錯誤<br/>(D10：P0 註冊頁可提示 Email 已存在，<br/>搭配入口 IP 限流)"]
+    REG_VALID -- "否（格式錯或 Email 已存在）" --> REG_ERR["頁面回報錯誤<br/>(D10：P0 註冊頁顯示 Email 已存在，<br/>搭配入口 IP 限流)"]
     REG_ERR --> END_FAIL(["結束"])
 
-    REG_VALID -- "是" --> SEND_VERIFY["Keycloak 寄送 Email 驗證信<br/>(TTL 24 小時，單次有效；尚未設定密碼)"]
+    REG_VALID -- "是" --> SEND_VERIFY["Keycloak 寄送 Email 驗證信<br/>(TTL 24 小時，單次有效)"]
     SEND_VERIFY --> WAIT_VERIFY{"買家於 24h 內<br/>點擊驗證連結？"}
-    WAIT_VERIFY -- "未收到：請求重寄" --> RESEND_RL{"60 秒冷卻＋入口 IP 限流<br/>(D4) 通過？"}
-    RESEND_RL -- "超限" --> ERR_429["頁面顯示冷卻倒數或<br/>回傳 429 RATE_LIMITED"]
+    WAIT_VERIFY -- "未收到：請求重寄" --> RESEND_RL{"60 秒冷卻＋入口 IP 限流<br/>(D4) 檢查"}
+    RESEND_RL -- "60 秒冷卻中" --> COOLDOWN_MSG["頁面顯示剩餘冷卻秒數<br/>(不回傳 429)"]
+    COOLDOWN_MSG --> WAIT_VERIFY
+    RESEND_RL -- "超過入口 IP 限流" --> ERR_429["入口／閘道層回傳<br/>429 RATE_LIMITED"]
     ERR_429 --> WAIT_VERIFY
     RESEND_RL -- "通過" --> RESEND_MAIL["重新寄送驗證信"]
     RESEND_MAIL --> WAIT_VERIFY
 
-    WAIT_VERIFY -- "連結有效且完成驗證" --> SET_PWD["買家設定帳號密碼<br/>完成註冊與驗證 (D21)"]
+    WAIT_VERIFY -- "未完成驗證即離開並嘗試登入" --> LOGIN_START
+    WAIT_VERIFY -- "連結有效且完成驗證" --> SET_PWD["買家設定帳號密碼<br/>完成註冊並寫入 REGISTER 審計 (D21)"]
     SET_PWD --> ISSUE_TOKEN
 
-    %% 登入與暴力破解分支（D1 / D3 / D12 / D21）
-    CHOOSE -- "登入" --> LOGIN_START["提交 Email 與密碼"]
-    LOGIN_START --> IP_RL{"入口層 IP 限流通過？<br/>(D1：每 IP 20 次 / 5 分鐘)"}
-    IP_RL -- "否" --> ERR_IP_429["回傳 429 RATE_LIMITED<br/>寫入應用／存取日誌與指標"]
+    %% 登入與暴力破解分支（Keycloak 不查 mercato_iam）
+    CHOOSE -- "登入" --> LOGIN_START["提交 Email 與密碼<br/>(登入當下不查詢 mercato_iam)"]
+    LOGIN_START --> IP_RL{"入口／閘道層 IP 限流通過？<br/>(D1：每 IP 20 次 / 5 分鐘)"}
+    IP_RL -- "否" --> ERR_IP_429["入口層回傳 429 RATE_LIMITED<br/>寫入應用／存取日誌與指標"]
     ERR_IP_429 --> END_FAIL
 
     IP_RL -- "是" --> ACCT_EXISTS{"帳號是否存在？"}
     ACCT_EXISTS -- "否 (D12)" --> APP_LOG_ONLY["僅寫入應用／存取日誌<br/>(不寫入 audit_logs)"]
-    APP_LOG_ONLY --> GENERIC_ERR["回傳通用帳密錯誤訊息<br/>(D3/D21：不明示鎖定或未驗證，<br/>登入頁固定提示可使用忘記密碼)"]
+    APP_LOG_ONLY --> GENERIC_ERR["回傳通用帳密錯誤訊息<br/>(D3/D21：不明示鎖定或未驗證，<br/>登入頁固定提示鎖定規則與忘記密碼)"]
     GENERIC_ERR --> END_FAIL
 
     ACCT_EXISTS -- "是" --> LOCK_CHK{"帳號目前是否處於<br/>15 分鐘鎖定期？"}
     LOCK_CHK -- "是" --> AUDIT_LOCKED["寫入登入失敗審計日誌<br/>(before/after = null) 與指標"]
     AUDIT_LOCKED --> GENERIC_ERR
 
-    LOCK_CHK -- "否" --> VERIFY_CRED{"已完成驗證設密<br/>且密碼正確？"}
-    VERIFY_CRED -- "否" --> INC_FAIL["失敗計數 + 1"]
+    LOCK_CHK -- "否" --> VERIFY_CRED{"已完成 Email 驗證設密<br/>且密碼正確？"}
+    VERIFY_CRED -- "否（含未驗證帳號）" --> INC_FAIL["失敗計數 + 1"]
     INC_FAIL --> REACH_5{"連續失敗達 5 次？"}
     REACH_5 -- "是" --> LOCK_15["鎖定帳號 15 分鐘<br/>(Keycloak Brute Force)<br/>寫入鎖定審計與指標"]
     LOCK_15 --> GENERIC_ERR
     REACH_5 -- "否" --> AUDIT_FAIL["寫入登入失敗審計日誌<br/>(before/after = null)"]
     AUDIT_FAIL --> GENERIC_ERR
 
-    VERIFY_CRED -- "是" --> ISSUE_TOKEN["重設失敗計數為 0<br/>簽發 Access Token (5m) 與 Refresh Token<br/>寫入登入成功審計日誌 (before/after = null)"]
-    ISSUE_TOKEN --> API_CHK["進入受保護 API：即時查核 mercato_iam<br/>(首次請求自動建立買家主檔；非 ACTIVE 立即 403)"]
-    API_CHK --> END_OK(["結束：完成登入與授權查核"])
+    VERIFY_CRED -- "是" --> ISSUE_TOKEN["重設失敗計數為 0<br/>Keycloak 簽發 Access Token (5m) 與 Refresh Token<br/>(不查 mercato_iam；事件拉取寫入 LOGIN 審計)"]
+    ISSUE_TOKEN --> API_CHK["首次／每次呼叫受保護 API：<br/>後端查核 mercato_iam（首次建立 users_profile 主檔；<br/>非 ACTIVE 立即回 403 ACCOUNT_NOT_ACTIVE）"]
+    API_CHK --> END_OK(["結束：完成登入與首次 API 建檔／授權查核"])
 ```
 
 ### 5.3 Activity 圖 2：內部人員停用／買家停權的即時阻擋與審計留痕流程
@@ -455,14 +465,14 @@ flowchart TD
 | 需求編號 | 驗收標準（Acceptance Criteria） |
 | :--- | :--- |
 | `IAM-FR-001` | 1. 訪客呼叫 `GET /api/v1/products/**`、`GET /api/v1/search/**` 成功回傳公開資料。<br/>2. 訪客呼叫 `POST /api/v1/cart/items`、`GET /api/v1/cart`、`POST /api/v1/checkouts` 皆回傳 `401 UNAUTHENTICATED`。<br/>3. 未明確列入公開白名單的任何新端點預設回傳 `401`（預設拒絕）。 |
-| `IAM-FR-002` | 1. 買家於 `mercato-buyer` 採「先驗證 Email（TTL 24h）再設定密碼」流程（D21）；未完成驗證前嘗試登入僅回通用帳密錯誤訊息，且登入頁顯示引導使用「忘記密碼」的固定提示。<br/>2. 重寄驗證信套用 60 秒冷卻＋入口層 IP 限流（超限回 `429 RATE_LIMITED`，D4）。<br/>3. P0 註冊頁重複 Email 可顯示已存在（D10）。<br/>4. 完成驗證設密並首次存取受保護 API 後，`mercato_iam` 建立對應買家帳號與 `BUYER` 角色。 |
-| `IAM-FR-003` | 1. 同一帳號連續密碼錯誤 5 次後，第 6 次（即使密碼正確）在 15 分鐘內被鎖定拒絕，且錯誤訊息不明示帳號已鎖定、登入頁顯示固定引導（D3）；15 分鐘屆滿自動解鎖（或由 `SUPER_ADMIN` 人工解鎖）。<br/>2. 同一來源 IP 於 5 分鐘內超過 20 次登入嘗試，於入口層回傳 `429 RATE_LIMITED`（D1）。<br/>3. 內部人員（`mercato-staff`）未綁定 MFA 無法取得正式後台存取權；一般買家於 P0 不強制 MFA（P1 提供 SPA 自助管理）。 |
-| `IAM-FR-004` | 1. 帳號於裝置 A 與 B 同時登入；於裝置 A 執行「登出目前裝置」後，A 的 Session 失效、B 仍有效。<br/>2. 已登入狀態於裝置 A 執行「變更密碼」後，**裝置 A 維持登入**，裝置 B 的 Session 與 Refresh Token 立即失效（D7）；「忘記密碼重設」則撤銷全部裝置 Session。<br/>3. 執行「登出所有裝置」後，全部 Refresh Token 立即失效，已簽發 Access Token 最長於剩餘 5 分鐘效期內自然失效（D6）。<br/>4. 忘記密碼輸入存在與不存在的 Email，回傳完全一致的回應狀態與訊息。 |
-| `IAM-FR-005` | 1. `mercato-staff` 無法進行公開自助註冊。<br/>2. `SUPER_ADMIN` 建立內部帳號並指派 `OPS_ADMIN` 後，該員工首次啟用／登入強制要求設定密碼與綁定 MFA。<br/>3. 空資料庫啟動 Bootstrap 建立第一位 `SUPER_ADMIN`；重複執行 Bootstrap 不建立重複帳號也不覆蓋既有密碼。<br/>4. 員工遺失 MFA 裝置時，可依維運 Runbook（D20）完成核身、移除舊綁定、撤銷 Session、強制重綁 TOTP，並留存不含機敏值之審計紀錄。 |
-| `IAM-FR-006` | 1. `OPS_ADMIN` 呼叫角色或權限管理 API 回傳 `403 FORBIDDEN`。<br/>2. 任何帳號（含 `SUPER_ADMIN`）嘗試自我提權／修改自身角色回傳 **`403 FORBIDDEN`**；若同時觸及最後一位 `SUPER_ADMIN` 保護，仍優先回 `403`。<br/>3. 具合法權限之 `SUPER_ADMIN` 嘗試停用或降權系統中最後一位 `ACTIVE` 的 `SUPER_ADMIN`，或兩筆併發請求搶輸時，回傳 **`409 CONFLICT`**（`LAST_SUPER_ADMIN`）且狀態不變。<br/>4. 高風險操作省略 `reason`，或 trim 後長度小於 5 或大於 500 字元，回傳 `400 INVALID_REQUEST`（嚴禁靜默截斷）。 |
-| `IAM-FR-007` | 1. 內部人員離職停用或買家停權後，即使持 1 秒前簽發且尚餘近 5 分鐘效期的 Access Token 呼叫 API，仍 **0 秒立即**回傳 `403 FORBIDDEN`。<br/>2. Keycloak 端對應 Session 已同步撤銷；模擬 Keycloak 撤銷失敗時，`mercato_iam` 狀態仍立即生效並排入非同步補償重試（補償 SLA ≤ 5 分鐘）且觸發告警。<br/>3. 買家停權前已成立／已付款的進行中訂單維持原狀態，不會被自動取消；停權後發起新下單被拒。 |
-| `IAM-FR-008` | **（P0 驗收規格與狀態預留；P1 驗收實作）**<br/>1. P0：DB 狀態模型已預留終態 `DEACTIVATED` 與 `anonymized_at` 欄位，以及跨模組未完成訂單檢核介面。<br/>2. P1：存在任一進行中訂單或未結案退換貨／鑑賞期案件時申請註銷回傳 `409`；無未完成案件時成功註銷，終態為 `DEACTIVATED` 並記錄 `anonymized_at`，PII 不可逆去識別化、原 Email 不可重複註冊，歷史訂單與帳務紀錄完整保留。 |
-| `IAM-FR-009` | 1. 既有帳號登入成功／失敗、登出、改密／重設、MFA 異動（含 D20 重設）、開帳／停用、角色權限異動、停權／解封皆產生對應審計紀錄，含 `actor`、`target`、`before`/`after`（非異動事件如登入／登出為 `null`）、`reason`、`correlationId`。<br/>2. 不存在帳號的登入失敗僅寫入應用／存取日誌，**不寫入 `audit_logs`**（D12）。<br/>3. `OPS_ADMIN` 嘗試查詢 `audit_logs` 回傳 `403 FORBIDDEN`（D15）。<br/>4. 審計 IP 留存 180 天且屆期可清除（D13）；審計表 `UPDATE` / `DELETE` / `TRUNCATE` 被 DB Trigger 阻擋；審計表與應用日誌完全不存在密碼、Token、MFA Secret 與完整 Cookie。 |
+| `IAM-FR-002` | 1. 買家於 `mercato-buyer` 採「先驗證 Email（TTL 24h）再設定密碼」流程（D21）；未完成驗證前嘗試登入僅回通用帳密錯誤訊息，且登入頁顯示引導使用「忘記密碼」的固定提示。<br/>2. 重寄驗證信套用 60 秒冷卻（頁面顯示倒數，**不回傳 `429`**）＋入口／閘道層 IP 限流（超限回 `429 RATE_LIMITED`，D4）。<br/>3. P0 註冊頁重複 Email 顯示已存在（D10）；完成驗證設密並**首次呼叫受保護 API** 後，於 `mercato_iam` 建立對應買家主檔（`users_profile`）與 `BUYER` 角色。 |
+| `IAM-FR-003` | 1. 同一帳號連續密碼錯誤 5 次後，第 6 次（即使密碼正確）在 15 分鐘內被鎖定拒絕，且錯誤訊息不明示帳號已鎖定、登入頁顯示固定引導（D3）；15 分鐘屆滿自動解鎖（或由 `SUPER_ADMIN` 人工解鎖）。<br/>2. 同一來源 IP 於 5 分鐘內超過 20 次登入嘗試，由**入口／閘道層**回傳 `429 RATE_LIMITED`（D1）。<br/>3. 內部人員（`mercato-staff`）未綁定 MFA 無法取得正式後台存取權；一般買家於 P0 不強制 MFA（P1 提供 SPA 自助管理）。 |
+| `IAM-FR-004` | 1. 帳號於裝置 A 與 B 同時登入；於裝置 A 執行「登出目前裝置」後，A 的 Session 失效、B 仍有效。<br/>2. 無論於裝置 A 執行「變更密碼」或「忘記密碼重設」，**目前裝置（A）皆維持登入**，其他裝置（B）的 Session 與 Refresh Token 立即失效（D7）；已簽發 Access Token 最長於剩餘 5 分鐘效期內自然失效（D6）。<br/>3. 執行「登出所有裝置」後，全部 Refresh Token 立即失效，已簽發 Access Token 最長於剩餘 5 分鐘效期內自然失效（D6）。<br/>4. 忘記密碼為 Keycloak 託管頁（非後端 API），輸入存在與不存在的 Email 皆顯示一致訊息。 |
+| `IAM-FR-005` | 1. `mercato-staff` 無法進行公開自助註冊。<br/>2. `SUPER_ADMIN` 建立內部帳號並指派 `OPS_ADMIN` 後，不產生臨時密碼，該員工由邀請信連結直接設定密碼並綁定 MFA。<br/>3. 空資料庫啟動 Bootstrap 建立第一位 `SUPER_ADMIN`；重複執行 Bootstrap 不建立重複帳號也不覆蓋既有密碼。<br/>4. 員工遺失 MFA 裝置時，可依維運 Runbook（D20）完成核身、移除舊綁定、撤銷 Session、強制重綁 TOTP，並留存不含機敏值之審計紀錄。 |
+| `IAM-FR-006` | 1. `OPS_ADMIN` 呼叫角色或權限管理 API 回傳 `403 FORBIDDEN`；嘗試將 5 項 `SUPER_ADMIN` 保留權限加入自訂角色回傳 `409 RESERVED_PERMISSION`。<br/>2. 任何帳號（含 `SUPER_ADMIN`）嘗試自我提權／修改自身角色回傳 **`403 FORBIDDEN`**；若同時觸及最後一位 `SUPER_ADMIN` 保護，仍優先回 `403`。<br/>3. 具合法權限之 `SUPER_ADMIN` 嘗試停用或降權系統中最後一位 `ACTIVE` 的 `SUPER_ADMIN`，或兩筆併發請求搶輸時，回傳 **`409 CONFLICT`**（`LAST_SUPER_ADMIN`）且狀態不變。<br/>4. 高風險操作省略 `reason`，或 trim 後長度小於 5 或大於 500 字元，回傳 `400 INVALID_REQUEST`（嚴禁靜默截斷）。 |
+| `IAM-FR-007` | 1. 內部人員離職停用或買家停權後，即使持 1 秒前簽發且尚餘近 5 分鐘效期的 Access Token 呼叫 API，仍 **0 秒立即**回傳 `403 FORBIDDEN`（`ACCOUNT_NOT_ACTIVE`）。<br/>2. Keycloak 端對應 Session 已同步撤銷；模擬 Keycloak 撤銷失敗時，`mercato_iam` 狀態仍立即生效並排入非同步補償重試（補償 SLA ≤ 5 分鐘）且觸發告警。<br/>3. 買家停權前已成立／已付款的進行中訂單維持原狀態，不會被自動取消；停權後發起新下單被拒。 |
+| `IAM-FR-008` | **（P0 驗收規格與狀態預留；P1 驗收實作）**<br/>1. P0：DB 狀態模型已預留終態 `DEACTIVATED` 與 `anonymized_at` 欄位，以及跨模組未完成訂單檢核介面。<br/>2. P1：存在任一進行中訂單或未結案退換貨／鑑賞期案件時申請註銷回傳 `409 UNFINISHED_ORDERS`；無未完成案件時成功註銷，終態為 `DEACTIVATED` 並記錄 `anonymized_at`，PII 不可逆去識別化、原 Email 不可重複註冊，歷史訂單與帳務紀錄完整保留。 |
+| `IAM-FR-009` | 1. 買家註冊（`REGISTER`）、既有帳號登入成功（`LOGIN`）／失敗、登出、密碼變更與重設（兩者皆記 `PASSWORD_CHANGED`）、MFA 異動（含維運 D20 重設）、開帳／停用、角色權限異動、停權／解封皆產生對應審計紀錄，含 `actor`、`target`、`before`/`after`（非異動事件如登入／登出為 `null`）、`reason`、`correlationId`。<br/>2. 不存在帳號的登入失敗僅寫入應用／存取日誌，**不寫入 `audit_logs`**（D12）。<br/>3. `OPS_ADMIN` 嘗試查詢 `audit_logs` 回傳 `403 FORBIDDEN`（D15）。<br/>4. IP 與 User-Agent 存於獨立分表（`audit_client_info`）留存 180 天且屆期清除（D13）；審計表 `UPDATE` / `DELETE` / `TRUNCATE` 被 DB Trigger 阻擋；審計表與應用日誌完全不存在密碼、Token、MFA Secret 與完整 Cookie。 |
 
 > **補充 NFR 驗收點**：跨 Realm Token 互打回 `403`；嘗試於 DB 直接對外部帳號寫入內部角色被複合外鍵拒絕；單次授權狀態查核 p95 < 5 ms；模擬 JWKS 不可用回 `503`；買家查詢他人資源回 `404`；暴力破解、大量停權／高頻角色異動、Keycloak 補償逾時、審計寫入失敗與敏感欄位攔截告警於 Grafana 規則驗證可觸發。
 
@@ -473,7 +483,7 @@ flowchart TD
 | 承接人／角色 | 交付目標 | 本文件對應重點與待展開項目 |
 | :--- | :--- | :--- |
 | **Henry**（SA / SD） | 系統架構設計、ERD 與 Sequence Diagrams | 1. 設計 `mercato_iam` ERD（`accounts`、`roles`、`permissions`、`role_permissions`、`account_roles`、`audit_logs`），明確標註 `(account_id, realm_type)` 與 `(role_id, realm_type)` 複合外鍵及 `scope_type` / `scope_id`。<br/>2. 繪製即時撤權查詢路徑、Keycloak Admin API 同步撤銷失敗補償、以及「最後一位 `SUPER_ADMIN`」併發加鎖防呆之 Sequence Diagram。<br/>3. 定義 `iam.api` 對 `ordering` / `catalog` 等模組的公開契約（含 P1 註銷檢核介面）。 |
-| **Alex**（UI / UX） | UI Spec 與 Wireframe（`docs/iam/ui-spec.md`） | **範圍對齊**：`docs/iam/ui-spec.md` 預先產出完整 UI 規格；**P0 實作採 Keycloak 託管頁面＋後端 IAM API**（含 D3/D21 登入頁固定提示、D7 改密保留目前裝置、D10 註冊頁 Email 已存在提示），**客製化前後台 SPA 畫面（含買家自助 MFA 與 P1 註銷流程）排程於 P1 實作**（與 `docs/mercato.md` 一致）。 |
-| **Joe / Hank**（Backend） | OpenAPI Spec、Flyway Schema 與程式碼實作 | 1. 依據本文件與 Henry 的 SD（`docs/design/iam.md`）產出 `/api/v1/me/**`、`/api/v1/admin/iam/**` 之 OpenAPI 契約與 Flyway migration（`mercato_iam`）。<br/>2. 實作資料驅動權限點攔截器、每次請求即時查核帳號狀態（p95 < 5 ms）、Keycloak 撤銷非同步補償（SLA ≤ 5 分鐘）、`reason` 5–500 字元驗證、審計 IP 180 天留存機制、Append-Only Trigger 與敏感欄位 Sanitizer。<br/>3. 對齊並升級 P0a 第 4 項既有實作（從 `ADMIN`/`OPERATOR` 平滑演進至權限點與即時撤權）。 |
-| **Mary**（QA） | Test Plan 與 RTM（需求追蹤矩陣） | 1. 以 `IAM-FR-001` ～ `IAM-FR-009` 與 `IAM-NFR-001` ～ `IAM-NFR-005` 建立完整 RTM。<br/>2. 撰寫負向與安全測試案例：跨 Realm Token、DB 複合外鍵越權指派、先驗 Email 再設密（D21）、60 秒冷卻＋IP 限流（D4/D1）、不揭露鎖定狀態（D3）、停權後 0 秒阻擋與 Keycloak 撤銷補償（SLA ≤ 5m）、自我提權 `403` 優先於最後一位 `SUPER_ADMIN` `409`、併發降權／停用最後兩位 `SUPER_ADMIN`、`reason` 邊界（4/5/500/501 字元）、不存在帳號登入失敗不入 `audit_logs`（D12）、`OPS_ADMIN` 查審計回 `403`（D15）、審計表 `UPDATE`/`DELETE` 阻擋、日誌敏感字元掃描。 |
-| **Dennis**（DevOps / SRE） | Keycloak IaC、Bootstrap、Runbook 與告警基線（`docs/iam/operations-baseline.md`） | 1. 配置本機／部署用 Keycloak 雙 Realm（`mercato-buyer` 開啟先驗 Email 再設密註冊、60 秒重寄冷卻與 24h TTL；`mercato-staff` 關閉註冊並強制 TOTP MFA；兩者皆啟用 Brute Force 5 次鎖 15 分鐘）。<br/>2. 建置入口層 IP 限流（每 IP 20 次／5 分鐘，D1）、首位 `SUPER_ADMIN` 安全 Bootstrap 流程與員工遺失 MFA 裝置之 P0 人工重設 Runbook（D20）。<br/>3. 於 Grafana LGTM 建立 `IAM-NFR-005` 與 `docs/iam/operations-baseline.md` 定義之全部告警規則與演練腳本。 |
+| **Alex**（UI / UX） | UI Spec 與 3 處 Keycloak Theme（`docs/iam/ui-spec.md`） | **範圍對齊**：`docs/iam/ui-spec.md` 預先產出完整 UI 規格，**客製化前後台 SPA 畫面（含買家自助 MFA 與 P1 註銷流程）全面移至 P1**（與 `docs/mercato.md` 一致）。**P0 僅修改 3 處 Keycloak Theme**（買家與員工 Realm 共用）：<br/>1. 設定新密碼頁：移除勾選框，改為隱藏欄位固定送出 `logout-sessions=on`（D7）。<br/>2. 登入頁：固定顯示「連續輸入錯誤會暫時鎖定 15 分鐘」（D3）。<br/>3. 買家登入頁：固定顯示未完成註冊請使用「忘記密碼」重新收信完成驗證與設密（D21）。 |
+| **Joe / Hank**（Backend） | OpenAPI Spec、Flyway Schema 與程式碼實作 | 1. 依據本文件與 Henry 的 SD（`docs/design/iam.md`）產出 `/api/v1/me/**`、`/api/v1/admin/iam/**` 之 OpenAPI 契約與 Flyway migration（`mercato_iam`）；**移除 `/api/v1/auth/**`**（登入、註冊、忘記密碼、改密、MFA 綁定皆由 Keycloak 託管頁承載，D11）。<br/>2. 實作資料驅動權限點攔截器、5 項保留權限約束、每次請求即時查核帳號狀態（p95 < 5 ms）與買家首次受保護 API 建立 `users_profile`、Keycloak 撤銷非同步補償（SLA ≤ 5 分鐘）、`reason` 5–500 字元驗證、IP／User-Agent 分表（`audit_client_info`）180 天清除、Append-Only Trigger 與敏感欄位 Sanitizer。<br/>3. 依 `docs/design/iam.md` 第八節分步過渡，從 `ADMIN`/`OPERATOR` 平滑演進至權限點與即時撤權（第 4 步正式啟用即時生效）。 |
+| **Mary**（QA） | Test Plan 與 RTM（需求追蹤矩陣） | 1. 以 `IAM-FR-001` ～ `IAM-FR-009` 與 `IAM-NFR-001` ～ `IAM-NFR-005` 建立完整 RTM。<br/>2. 撰寫負向與安全測試案例：跨 Realm Token、DB 複合外鍵越權指派、先驗 Email 再設密（D21）、60 秒冷卻（不回 429）＋入口 IP 限流回 429（D4/D1）、不揭露鎖定狀態（D3）、停權後 0 秒阻擋與 Keycloak 撤銷補償（SLA ≤ 5m）、自我提權 `403` 優先於最後一位 `SUPER_ADMIN` `409`、5 項保留權限回 `409 RESERVED_PERMISSION`、併發降權／停用最後兩位 `SUPER_ADMIN`、`reason` 邊界（4/5/500/501 字元）、不存在帳號登入失敗不入 `audit_logs`（D12）、`OPS_ADMIN` 查審計回 `403`（D15）、審計表 `UPDATE`/`DELETE` 阻擋、日誌敏感字元掃描。 |
+| **Dennis**（DevOps / SRE） | Keycloak IaC、Bootstrap、Runbook 與告警基線（`docs/iam/operations-baseline.md`） | 1. 配置本機／部署用 Keycloak 雙 Realm（`mercato-buyer` 開啟先驗 Email 再設密註冊、設定 `VERIFY_EMAIL` `emailResendCooldownSeconds = 60` 與 24h TTL；`mercato-staff` 關閉註冊並強制 TOTP MFA；兩者皆啟用 Brute Force 5 次鎖 15 分鐘）。<br/>2. 建置入口／閘道層 IP 限流（每 IP 20 次／5 分鐘回 `429`，D1）、首位 `SUPER_ADMIN` 安全 Bootstrap 流程，以及員工遺失 MFA 重設（D20）與全體管理員鎖死復原手冊（D14）。<br/>3. 於 Grafana LGTM 建立 `IAM-NFR-005` 與 `docs/iam/operations-baseline.md` 定義之全部告警規則與演練腳本。 |
