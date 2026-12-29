@@ -1086,7 +1086,10 @@ class IamSecurityAndAuditIntegrationTest {
                 .isInstanceOf(DataAccessException.class)
                 .hasMessageContaining("append-only");
 
+        // The audit_client_info foreign key blocks a plain TRUNCATE before the trigger can run.
         assertThatThrownBy(() -> jdbcTemplate.execute("TRUNCATE TABLE mercato_iam.audit_logs"))
+                .hasMessageContaining("cannot truncate a table referenced in a foreign key constraint");
+        assertThatThrownBy(() -> jdbcTemplate.execute("TRUNCATE TABLE mercato_iam.audit_logs CASCADE"))
                 .isInstanceOf(DataAccessException.class)
                 .hasMessageContaining("append-only");
     }
