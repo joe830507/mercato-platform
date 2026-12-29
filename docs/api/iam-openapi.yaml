@@ -1310,7 +1310,7 @@ components:
             roleAssignments:
               type: array
               items: {$ref: '#/components/schemas/RoleAssignment'}
-            version: {type: integer, format: int64, minimum: 1, description: 從 1 開始，每次異動加 1}
+            version: {type: integer, format: int64, minimum: 1, description: 從 1 開始，帳號狀態真的改變才加 1；指派或移除角色不加}
             keycloakSync: {$ref: '#/components/schemas/KeycloakSync'}
     Warnings:
       type: array
