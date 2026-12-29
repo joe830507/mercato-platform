@@ -1,6 +1,6 @@
 # Catalog & Search 細部資料庫設計與 ERD
 
-> **狀態**：已依 Tech Lead 裁定修改，待複審。
+> **狀態**：已通過 Tech Lead 審查。
 > **依據**：[Catalog & Search 系統設計](../design/catalog-search.md)（以下簡稱「設計」）、[ADR-0011](../adr/ADR-0011-product-aggregate-boundary.md)、[ADR-0004](../adr/ADR-0004-transactional-outbox-and-event-publisher-abstraction.md)、[Catalog PRD & SRS](prd-srs.md)、[`mercato.md`](../mercato.md)。內容不一致時以設計與 ADR 為準。
 > **範圍**：PostgreSQL 16 的 `mercato_catalog` 與 `mercato_search`，只含 P0a。本文不是 migration，欄位與約束由後續的 V3 起實作。`mercato_outbox`、`mercato_iam`、庫存的表不在此重述。
 

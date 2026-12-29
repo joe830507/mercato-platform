@@ -259,7 +259,7 @@ mercato-core/
 | 同一個 `Idempotency-Key` 還在處理中 | `409 CHECKOUT_IN_PROGRESS`，稍後用同一個 key 重試 |
 | 同一個 `Idempotency-Key` 搭配不同內容 | `422 IDEMPOTENCY_KEY_REUSED_WITH_DIFFERENT_PAYLOAD` |
 | 未預期的錯誤 | `500 INTERNAL_ERROR`，不透露內部細節 |
-| 沒有金鑰可驗證 token、授權查詢的資料庫故障，或開帳時 Keycloak 無法使用 | `503 SERVICE_UNAVAILABLE` |
+| 沒有金鑰可驗證 token、授權查詢的資料庫故障，或開帳時 Keycloak 無法使用。搜尋時查詢庫存失敗，整個請求回 `503 SERVICE_UNAVAILABLE`，不可當成缺貨 | `503 SERVICE_UNAVAILABLE` |
 
 結帳 API 必須帶 `Idempotency-Key`，以及每項商品的 `expectedPriceMinor`。
 
