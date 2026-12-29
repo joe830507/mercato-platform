@@ -1,0 +1,129 @@
+# Local IAM
+
+Use Docker Compose and Python 3.9+ from this directory. This stack uses
+[Keycloak 26.8.4](https://github.com/keycloak/keycloak/releases/tag/26.8.4)
+in development mode. Keep the host private. Anyone with local access to
+Mailpit can follow action links. Use synthetic addresses only.
+
+## Upgrade from the original 26.1 Compose stack
+
+Do this **before** recreating the old container. The original H2 database
+lives in its writable layer. The new stack persists /opt/keycloak/data in a
+named volume. Startup with --import-realm skips every existing realm, including
+its clients, users, policies and secrets. Editing JSON and restarting will
+never update it. Never use down -v to apply realm changes.
+
+The [upgrade guide](https://www.keycloak.org/docs/26.8.4/upgrading/) describes
+the H2 credential change. Direct H2 migration is unsupported. Use an offline
+export from a copy of the stopped 26.1 database. Keep both the backup and
+export in access-controlled storage outside Git. They contain private keys
+and credential records. Check free space and verify the backup before proceeding.
+
+The following PowerShell example targets the original two local realms only.
+Stop on any failure. Record the old container image ID, project and settings
+first. Replace the backup location with a new private directory.
+
+```powershell
+$backup = Join-Path $HOME 'mercato-26-1-backup'
+New-Item -ItemType Directory -Path $backup -ErrorAction Stop
+$old = docker inspect --format '{{.Image}}' mercato-keycloak
+docker stop mercato-keycloak
+docker cp mercato-keycloak:/opt/keycloak/data/h2 "$backup/h2"
+Get-FileHash "$backup/h2/keycloakdb.mv.db"
+docker run --rm -v "${backup}:/backup" --entrypoint /bin/bash $old -ec 'cd /opt/keycloak/data && mkdir h2 && cp /backup/h2/keycloakdb.mv.db h2/ && /opt/keycloak/bin/kc.sh export --db=dev-file --dir=/backup/export --users=realm_file'
+python prepare-keycloak-import.py "$backup/export" "$backup/staged"
+```
+
+The helper stages the exported local users, including IDs, credentials and
+role assignments, under the new realm policies. Buyer usernames become their
+email addresses. Review counts, unique email addresses and role mappings.
+It replaces realm configuration with the templates and generates new keys.
+Master, sessions, events and custom settings are outside this transfer.
+Keep the original snapshot. For customized installations review and merge
+the export separately, including custom clients, flows, groups and federation.
+The helper rejects some incompatible mappings and refuses an existing target.
+
+Use a **new project** for an isolated rehearsal, with a Compose override for
+the container name and port variables for unused ports. Confirm the destination
+volume is new before import. A previously initialized volume will skip realms.
+
+```powershell
+Set-Content -Encoding ascii "$backup/rehearse.yaml" "services:`n  keycloak:`n    container_name: mercato-keycloak-rehearsal"
+$env:KEYCLOAK_PORT = '18184'
+$env:KEYCLOAK_MANAGEMENT_PORT = '19184'
+docker compose -p mercato-rehearsal -f compose.yaml -f "$backup/rehearse.yaml" run --rm --no-deps -v "${backup}/staged:/staged:ro" keycloak import --db=dev-file --dir=/staged --override=false
+docker compose -p mercato-rehearsal -f compose.yaml -f "$backup/rehearse.yaml" up -d keycloak mailpit
+```
+
+Validate IDs, roles, login and mail below. On failure stop the rehearsal,
+restart the original container and investigate using the copy. On success,
+stop the rehearsal with the same project and files, restore normal port
+variables and repeat the import into the original project's **empty** Keycloak
+volume before starting the stack. Leave PostgreSQL and Redis volumes intact.
+
+```powershell
+docker compose -p mercato-rehearsal -f compose.yaml -f "$backup/rehearse.yaml" down
+Remove-Item Env:KEYCLOAK_PORT, Env:KEYCLOAK_MANAGEMENT_PORT
+docker compose run --rm --no-deps -v "${backup}/staged:/staged:ro" keycloak import --db=dev-file --dir=/staged --override=false
+docker compose up -d
+```
+
+After cutover keep the old image and backup for rollback. Restore the stopped
+snapshot into a separate 26.1 container with the original settings, reconcile
+post-cutover changes and verify identities before switching back. Never attach
+26.1 to upgraded data. Protect or securely retire all export copies.
+
+## Service accounts and checks
+
+Use http://localhost:8180 for discovery, tokens and Admin REST. The fixed
+hostname follows KEYCLOAK_PORT. If changed, also update MERCATO_BUYER_ISSUER_URI
+and MERCATO_STAFF_ISSUER_URI to that base plus /realms/mercato-buyer and
+/realms/mercato-staff respectively. Use the same host even inside the calling
+process. An internal Docker DNS name changes the admin audience.
+
+On first import Keycloak generates four separate confidential client secrets.
+Use each realm's Clients → Credentials in the local Admin Console to provision
+the consumer's private environment. Rotate there and update the matching
+consumer together. Never pass secrets on the command line or log the response.
+The local check reads these process environment variables (a Compose .env
+alone does not export them to Python).
+
+| Client | Buyer variable | Staff variable | Only realm-management role |
+| --- | --- | --- | --- |
+| mercato-iam-sync | MERCATO_BUYER_IAM_SYNC_SECRET | MERCATO_STAFF_IAM_SYNC_SECRET | manage-users |
+| mercato-audit-reader | MERCATO_BUYER_AUDIT_READER_SECRET | MERCATO_STAFF_AUDIT_READER_SECRET | view-events |
+
+Run `python check-iam-clients.py`. It checks both issuers, the 270-second
+lifetime, kc-admin-api scope, admin audience, role and HTTP 200 for the
+permitted resource, 403 for the opposite resource and the other realm.
+The master bootstrap administrator is for local setup only.
+
+## Browser and monitoring checks
+
+1. Check /health/ready on port 9000 and both realms' /.well-known/openid-configuration.
+   Start a standard openid code flow with mercato-storefront and redirect
+   http://localhost:3000/ or mercato-admin and http://localhost:5173/.
+   Grafana uses 3000 by default, so move GRAFANA_PORT when running the storefront.
+2. Buyer registration should ask only for email. Confirm the Mailpit link
+   before setting a password. Try Forgot password from a new session. Each
+   flow has an independent 60-second per-account cooldown. Check message
+   counts on immediate retry and after 60 seconds. Inspect the action token
+   locally without sharing it. exp minus iat is 86400 for verify-email and
+   300 for reset-credentials. A suppressed resend need not return 429.
+3. Staff must have no registration link. A password alone leads to TOTP
+   setup or challenge. Verify cancellation yields no authorization code.
+   Both realms disable password grants, including the realm admin-cli.
+   Check 5 failures, 901-second wait increment and maximum, 900-second
+   reset window and zero quick-login check in Realm settings. Confirm
+   seven-day events including REGISTER and admin events without representations.
+4. At http://localhost:9090/targets check Keycloak is UP. Inspect /alerts.
+   The rules evaluate scrape loss and the two realms' combined temporary
+   lockout counter. Prometheus increase extrapolates and needs prior samples,
+   so a first event before baseline may be missed. No IP labels or external
+   notifications are configured. Edge limits, event polling lag, revocation
+   backlog, business, JWKS and audit signals require their producers.
+
+```sh
+docker compose exec -T iam-prometheus promtool check config /etc/prometheus/prometheus.yml
+docker compose exec -T iam-prometheus promtool test rules /etc/prometheus/iam.test.yml
+```
