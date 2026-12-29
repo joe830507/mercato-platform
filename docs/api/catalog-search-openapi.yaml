@@ -1,0 +1,2249 @@
+openapi: 3.1.0
+info:
+  title: mercato Catalog & Search API
+  version: 0.1.0
+  summary: 模組二「商品目錄與搜尋（catalog + search）」P0a 後端 API
+  description: |
+    依據 [商品目錄與搜尋設計](../design/catalog-search.md)、[ADR-0011](../adr/ADR-0011-product-aggregate-boundary.md)、[PRD & SRS](../catalog/prd-srs.md) 與 [mercato.md](../mercato.md)；格式與通用錯誤沿用 [IAM API](iam-openapi.yaml)。
+    本檔描述**目標行為**，不代表已經上線。PRD 與設計不同之處，以設計第十一節 A 為準。
+
+    ## 標示
+
+    * `x-required-permissions`：需要的權限點。買家 API 不需登入，因此沒有這個欄位。
+    * `x-implementation-status`：`existing` 是現有端點（回應依本檔增加欄位），`planned` 是尚未實作。
+
+    ## 不在本檔的項目
+
+    * **沒有品牌清單 API**（owner 決定 B1）：P0 只做「點品牌名稱看同品牌商品」，也就是把商品的 `brand` 原樣帶入搜尋的 `brand` 參數。
+    * **沒有刪除商品、刪除 SKU、重建索引、搬移分類的 API。**商品不再使用時改為封存。
+    * 圖片上傳屬 P1；送審、強制下架與賣家後台屬 P2。
+    * 庫存數量調整屬於庫存模組，本檔只有公開的「是否有貨」查詢。
+
+    ## 授權
+
+    * 買家 API 不需登入，前端不要附上 `Authorization` 標頭。若仍附上，Token 會照常驗證，無效或過期時回 `401 UNAUTHENTICATED`。
+    * `/api/v1/admin/**` 只接受 `mercato-staff` 的 Token，跨 realm 回 `403 FORBIDDEN`。
+    * 四個權限點 `catalog:product:read`、`catalog:product:write`、`catalog:product:publish`、`catalog:category:write` 都授予 `SUPER_ADMIN` 與 `OPS_ADMIN`，都不是保留權限。
+
+    ## 金額
+
+    `priceMinor`、`minPriceMinor`、`maxPriceMinor` 的單位都是**分**，幣別只有 `TWD`。售價須為 100 的倍數，100 至 10,000,000,000（1 元至 1 億元）。元與分的換算只在畫面做。
+
+    ## 樂觀鎖
+
+    * 除了建立商品與建立分類，後台寫入都必須帶 `expectedVersion`；沒帶回 `400`，不是最新回 `409 VERSION_CONFLICT`，`details.currentVersion` 是目前版本。
+    * **SKU 沒有自己的版本**。SKU 的寫入帶的是**商品**的 `version`，因此兩人改同一商品的不同 SKU 也會衝突。
+    * `priceVersion` 只供結帳判斷變價，不可當成 `expectedVersion`。
+    * 商品的寫入成功都回**完整商品**，下一次寫入用回應中新的 `version`。
+    * 內容或狀態與現況相同時回 `200` 與現況，`version` 不變。
+    * 回應遺失後以舊版本重送會得到 `409 VERSION_CONFLICT`，不會重複執行；重新讀取即可確認。
+
+    ## 錯誤
+
+    錯誤一律為 RFC 9457 `application/problem+json`，並附 `code` 與 `correlationId`。用戶端應依 `code` 判斷，不可依 `title` 或 `detail`。**請求內容有錯回 `400`，目標目前的狀態不允許回 `409`。**
+
+    | 狀態 | `code` | 情況 |
+    | --- | --- | --- |
+    | 400 | `INVALID_REQUEST` | 輸入錯誤。含不存在的 `categoryId`／`parentId`、第 4 層分類、超過 100 個 SKU、超過 5 組屬性、圖片網址不合規則、`reason` 長度不符、游標無效 |
+    | 401 | `UNAUTHENTICATED` | 沒登入，或 Token 無效、過期 |
+    | 403 | `FORBIDDEN` | 權限不足或跨 realm |
+    | 403 | `ACCOUNT_NOT_ACTIVE` | 帳號不是 `ACTIVE`；不透露是哪一種狀態 |
+    | 404 | `NOT_FOUND` | 網址上的商品、SKU 或分類不存在，或 SKU 不屬於該商品；買家 API 也用於看不到的商品 |
+    | 409 | `INVALID_STATUS_TRANSITION` | 不在狀態圖上的轉換，或商品已封存 |
+    | 409 | `VERSION_CONFLICT` | `expectedVersion` 不是最新 |
+    | 409 | `CATEGORY_NOT_LEAF` | 把商品掛到有子分類的分類 |
+    | 409 | `CATEGORY_HAS_CHILDREN` | 刪除有子分類的分類 |
+    | 409 | `CATEGORY_HAS_PRODUCTS` | 在有商品的分類新增子分類，或刪除有商品的分類；含任何狀態的商品 |
+    | 409 | `CATEGORY_NAME_EXISTS` | 同一層（含根層）已有同名分類 |
+    | 409 | `SKU_SPEC_NAMES_MISMATCH` | 屬性名稱與同商品其他 SKU 不一致 |
+    | 409 | `SKU_SPEC_DUPLICATE` | 同商品已有相同的規格組合，含停售的 |
+    | 409 | `SKU_CODE_EXISTS` | 同一賣家已有這個貨號，不分大小寫 |
+    | 409 | `NO_ACTIVE_SKU` | 上架時沒有可售 SKU |
+    | 409 | `PRIMARY_IMAGE_REQUIRED` | 上架時沒有主圖，或移除上架中商品的主圖 |
+    | 409 | `LAST_ACTIVE_SKU` | 停售上架中商品的最後一個可售 SKU |
+    | 500 | `INTERNAL_ERROR` | 未預期的錯誤，不透露內部細節 |
+    | 503 | `SERVICE_UNAVAILABLE` | 沒有金鑰可驗證 Token、授權查詢的資料庫故障，或搜尋時查詢庫存失敗 |
+
+    ### 同時違反多項時
+
+    後台寫入通過登入與權限檢查後，依序只回第一個：
+
+    1. `400 INVALID_REQUEST`：格式、範圍，以及請求內容引用了不存在的分類、第 4 層分類。
+    2. `404 NOT_FOUND`。
+    3. 商品已封存：`409 INVALID_STATUS_TRANSITION`。唯一例外是只改分類，見「更新商品基本資料」。
+    4. `409 VERSION_CONFLICT`。
+    5. 與現況相同：回 `200` 與現況。
+    6. 第 101 個 SKU：`400 INVALID_REQUEST`，因為要先讀到商品才能判斷。
+    7. 其他 `409`，依上表由上到下。
+
+    ### 指出有問題的欄位
+
+    `400` 以選填的 `details.errors[]` 指出欄位。三種 `SKU_*` 的 `409` 也附相同格式的 `details.errors[]`，讓前端在一次建立多個 SKU 時知道是哪一個，`code` 固定為 `INVALID_VALUE`。
+
+    **`details.errors[]` 是選填，前端不能假設一定有。**併發寫入由資料庫的唯一約束擋下時，可能無法確定是哪一個 SKU，此時會省略；前端要能只依 `code` 顯示整體訊息。
+
+    ## 文字與未知欄位
+
+    * 輸入文字先去除前後空白再檢查與保存。長度以 Unicode 字元（code point）計算；不可含控制字元，只有 `description` 可以有換行與 Tab。
+    * 請求中不認得的欄位會被忽略，含不可輸入的 `sellerId`、`specName`、`version`。`PUT` 商品帶 `status`、`PUT` SKU 帶 `priceMinor` 也不會生效，要用專屬端點。
+    * 用戶端必須能接受回應中不認得的欄位與列舉值；P2 會增加商品狀態。
+
+    ## 操作原因 `reason`
+
+    下架與封存**必填**。先去除前後空白，再檢查是否為 5 至 500 個 Unicode 字元，不符回 `400 INVALID_REQUEST`，不會截斷後接受。內容會永久保存在審計，**不可填入個資、密碼或 Token**。
+
+    其他有請求內容的後台寫入都可選填：不帶或為 `null` 表示沒有原因；有填就用同一規則，空白字串回 `400`。
+
+    ## 分頁
+
+    `size` 預設 20、最多 100，超出範圍回 `400`；把回應的 `nextCursor` 原樣帶入 `cursor` 取下一頁。游標不透明，並綁定篩選條件與排序；換條件、被改過或格式錯誤都回 `400`。
+
+    後台清單沿用 IAM 的 `items`、`nextCursor`、`hasMore`；買家搜尋維持現有的 `items`、`nextCursor`，以 `nextCursor` 是否為 `null` 判斷最後一頁。
+servers:
+  - url: https://api.example.com
+    description: 範例網址，依部署環境替換
+tags:
+  - name: Search
+    description: 買家搜尋，資料約數秒內與商品同步
+  - name: Products
+    description: 買家商品詳情與分類，直接讀主資料
+  - name: Inventory
+    description: 公開的有貨查詢，由庫存模組提供
+  - name: Admin Products
+    description: 後台商品
+  - name: Admin SKUs
+    description: 後台規格（SKU）
+  - name: Admin Categories
+    description: 後台分類
+
+paths:
+  /api/v1/search/products:
+    parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+    get:
+      tags: [Search]
+      operationId: searchProducts
+      summary: 搜尋商品
+      description: |
+        只回上架中且至少有一個可售 SKU 的商品。各條件之間是「且」。結果來自索引，商品異動約數秒後生效；詳情與結帳一律以主資料為準。
+
+        * 全部缺貨的商品仍會出現，`inStock` 為 `false`，畫面標示「暫時缺貨」。`inStock` 只供顯示，能不能買以結帳為準。
+        * 查詢庫存失敗時，整個請求回 `503 SERVICE_UNAVAILABLE`，不回部分結果，也不會把商品當成缺貨。前端顯示可重試的錯誤。
+        * 價格區間只要有任一可售 SKU 落在範圍內（含上下限）就符合，因此回傳的最低價或最高價可能在範圍外。
+        * 空字串的 `categoryId`、`brand` 與空白的 `keyword` 都視為沒有條件。
+      security: []
+      x-implementation-status: existing
+      parameters:
+        - name: keyword
+          in: query
+          description: |
+            最多 100 個 Unicode 字元，以空白分詞，每個詞都要出現在名稱、品牌、可售 SKU 的規格值，或所屬分類（含上層）的名稱。不分大小寫與全形半形。
+
+            `%`、`_`、引號與 emoji 沒有特殊意義；只有符號或 emoji 時沒有結果。含控制字元或無法解碼（例如 `%zz`）回 `400`。
+          schema: {type: string, maxLength: 100}
+          example: 耳機 nova
+        - $ref: '#/components/parameters/CategoryFilter'
+        - name: brand
+          in: query
+          description: |
+            品牌，一次一個。正規化（NFKC、轉小寫、連續空白收斂）後完整比對並保留符號，`AT&T` 與 `ATT` 是不同品牌。前端把商品的 `brand` 原樣做 URL 編碼帶入即可。超過 100 字或含控制字元回 `400`。
+          schema: {type: string, maxLength: 100}
+          example: Nova Audio
+        - name: minPriceMinor
+          in: query
+          description: 價格下限（含），單位是分。負數或大於 `maxPriceMinor` 回 `400`
+          schema: {type: integer, format: int64, minimum: 0}
+          example: 100000
+        - name: maxPriceMinor
+          in: query
+          description: 價格上限（含），單位是分
+          schema: {type: integer, format: int64, minimum: 0}
+          example: 500000
+        - name: sort
+          in: query
+          description: |
+            沒帶時，有關鍵字為 `RELEVANCE`，沒有為 `NEWEST`；沒有關鍵字卻指定 `RELEVANCE` 等同 `NEWEST`。
+
+            * `RELEVANCE`：相關度，同級以最新上架優先
+            * `NEWEST`：最近一次上架時間，由新到舊
+            * `PRICE_ASC`、`PRICE_DESC`：都用可售 SKU 的最低價
+
+            同值時一律再以商品 ID 由小到大排序。
+          schema: {$ref: '#/components/schemas/ProductSort'}
+        - $ref: '#/components/parameters/Size'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: 成功；沒有符合的商品時 `items` 為空清單
+          headers:
+            X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ProductHitPage'}
+              example:
+                items:
+                  - productId: prd_019403f08a1c7b2e9c44000000000001
+                    categoryId: cat_019403f08a1c7b2e9c44000000000002
+                    title: Nova 無線耳機
+                    brand: Nova Audio
+                    primaryImageUrl: https://images.example.com/nova-bt/main.jpg
+                    minPriceMinor: 129000
+                    maxPriceMinor: 139000
+                    currency: TWD
+                    inStock: true
+                nextCursor: null
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/InvalidToken'}
+        '500': {$ref: '#/components/responses/InternalError'}
+        '503': {$ref: '#/components/responses/SearchUnavailable'}
+
+  /api/v1/products/{productId}:
+    parameters:
+      - $ref: '#/components/parameters/ProductId'
+      - $ref: '#/components/parameters/CorrelationId'
+    get:
+      tags: [Products]
+      operationId: getProduct
+      summary: 取得商品詳情
+      description: |
+        直接讀主資料，下架與改價立即生效。只回可售的 SKU，不回貨號、狀態與版本。
+
+        * 草稿、下架、封存、沒有可售 SKU、不存在，以及格式不符的 ID，一律回相同的 `404 NOT_FOUND`。
+        * 回應不可快取（`Cache-Control: no-store`，含 `404`），否則下架與改價不會立即生效。
+        * 不含庫存。畫面另外呼叫 `GET /api/v1/inventory/availability`，並處理它載入中與失敗的樣子。
+      security: []
+      x-implementation-status: existing
+      responses:
+        '200':
+          description: 成功
+          headers:
+            X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+            Cache-Control: {$ref: '#/components/headers/NoStore'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Product'}
+              example:
+                productId: prd_019403f08a1c7b2e9c44000000000001
+                categoryId: cat_019403f08a1c7b2e9c44000000000002
+                title: Nova 無線耳機
+                description: 藍牙 5.4，續航 30 小時。
+                brand: Nova Audio
+                images:
+                  - {url: 'https://images.example.com/nova-bt/main.jpg', primary: true}
+                  - {url: 'https://images.example.com/nova-bt/side.jpg', primary: false}
+                skus:
+                  - skuId: sku_019403f08a1c7b2e9c44000000000011
+                    sellerId: sel_self_operated
+                    specName: 黑色
+                    attributes:
+                      - {name: 顏色, value: 黑色}
+                    imageUrl: null
+                    priceMinor: 129000
+                    currency: TWD
+                    priceVersion: 1
+                  - skuId: sku_019403f08a1c7b2e9c44000000000012
+                    sellerId: sel_self_operated
+                    specName: 白色
+                    attributes:
+                      - {name: 顏色, value: 白色}
+                    imageUrl: https://images.example.com/nova-bt/white.jpg
+                    priceMinor: 139000
+                    currency: TWD
+                    priceVersion: 1
+        '404': {$ref: '#/components/responses/NotFound'}
+        '401': {$ref: '#/components/responses/InvalidToken'}
+        '500': {$ref: '#/components/responses/InternalError'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
+
+  /api/v1/products/categories:
+    parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+    get:
+      tags: [Products]
+      operationId: listCategories
+      summary: 取得全部分類
+      description: |
+        一次回全部分類，不分頁。依層級由上到下，同層再依分類 ID 由小到大，因此上層一定排在子分類之前，同層順序固定。回應維持現有的陣列格式，新增 `version`。後台也用這個端點讀取分類，更名與刪除時把 `version` 當成 `expectedVersion`。
+
+        沒有任何分類的 `parentId` 指向它，就是葉節點，可以掛商品。
+      security: []
+      x-implementation-status: existing
+      responses:
+        '200':
+          description: 成功
+          headers:
+            X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/Category'}
+              example:
+                - {categoryId: cat_019403f08a1c7b2e9c44000000000001, parentId: null, name: 3C, version: 1}
+                - {categoryId: cat_019403f08a1c7b2e9c44000000000002, parentId: cat_019403f08a1c7b2e9c44000000000001, name: 耳機, version: 1}
+        '401': {$ref: '#/components/responses/InvalidToken'}
+        '500': {$ref: '#/components/responses/InternalError'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
+
+  /api/v1/inventory/availability:
+    parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+    get:
+      tags: [Inventory]
+      operationId: getAvailability
+      summary: 查詢 SKU 是否有貨
+      description: |
+        只回是否有貨，不回數量。只供顯示，能不能買以結帳為準。回應不可快取（`Cache-Control: no-store`）。
+
+        * 一次 1 至 100 個，逗號分隔；重複的合併成一筆，合併後才計算數量。回應依第一次出現的順序。
+        * 不存在的 SKU 與沒有庫存資料的 SKU 都回 `false`，不回 `404`。
+        * 沒帶 `skuIds`、含空的項目（例如 `a,,b`）或 ID 格式不符，回 `400`。
+      security: []
+      x-implementation-status: planned
+      parameters:
+        - name: skuIds
+          in: query
+          required: true
+          style: form
+          explode: false
+          description: SKU ID，逗號分隔。`maxItems` 指合併重複之後的數量
+          schema:
+            type: array
+            minItems: 1
+            maxItems: 100
+            items: {$ref: '#/components/schemas/SkuId'}
+          example: [sku_019403f08a1c7b2e9c44000000000011, sku_019403f08a1c7b2e9c44000000000012]
+      responses:
+        '200':
+          description: 成功
+          headers:
+            X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+            Cache-Control: {$ref: '#/components/headers/NoStore'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Availability'}
+              example:
+                items:
+                  - {skuId: sku_019403f08a1c7b2e9c44000000000011, inStock: true}
+                  - {skuId: sku_019403f08a1c7b2e9c44000000000012, inStock: false}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/InvalidToken'}
+        '500': {$ref: '#/components/responses/InternalError'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
+
+  /api/v1/admin/catalog/products:
+    parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+    get:
+      tags: [Admin Products]
+      operationId: listAdminProducts
+      summary: 查詢商品清單
+      description: |
+        回任何狀態的商品摘要，依建立時間由新到舊，同時間再依商品 ID。空字串的篩選視為沒有條件。
+
+        建立商品的回應遺失時，用 `skuCode` 查詢確認是否已建立。
+      security: [{staffBearer: []}]
+      x-required-permissions: ['catalog:product:read']
+      x-implementation-status: planned
+      parameters:
+        - name: status
+          in: query
+          description: 沒帶時回全部狀態，含已封存
+          schema: {$ref: '#/components/schemas/ProductStatus'}
+        - $ref: '#/components/parameters/CategoryFilter'
+        - name: skuCode
+          in: query
+          description: 貨號，完整比對、不分大小寫，含停售的 SKU。格式不符回 `400`。
+          schema: {$ref: '#/components/schemas/SkuCode'}
+          example: NOVA-BT-BLK
+        - $ref: '#/components/parameters/Size'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: 成功
+          headers:
+            X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AdminProductPage'}
+              example:
+                items:
+                  - productId: prd_019403f08a1c7b2e9c44000000000001
+                    title: Nova 無線耳機
+                    status: ACTIVE
+                    categoryId: cat_019403f08a1c7b2e9c44000000000002
+                    brand: Nova Audio
+                    primaryImageUrl: https://images.example.com/nova-bt/main.jpg
+                    skuCount: 2
+                    minPriceMinor: 129000
+                    maxPriceMinor: 139000
+                    currency: TWD
+                    version: 5
+                    createdAt: '2026-12-29T03:00:00Z'
+                nextCursor: null
+                hasMore: false
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '500': {$ref: '#/components/responses/InternalError'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
+    post:
+      tags: [Admin Products]
+      operationId: createProduct
+      summary: 建立商品
+      description: |
+        建立 `DRAFT` 商品，可同時建立 0 至 100 個 SKU，全部成功或全部不寫入。商品 ID、SKU ID 與賣家由後端填入。
+
+        * 只有 `title`、`categoryId` 必填；沒帶的 `description` 為空字串、`brand` 為 `null`、`images` 與 `skus` 為空清單。
+        * SKU 的 `status` 預設 `ACTIVE`，商品上架前買家看不到。
+        * 同一份請求內的 SKU 彼此衝突，也回相同的 `409`。
+        * **貨號是自然鍵**：回應遺失後重送會得到 `409 SKU_CODE_EXISTS`，請改用貨號查詢確認。沒有帶 SKU 的草稿沒有這層保護，重送會多一份草稿。
+      security: [{staffBearer: []}]
+      x-required-permissions: ['catalog:product:write']
+      x-implementation-status: planned
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/CreateProductRequest'}
+            example:
+              title: Nova 無線耳機
+              description: 藍牙 5.4。
+              categoryId: cat_019403f08a1c7b2e9c44000000000002
+              brand: Nova Audio
+              images:
+                - {url: 'https://images.example.com/nova-bt/main.jpg', primary: true}
+              skus:
+                - skuCode: NOVA-BT-BLK
+                  attributes:
+                    - {name: 顏色, value: 黑色}
+                  priceMinor: 129000
+                  currency: TWD
+      responses:
+        '201':
+          description: 已建立，沒有 `Location` 標頭
+          headers:
+            X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AdminProduct'}
+              examples:
+                ProductCreated: {$ref: '#/components/examples/ProductCreated'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '500': {$ref: '#/components/responses/InternalError'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
+        '409':
+          description: 分類不是葉節點，或 SKU 衝突
+          headers:
+            X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+          content:
+            application/problem+json:
+              schema: {$ref: '#/components/schemas/Problem'}
+              examples:
+                CATEGORY_NOT_LEAF: {$ref: '#/components/examples/CATEGORY_NOT_LEAF'}
+                SKU_SPEC_NAMES_MISMATCH: {$ref: '#/components/examples/SKU_SPEC_NAMES_MISMATCH'}
+                SKU_SPEC_DUPLICATE: {$ref: '#/components/examples/SKU_SPEC_DUPLICATE'}
+                SKU_CODE_EXISTS: {$ref: '#/components/examples/SKU_CODE_EXISTS'}
+
+  /api/v1/admin/catalog/products/{productId}:
+    parameters:
+      - $ref: '#/components/parameters/ProductId'
+      - $ref: '#/components/parameters/CorrelationId'
+    get:
+      tags: [Admin Products]
+      operationId: getAdminProduct
+      summary: 取得後台商品詳情
+      description: 回任何狀態的完整商品，含停售的 SKU、貨號與 `version`。
+      security: [{staffBearer: []}]
+      x-required-permissions: ['catalog:product:read']
+      x-implementation-status: planned
+      responses:
+        '200':
+          description: 成功
+          headers:
+            X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AdminProduct'}
+              examples:
+                ProductPublished: {$ref: '#/components/examples/ProductPublished'}
+                ProductArchived: {$ref: '#/components/examples/ProductArchived'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '500': {$ref: '#/components/responses/InternalError'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
+    put:
+      tags: [Admin Products]
+      operationId: updateProduct
+      summary: 更新商品基本資料
+      description: |
+        **整份取代**名稱、描述、分類、品牌與圖片，不影響 SKU、價格與狀態。
+
+        * 每個欄位都必須帶，沒帶回 `400`（`REQUIRED`），避免漏帶欄位而清空資料。清除品牌用 `null`，清除圖片用空清單。
+        * 上架中的商品不能移除主圖，回 `409 PRIMARY_IMAGE_REQUIRED`，要先下架。原本就沒有圖片的既有商品，仍可修改其他欄位。
+        * **封存的商品只能改分類**：其他欄位照原值送回；任何一個不同就回 `409 INVALID_STATUS_TRANSITION`。新分類也必須是葉節點。
+      security: [{staffBearer: []}]
+      x-required-permissions: ['catalog:product:write']
+      x-implementation-status: planned
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/UpdateProductRequest'}
+            example:
+              title: Nova 無線耳機
+              description: 藍牙 5.4，續航 30 小時。
+              categoryId: cat_019403f08a1c7b2e9c44000000000002
+              brand: Nova Audio
+              images:
+                - {url: 'https://images.example.com/nova-bt/main.jpg', primary: true}
+                - {url: 'https://images.example.com/nova-bt/side.jpg', primary: false}
+              expectedVersion: 1
+      responses:
+        '200':
+          description: 已更新，或與現況相同
+          headers:
+            X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AdminProduct'}
+              examples:
+                ProductUpdated: {$ref: '#/components/examples/ProductUpdated'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '500': {$ref: '#/components/responses/InternalError'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
+        '409':
+          description: 已封存、版本不符、分類不是葉節點，或移除上架中商品的主圖
+          headers:
+            X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+          content:
+            application/problem+json:
+              schema: {$ref: '#/components/schemas/Problem'}
+              examples:
+                INVALID_STATUS_TRANSITION: {$ref: '#/components/examples/INVALID_STATUS_TRANSITION'}
+                VERSION_CONFLICT: {$ref: '#/components/examples/VERSION_CONFLICT'}
+                CATEGORY_NOT_LEAF: {$ref: '#/components/examples/CATEGORY_NOT_LEAF'}
+                PRIMARY_IMAGE_REQUIRED: {$ref: '#/components/examples/PRIMARY_IMAGE_REQUIRED'}
+
+  /api/v1/admin/catalog/products/{productId}/publish:
+    parameters:
+      - $ref: '#/components/parameters/ProductId'
+      - $ref: '#/components/parameters/CorrelationId'
+    post:
+      tags: [Admin Products]
+      operationId: publishProduct
+      summary: 上架商品
+      description: |
+        `DRAFT` 或 `INACTIVE` 改為 `ACTIVE`，並更新 `listedAt`。先檢查至少有一個可售 SKU，再檢查有主圖。
+
+        已經上架時回 `200` 與現況，不更新 `listedAt`。
+      security: [{staffBearer: []}]
+      x-required-permissions: ['catalog:product:publish']
+      x-implementation-status: planned
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/VersionedRequest'}
+            example: {expectedVersion: 4}
+      responses:
+        '200':
+          description: 已上架
+          headers:
+            X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AdminProduct'}
+              examples:
+                ProductPublished: {$ref: '#/components/examples/ProductPublished'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '500': {$ref: '#/components/responses/InternalError'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
+        '409':
+          description: 已封存、版本不符、沒有可售 SKU，或沒有主圖
+          headers:
+            X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+          content:
+            application/problem+json:
+              schema: {$ref: '#/components/schemas/Problem'}
+              examples:
+                INVALID_STATUS_TRANSITION: {$ref: '#/components/examples/INVALID_STATUS_TRANSITION'}
+                VERSION_CONFLICT: {$ref: '#/components/examples/VERSION_CONFLICT'}
+                NO_ACTIVE_SKU: {$ref: '#/components/examples/NO_ACTIVE_SKU'}
+                PRIMARY_IMAGE_REQUIRED: {$ref: '#/components/examples/PRIMARY_IMAGE_REQUIRED'}
+
+  /api/v1/admin/catalog/products/{productId}/unpublish:
+    parameters:
+      - $ref: '#/components/parameters/ProductId'
+      - $ref: '#/components/parameters/CorrelationId'
+    post:
+      tags: [Admin Products]
+      operationId: unpublishProduct
+      summary: 下架商品
+      description: |
+        `ACTIVE` 改為 `INACTIVE`，`reason` 必填。詳情與結帳立即生效，搜尋約數秒後生效。
+
+        已經下架時回 `200` 與現況；草稿回 `409 INVALID_STATUS_TRANSITION`。
+      security: [{staffBearer: []}]
+      x-required-permissions: ['catalog:product:publish']
+      x-implementation-status: planned
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/VersionedReasonRequest'}
+            example: {expectedVersion: 8, reason: 供應商通知停產}
+      responses:
+        '200':
+          description: 已下架
+          headers:
+            X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AdminProduct'}
+              examples:
+                ProductUnpublished: {$ref: '#/components/examples/ProductUnpublished'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '500': {$ref: '#/components/responses/InternalError'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
+        '409':
+          description: 商品是草稿或已封存，或版本不符
+          headers:
+            X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+          content:
+            application/problem+json:
+              schema: {$ref: '#/components/schemas/Problem'}
+              examples:
+                INVALID_STATUS_TRANSITION: {$ref: '#/components/examples/INVALID_STATUS_TRANSITION'}
+                VERSION_CONFLICT: {$ref: '#/components/examples/VERSION_CONFLICT'}
+
+  /api/v1/admin/catalog/products/{productId}/archive:
+    parameters:
+      - $ref: '#/components/parameters/ProductId'
+      - $ref: '#/components/parameters/CorrelationId'
+    post:
+      tags: [Admin Products]
+      operationId: archiveProduct
+      summary: 封存商品
+      description: |
+        `DRAFT`、`ACTIVE`、`INACTIVE` 都可以封存，`reason` 必填。**封存是終態，無法復原**，之後只能改分類。
+
+        再次封存回 `409 INVALID_STATUS_TRANSITION`，不是 `200`。
+      security: [{staffBearer: []}]
+      x-required-permissions: ['catalog:product:publish']
+      x-implementation-status: planned
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/VersionedReasonRequest'}
+            example: {expectedVersion: 9, reason: 商品停產不再販售}
+      responses:
+        '200':
+          description: 已封存
+          headers:
+            X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AdminProduct'}
+              examples:
+                ProductArchived: {$ref: '#/components/examples/ProductArchived'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '500': {$ref: '#/components/responses/InternalError'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
+        '409':
+          description: 已封存，或版本不符
+          headers:
+            X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+          content:
+            application/problem+json:
+              schema: {$ref: '#/components/schemas/Problem'}
+              examples:
+                INVALID_STATUS_TRANSITION: {$ref: '#/components/examples/INVALID_STATUS_TRANSITION'}
+                VERSION_CONFLICT: {$ref: '#/components/examples/VERSION_CONFLICT'}
+
+  /api/v1/admin/catalog/products/{productId}/skus:
+    parameters:
+      - $ref: '#/components/parameters/ProductId'
+      - $ref: '#/components/parameters/CorrelationId'
+    post:
+      tags: [Admin SKUs]
+      operationId: createSku
+      summary: 新增 SKU
+      description: |
+        新增一個 SKU，排在最後，回完整商品。新的 SKU ID 以貨號在回應中尋找。
+
+        * 每個商品最多 100 個 SKU，含停售的；超過回 `400`。
+        * 屬性名稱必須與同商品其他 SKU 相同，順序可以不同。已有兩個以上 SKU 時不能再增加維度。
+        * 沒有屬性的 SKU 最多一個，且不能與有屬性的 SKU 並存。
+        * 商品上架中時，`ACTIVE` 的新 SKU 會立即開賣；要先建檔請帶 `INACTIVE`。
+        * **已知取捨**：只有 `catalog:product:write`、沒有 `catalog:product:publish` 的人，也能在上架中的商品新增可售 SKU。P2 做審核時再評估。
+      security: [{staffBearer: []}]
+      x-required-permissions: ['catalog:product:write']
+      x-implementation-status: planned
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/CreateSkuRequest'}
+            example:
+              skuCode: NOVA-BT-W
+              attributes:
+                - {name: 顏色, value: 白色}
+              priceMinor: 139000
+              currency: TWD
+              status: ACTIVE
+              expectedVersion: 2
+      responses:
+        '201':
+          description: 已新增，回完整商品
+          headers:
+            X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AdminProduct'}
+              examples:
+                ProductSkuCreated: {$ref: '#/components/examples/ProductSkuCreated'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '500': {$ref: '#/components/responses/InternalError'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
+        '409':
+          description: 已封存、版本不符，或 SKU 衝突
+          headers:
+            X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+          content:
+            application/problem+json:
+              schema: {$ref: '#/components/schemas/Problem'}
+              examples:
+                INVALID_STATUS_TRANSITION: {$ref: '#/components/examples/INVALID_STATUS_TRANSITION'}
+                VERSION_CONFLICT: {$ref: '#/components/examples/VERSION_CONFLICT'}
+                SKU_SPEC_NAMES_MISMATCH: {$ref: '#/components/examples/SKU_SPEC_NAMES_MISMATCH'}
+                SKU_SPEC_DUPLICATE: {$ref: '#/components/examples/SKU_SPEC_DUPLICATE'}
+                SKU_CODE_EXISTS: {$ref: '#/components/examples/SKU_CODE_EXISTS'}
+
+  /api/v1/admin/catalog/products/{productId}/skus/{skuId}:
+    parameters:
+      - $ref: '#/components/parameters/ProductId'
+      - $ref: '#/components/parameters/SkuId'
+      - $ref: '#/components/parameters/CorrelationId'
+    put:
+      tags: [Admin SKUs]
+      operationId: updateSku
+      summary: 更新 SKU 基本資料
+      description: |
+        **整份取代**貨號、屬性與規格圖，三個欄位都必須帶，沒帶回 `400`。清除規格圖用 `null`。
+
+        只有一個 SKU 的商品可以自由更改屬性名稱；有兩個以上時不能增加、移除或改名維度。改價與停售用專屬端點。
+      security: [{staffBearer: []}]
+      x-required-permissions: ['catalog:product:write']
+      x-implementation-status: planned
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/UpdateSkuRequest'}
+            example:
+              skuCode: NOVA-BT-WHT
+              attributes:
+                - {name: 顏色, value: 白色}
+              imageUrl: https://images.example.com/nova-bt/white.jpg
+              expectedVersion: 3
+      responses:
+        '200':
+          description: 已更新，或與現況相同
+          headers:
+            X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AdminProduct'}
+              examples:
+                ProductSkuUpdated: {$ref: '#/components/examples/ProductSkuUpdated'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '500': {$ref: '#/components/responses/InternalError'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
+        '409':
+          description: 已封存、版本不符，或 SKU 衝突
+          headers:
+            X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+          content:
+            application/problem+json:
+              schema: {$ref: '#/components/schemas/Problem'}
+              examples:
+                INVALID_STATUS_TRANSITION: {$ref: '#/components/examples/INVALID_STATUS_TRANSITION'}
+                VERSION_CONFLICT: {$ref: '#/components/examples/VERSION_CONFLICT'}
+                SKU_SPEC_NAMES_MISMATCH: {$ref: '#/components/examples/SKU_SPEC_NAMES_MISMATCH'}
+                SKU_SPEC_DUPLICATE: {$ref: '#/components/examples/SKU_SPEC_DUPLICATE'}
+                SKU_CODE_EXISTS: {$ref: '#/components/examples/SKU_CODE_EXISTS'}
+
+  /api/v1/admin/catalog/products/{productId}/skus/{skuId}/price:
+    parameters:
+      - $ref: '#/components/parameters/ProductId'
+      - $ref: '#/components/parameters/SkuId'
+      - $ref: '#/components/parameters/CorrelationId'
+    post:
+      tags: [Admin SKUs]
+      operationId: changeSkuPrice
+      summary: 更改 SKU 售價
+      description: |
+        詳情與新的結帳立即使用新價，搜尋約數秒後更新，已成立的訂單不受影響。
+
+        價格改變時商品的 `version` 與該 SKU 的 `priceVersion` 都加一；價格相同時回 `200` 與現況，兩者都不變。
+      security: [{staffBearer: []}]
+      x-required-permissions: ['catalog:product:write']
+      x-implementation-status: planned
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ChangeSkuPriceRequest'}
+            example: {priceMinor: 109000, currency: TWD, expectedVersion: 5, reason: 週年慶調整售價}
+      responses:
+        '200':
+          description: 已改價，或與現況相同
+          headers:
+            X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AdminProduct'}
+              examples:
+                ProductPriceChanged: {$ref: '#/components/examples/ProductPriceChanged'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '500': {$ref: '#/components/responses/InternalError'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
+        '409':
+          description: 已封存，或版本不符
+          headers:
+            X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+          content:
+            application/problem+json:
+              schema: {$ref: '#/components/schemas/Problem'}
+              examples:
+                INVALID_STATUS_TRANSITION: {$ref: '#/components/examples/INVALID_STATUS_TRANSITION'}
+                VERSION_CONFLICT: {$ref: '#/components/examples/VERSION_CONFLICT'}
+
+  /api/v1/admin/catalog/products/{productId}/skus/{skuId}/activate:
+    parameters:
+      - $ref: '#/components/parameters/ProductId'
+      - $ref: '#/components/parameters/SkuId'
+      - $ref: '#/components/parameters/CorrelationId'
+    post:
+      tags: [Admin SKUs]
+      operationId: activateSku
+      summary: 恢復販售 SKU
+      description: "`INACTIVE` 改為 `ACTIVE`。已經可售時回 `200` 與現況。"
+      security: [{staffBearer: []}]
+      x-required-permissions: ['catalog:product:publish']
+      x-implementation-status: planned
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/VersionedRequest'}
+            example: {expectedVersion: 7}
+      responses:
+        '200':
+          description: 已恢復販售
+          headers:
+            X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AdminProduct'}
+              examples:
+                ProductSkuActivated: {$ref: '#/components/examples/ProductSkuActivated'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '500': {$ref: '#/components/responses/InternalError'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
+        '409':
+          description: 已封存，或版本不符
+          headers:
+            X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+          content:
+            application/problem+json:
+              schema: {$ref: '#/components/schemas/Problem'}
+              examples:
+                INVALID_STATUS_TRANSITION: {$ref: '#/components/examples/INVALID_STATUS_TRANSITION'}
+                VERSION_CONFLICT: {$ref: '#/components/examples/VERSION_CONFLICT'}
+
+  /api/v1/admin/catalog/products/{productId}/skus/{skuId}/deactivate:
+    parameters:
+      - $ref: '#/components/parameters/ProductId'
+      - $ref: '#/components/parameters/SkuId'
+      - $ref: '#/components/parameters/CorrelationId'
+    post:
+      tags: [Admin SKUs]
+      operationId: deactivateSku
+      summary: 停售 SKU
+      description: |
+        `ACTIVE` 改為 `INACTIVE`。已經停售時回 `200` 與現況。
+
+        商品上架中且這是最後一個可售 SKU 時回 `409 LAST_ACTIVE_SKU`，要先下架商品或恢復其他 SKU。草稿與已下架的商品沒有這個限制。
+      security: [{staffBearer: []}]
+      x-required-permissions: ['catalog:product:publish']
+      x-implementation-status: planned
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/VersionedRequest'}
+            example: {expectedVersion: 6, reason: 白色款暫停供貨}
+      responses:
+        '200':
+          description: 已停售
+          headers:
+            X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AdminProduct'}
+              examples:
+                ProductSkuDeactivated: {$ref: '#/components/examples/ProductSkuDeactivated'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '500': {$ref: '#/components/responses/InternalError'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
+        '409':
+          description: 已封存、版本不符，或是最後一個可售 SKU
+          headers:
+            X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+          content:
+            application/problem+json:
+              schema: {$ref: '#/components/schemas/Problem'}
+              examples:
+                INVALID_STATUS_TRANSITION: {$ref: '#/components/examples/INVALID_STATUS_TRANSITION'}
+                VERSION_CONFLICT: {$ref: '#/components/examples/VERSION_CONFLICT'}
+                LAST_ACTIVE_SKU: {$ref: '#/components/examples/LAST_ACTIVE_SKU'}
+
+  /api/v1/admin/catalog/categories:
+    parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+    post:
+      tags: [Admin Categories]
+      operationId: createCategory
+      summary: 建立分類
+      description: |
+        最多 3 層，建立後不能搬移到別的上層。後台讀取分類用 `GET /api/v1/products/categories`。
+
+        * `parentId` 不帶或為 `null` 時建立根分類；上層不存在或已在第 3 層回 `400`。
+        * 上層已掛有任何狀態的商品（含封存）時回 `409 CATEGORY_HAS_PRODUCTS`，要先把商品改到其他分類。
+        * 名稱正規化後在同一層不可重複。回應遺失後重送會得到 `409 CATEGORY_NAME_EXISTS`，重新讀取分類即可確認。
+      security: [{staffBearer: []}]
+      x-required-permissions: ['catalog:category:write']
+      x-implementation-status: planned
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/CreateCategoryRequest'}
+            example: {name: 耳機, parentId: cat_019403f08a1c7b2e9c44000000000001}
+      responses:
+        '201':
+          description: 已建立
+          headers:
+            X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Category'}
+              example:
+                categoryId: cat_019403f08a1c7b2e9c44000000000002
+                parentId: cat_019403f08a1c7b2e9c44000000000001
+                name: 耳機
+                version: 1
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '500': {$ref: '#/components/responses/InternalError'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
+        '409':
+          description: 上層已有商品，或同層同名
+          headers:
+            X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+          content:
+            application/problem+json:
+              schema: {$ref: '#/components/schemas/Problem'}
+              examples:
+                CATEGORY_HAS_PRODUCTS: {$ref: '#/components/examples/CATEGORY_HAS_PRODUCTS'}
+                CATEGORY_NAME_EXISTS: {$ref: '#/components/examples/CATEGORY_NAME_EXISTS'}
+
+  /api/v1/admin/catalog/categories/{categoryId}:
+    parameters:
+      - $ref: '#/components/parameters/CategoryId'
+      - $ref: '#/components/parameters/CorrelationId'
+    put:
+      tags: [Admin Categories]
+      operationId: renameCategory
+      summary: 更名分類
+      description: 只能改名稱，不能改上層。底下的商品不受影響；以新名稱搜尋約數秒後生效。
+      security: [{staffBearer: []}]
+      x-required-permissions: ['catalog:category:write']
+      x-implementation-status: planned
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/RenameCategoryRequest'}
+            example: {name: 耳機與喇叭, expectedVersion: 1}
+      responses:
+        '200':
+          description: 已更名，或與現況相同
+          headers:
+            X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Category'}
+              example:
+                categoryId: cat_019403f08a1c7b2e9c44000000000002
+                parentId: cat_019403f08a1c7b2e9c44000000000001
+                name: 耳機與喇叭
+                version: 2
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '500': {$ref: '#/components/responses/InternalError'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
+        '409':
+          description: 版本不符，或同層同名
+          headers:
+            X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+          content:
+            application/problem+json:
+              schema: {$ref: '#/components/schemas/Problem'}
+              examples:
+                VERSION_CONFLICT: {$ref: '#/components/examples/VERSION_CONFLICT'}
+                CATEGORY_NAME_EXISTS: {$ref: '#/components/examples/CATEGORY_NAME_EXISTS'}
+    delete:
+      tags: [Admin Categories]
+      operationId: deleteCategory
+      summary: 刪除分類
+      description: |
+        只能刪除沒有子分類、也沒有任何商品（含草稿、下架與封存）的分類。不需要原因。重複刪除回 `404`。
+      security: [{staffBearer: []}]
+      x-required-permissions: ['catalog:category:write']
+      x-implementation-status: planned
+      parameters:
+        - name: expectedVersion
+          in: query
+          required: true
+          description: 分類目前的 `version`；沒帶回 `400`
+          schema: {$ref: '#/components/schemas/Version'}
+          example: 2
+      responses:
+        '204':
+          description: 已刪除，沒有回應內容
+          headers:
+            X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '500': {$ref: '#/components/responses/InternalError'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
+        '409':
+          description: 版本不符、有子分類，或有商品
+          headers:
+            X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+          content:
+            application/problem+json:
+              schema: {$ref: '#/components/schemas/Problem'}
+              examples:
+                VERSION_CONFLICT: {$ref: '#/components/examples/VERSION_CONFLICT'}
+                CATEGORY_HAS_CHILDREN: {$ref: '#/components/examples/CATEGORY_HAS_CHILDREN'}
+                CATEGORY_HAS_PRODUCTS: {$ref: '#/components/examples/CATEGORY_HAS_PRODUCTS'}
+
+components:
+  securitySchemes:
+    staffBearer:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: "`mercato-staff` realm 簽發的 Access Token。以 Authorization Code + PKCE 登入並通過 TOTP 後取得。"
+
+  parameters:
+    CorrelationId:
+      name: X-Correlation-Id
+      in: header
+      required: false
+      description: 選填的追蹤 ID。不合格式時改用系統產生的值，不會回錯誤；實際使用的值見回應的同名標頭。
+      schema: {type: string}
+      example: req_9f2a4c1d8b3e4a70
+    ProductId:
+      name: productId
+      in: path
+      required: true
+      description: 商品 ID。格式不符視為不存在，回 `404`
+      schema: {$ref: '#/components/schemas/ProductId'}
+      example: prd_019403f08a1c7b2e9c44000000000001
+    SkuId:
+      name: skuId
+      in: path
+      required: true
+      description: SKU ID。不屬於該商品或格式不符時回 `404`
+      schema: {$ref: '#/components/schemas/SkuId'}
+      example: sku_019403f08a1c7b2e9c44000000000012
+    CategoryId:
+      name: categoryId
+      in: path
+      required: true
+      description: 分類 ID。格式不符視為不存在，回 `404`
+      schema: {$ref: '#/components/schemas/CategoryId'}
+      example: cat_019403f08a1c7b2e9c44000000000002
+    CategoryFilter:
+      name: categoryId
+      in: query
+      description: 分類 ID，含所有子分類。不存在的分類回空清單；含控制字元回 `400`
+      schema: {type: string}
+      example: cat_019403f08a1c7b2e9c44000000000001
+    Size:
+      name: size
+      in: query
+      description: 每頁筆數
+      schema: {type: integer, minimum: 1, maximum: 100, default: 20}
+    Cursor:
+      name: cursor
+      in: query
+      description: 上一頁回應的 `nextCursor`；取第一頁時不帶
+      schema: {type: string}
+
+  headers:
+    NoStore:
+      description: 不可快取，瀏覽器與 CDN 都不可保存。一定包含 `no-store`，可以另有其他指令
+      schema: {type: string}
+      example: no-store
+    CorrelationId:
+      description: 本次請求的追蹤 ID
+      schema: {type: string, pattern: '^[A-Za-z0-9._-]{1,128}$'}
+
+  responses:
+    InvalidRequest:
+      description: 輸入錯誤
+      headers:
+        X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+      content:
+        application/problem+json:
+          schema: {$ref: '#/components/schemas/Problem'}
+          examples:
+            INVALID_REQUEST: {$ref: '#/components/examples/INVALID_REQUEST'}
+            INVALID_REASON: {$ref: '#/components/examples/INVALID_REASON'}
+    Unauthenticated:
+      description: 沒登入，或 Token 無效、過期
+      headers:
+        X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+      content:
+        application/problem+json:
+          schema: {$ref: '#/components/schemas/Problem'}
+          examples:
+            UNAUTHENTICATED: {$ref: '#/components/examples/UNAUTHENTICATED'}
+    InvalidToken:
+      description: 附上的 Token 無效或過期；不附 `Authorization` 標頭就不會發生
+      headers:
+        X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+      content:
+        application/problem+json:
+          schema: {$ref: '#/components/schemas/Problem'}
+          examples:
+            UNAUTHENTICATED: {$ref: '#/components/examples/UNAUTHENTICATED'}
+    Forbidden:
+      description: 權限不足、跨 realm，或帳號不是 `ACTIVE`
+      headers:
+        X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+      content:
+        application/problem+json:
+          schema: {$ref: '#/components/schemas/Problem'}
+          examples:
+            FORBIDDEN: {$ref: '#/components/examples/FORBIDDEN'}
+            ACCOUNT_NOT_ACTIVE: {$ref: '#/components/examples/ACCOUNT_NOT_ACTIVE'}
+    NotFound:
+      description: 資源不存在；買家 API 也用於看不到的商品
+      headers:
+        X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+      content:
+        application/problem+json:
+          schema: {$ref: '#/components/schemas/Problem'}
+          examples:
+            NOT_FOUND: {$ref: '#/components/examples/NOT_FOUND'}
+    InternalError:
+      description: 未預期的錯誤；後台寫入時審計寫入失敗也會回滾並回這個錯誤
+      headers:
+        X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+      content:
+        application/problem+json:
+          schema: {$ref: '#/components/schemas/Problem'}
+          examples:
+            INTERNAL_ERROR: {$ref: '#/components/examples/INTERNAL_ERROR'}
+    ServiceUnavailable:
+      description: 沒有金鑰可驗證 Token，或授權查詢的資料庫故障；一律不放行
+      headers:
+        X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+      content:
+        application/problem+json:
+          schema: {$ref: '#/components/schemas/Problem'}
+          examples:
+            SERVICE_UNAVAILABLE: {$ref: '#/components/examples/SERVICE_UNAVAILABLE'}
+    SearchUnavailable:
+      description: 查詢庫存失敗，整個搜尋不回結果；或附上 Token 時沒有金鑰可驗證
+      headers:
+        X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+      content:
+        application/problem+json:
+          schema: {$ref: '#/components/schemas/Problem'}
+          examples:
+            INVENTORY_UNAVAILABLE: {$ref: '#/components/examples/INVENTORY_UNAVAILABLE'}
+            SERVICE_UNAVAILABLE: {$ref: '#/components/examples/SERVICE_UNAVAILABLE'}
+
+  schemas:
+    ProductId:
+      type: string
+      pattern: '^[A-Za-z0-9_-]{1,64}$'
+      description: 由後端產生，為 `prd_` 加 32 位十六進位；用戶端不可依賴這個格式
+    SkuId:
+      type: string
+      pattern: '^[A-Za-z0-9_-]{1,64}$'
+      description: 由後端產生，為 `sku_` 加 32 位十六進位；用戶端不可依賴這個格式
+    CategoryId:
+      type: string
+      pattern: '^[A-Za-z0-9_-]{1,64}$'
+      description: 由後端產生，為 `cat_` 加 32 位十六進位；刪除後不會重複使用
+    Version:
+      type: integer
+      format: int64
+      minimum: 1
+      description: 樂觀鎖版本，每次異動加一
+    ProductStatus:
+      type: string
+      enum: [DRAFT, ACTIVE, INACTIVE, ARCHIVED]
+      description: "`DRAFT` 草稿、`ACTIVE` 上架中、`INACTIVE` 已下架、`ARCHIVED` 已封存（終態）。P2 會增加。"
+    SkuStatus:
+      type: string
+      enum: [ACTIVE, INACTIVE]
+      description: "`ACTIVE` 可售、`INACTIVE` 停售"
+    ProductSort:
+      type: string
+      enum: [RELEVANCE, NEWEST, PRICE_ASC, PRICE_DESC]
+    Currency:
+      type: string
+      enum: [TWD]
+    PriceMinor:
+      type: integer
+      format: int64
+      minimum: 100
+      maximum: 10000000000
+      multipleOf: 100
+      description: 售價，單位是分；`129000` 是 1,290 元
+    SkuCode:
+      type: string
+      pattern: '^[A-Za-z0-9._-]{1,64}$'
+      description: 貨號。同一賣家內不分大小寫唯一
+    Brand:
+      type: [string, 'null']
+      maxLength: 100
+      description: 品牌；沒有時為 `null`
+    ImageUrl:
+      type: string
+      maxLength: 2048
+      description: |
+        外部圖片網址。後端只檢查字串，不連線。中文網域先轉成 punycode，再檢查下列各點，保存與回傳的也是轉換後的網址。全部符合才接受，否則回 `400`：
+
+        1. **轉換後**最多 2,048 字元，沒有控制字元、空白或反斜線。
+        2. 協定是 `https`，沒有帳號密碼，沒有指定埠或為 443。
+        3. 主機只含英數、連字號與句點，至少兩段，每段 1 至 63 字元，最後一段以英文字母開頭，結尾不可有句點。因此所有 IP 寫法都不接受。
+        4. 主機不是 `localhost`，也不以 `.localhost`、`.local`、`.internal` 結尾。
+
+        畫面顯示時必須加 `referrerpolicy="no-referrer"`，並處理破圖。
+    Image:
+      type: object
+      description: 商品圖片
+      required: [url, primary]
+      properties:
+        url: {$ref: '#/components/schemas/ImageUrl'}
+        primary: {type: boolean, description: 是否為主圖}
+    Images:
+      type: array
+      maxItems: 10
+      description: 陣列順序就是顯示順序。不是空清單時必須剛好一張 `primary` 為 `true`，否則回 `400`
+      items: {$ref: '#/components/schemas/Image'}
+    Attribute:
+      type: object
+      required: [name, value]
+      properties:
+        name:
+          type: string
+          pattern: '^\s*\S(?:[\s\S]{0,28}\S)?\s*$'
+          description: 屬性名稱，去除前後空白後 1 至 30 字
+        value:
+          type: string
+          pattern: '^\s*\S(?:[\s\S]{0,98}\S)?\s*$'
+          description: 屬性值，去除前後空白後 1 至 100 字
+    Attributes:
+      type: array
+      maxItems: 5
+      description: 有順序的規格屬性。同一 SKU 內正規化後的名稱不可重複，否則回 `400`
+      items: {$ref: '#/components/schemas/Attribute'}
+    SpecName:
+      type: string
+      maxLength: 512
+      description: 由屬性值依序以「` / `」組成；沒有屬性時是空字串，畫面不顯示規格
+    NextCursor:
+      type: [string, 'null']
+      description: 下一頁的游標；沒有下一頁時為 `null`
+    TitleInput:
+      type: string
+      pattern: '^\s*\S(?:[\s\S]{0,198}\S)?\s*$'
+      description: 名稱，去除前後空白後 1 至 200 字
+    DescriptionInput:
+      type: string
+      description: 描述，去除前後空白後最多 10,000 字，可以有換行與 Tab
+    BrandInput:
+      type: [string, 'null']
+      pattern: '^\s*(?:\S(?:[\s\S]{0,98}\S)?)?\s*$'
+      description: 品牌，去除前後空白後最多 100 字；空白存為 `null`
+    CategoryNameInput:
+      type: string
+      pattern: '^\s*\S(?:[\s\S]{0,98}\S)?\s*$'
+      description: 分類名稱，去除前後空白後 1 至 100 字
+    Reason:
+      type: string
+      minLength: 5
+      pattern: '^\s*\S[\s\S]{3,498}\S\s*$'
+      description: |
+        操作原因。去除前後空白後須為 5 至 500 個 Unicode 字元，不符回 `400 INVALID_REQUEST`，不會截斷。
+        長度上限寫在 `pattern` 而不是 `maxLength`，因為前後空白不計入。會永久保存，不可填入個資、密碼或 Token。
+    OptionalReason:
+      type: [string, 'null']
+      minLength: 5
+      pattern: '^\s*\S[\s\S]{3,498}\S\s*$'
+      description: 選填的操作原因；有填時規則與必填的 `reason` 相同
+
+    ProductHit:
+      type: object
+      required: [productId, categoryId, title, brand, primaryImageUrl, minPriceMinor, maxPriceMinor, currency, inStock]
+      properties:
+        productId: {$ref: '#/components/schemas/ProductId'}
+        categoryId: {$ref: '#/components/schemas/CategoryId'}
+        title: {type: string, maxLength: 200}
+        brand: {$ref: '#/components/schemas/Brand'}
+        primaryImageUrl: {type: [string, 'null'], maxLength: 2048, description: 主圖網址；既有商品可能沒有}
+        minPriceMinor: {type: integer, format: int64, description: 可售 SKU 的最低價，單位是分}
+        maxPriceMinor: {type: integer, format: int64, description: 可售 SKU 的最高價；與最低價相同時只顯示一個價格}
+        currency: {$ref: '#/components/schemas/Currency'}
+        inStock: {type: boolean, description: 任一可售 SKU 有貨}
+    ProductHitPage:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items:
+          type: array
+          items: {$ref: '#/components/schemas/ProductHit'}
+        nextCursor: {$ref: '#/components/schemas/NextCursor'}
+    Product:
+      type: object
+      description: 買家看到的商品
+      required: [productId, categoryId, title, description, brand, images, skus]
+      properties:
+        productId: {$ref: '#/components/schemas/ProductId'}
+        categoryId: {$ref: '#/components/schemas/CategoryId'}
+        title: {type: string, maxLength: 200}
+        description: {type: string, maxLength: 10000, description: 純文字，畫面不可當成 HTML 輸出}
+        brand: {$ref: '#/components/schemas/Brand'}
+        images: {$ref: '#/components/schemas/Images'}
+        skus:
+          type: array
+          minItems: 1
+          description: 可售的 SKU，依顯示順序
+          items: {$ref: '#/components/schemas/Sku'}
+    Sku:
+      type: object
+      description: 買家看到的 SKU
+      required: [skuId, sellerId, specName, attributes, imageUrl, priceMinor, currency, priceVersion]
+      properties:
+        skuId: {$ref: '#/components/schemas/SkuId'}
+        sellerId: {type: string, maxLength: 64, description: 與商品的賣家相同；保留在 SKU 以維持現有契約}
+        specName: {$ref: '#/components/schemas/SpecName'}
+        attributes: {$ref: '#/components/schemas/Attributes'}
+        imageUrl: {type: [string, 'null'], maxLength: 2048, description: 規格圖；為 `null` 時顯示商品主圖}
+        priceMinor: {$ref: '#/components/schemas/PriceMinor'}
+        currency: {$ref: '#/components/schemas/Currency'}
+        priceVersion: {type: integer, format: int64, minimum: 1, description: 價格每次改變時加一，供結帳判斷變價}
+    Category:
+      type: object
+      required: [categoryId, parentId, name, version]
+      properties:
+        categoryId: {$ref: '#/components/schemas/CategoryId'}
+        parentId: {type: [string, 'null'], maxLength: 64, description: 上層分類；根分類為 `null`}
+        name: {type: string, maxLength: 100}
+        version: {$ref: '#/components/schemas/Version'}
+    Availability:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            required: [skuId, inStock]
+            properties:
+              skuId: {$ref: '#/components/schemas/SkuId'}
+              inStock: {type: boolean}
+
+    AdminProductSummary:
+      type: object
+      required: [productId, title, status, categoryId, brand, primaryImageUrl, skuCount, minPriceMinor, maxPriceMinor, currency, version, createdAt]
+      properties:
+        productId: {$ref: '#/components/schemas/ProductId'}
+        title: {type: string, maxLength: 200}
+        status: {$ref: '#/components/schemas/ProductStatus'}
+        categoryId: {$ref: '#/components/schemas/CategoryId'}
+        brand: {$ref: '#/components/schemas/Brand'}
+        primaryImageUrl: {type: [string, 'null'], maxLength: 2048}
+        skuCount: {type: integer, minimum: 0, maximum: 100, description: SKU 總數，含停售的}
+        minPriceMinor: {type: [integer, 'null'], format: int64, description: 可售 SKU 的最低價；沒有可售 SKU 時為 `null`}
+        maxPriceMinor: {type: [integer, 'null'], format: int64, description: 可售 SKU 的最高價；沒有可售 SKU 時為 `null`}
+        currency: {type: [string, 'null'], enum: [TWD, null], description: 沒有可售 SKU 時為 `null`}
+        version: {$ref: '#/components/schemas/Version'}
+        createdAt: {type: string, format: date-time, description: 清單的排序依據}
+    AdminProductPage:
+      type: object
+      required: [items, nextCursor, hasMore]
+      properties:
+        items:
+          type: array
+          items: {$ref: '#/components/schemas/AdminProductSummary'}
+        nextCursor: {$ref: '#/components/schemas/NextCursor'}
+        hasMore: {type: boolean}
+    AdminProduct:
+      type: object
+      description: 後台的完整商品
+      required: [productId, sellerId, categoryId, title, description, brand, status, version, listedAt, createdAt, updatedAt, images, skus]
+      properties:
+        productId: {$ref: '#/components/schemas/ProductId'}
+        sellerId: {type: string, maxLength: 64, description: 由後端設定填入，建立後不可改}
+        categoryId: {$ref: '#/components/schemas/CategoryId'}
+        title: {type: string, maxLength: 200}
+        description: {type: string, maxLength: 10000}
+        brand: {$ref: '#/components/schemas/Brand'}
+        status: {$ref: '#/components/schemas/ProductStatus'}
+        version: {$ref: '#/components/schemas/Version'}
+        listedAt: {type: [string, 'null'], format: date-time, description: 最近一次上架時間；從未上架時為 `null`}
+        createdAt: {type: string, format: date-time}
+        updatedAt: {type: string, format: date-time}
+        images: {$ref: '#/components/schemas/Images'}
+        skus:
+          type: array
+          maxItems: 100
+          description: 全部 SKU，含停售的，依顯示順序
+          items: {$ref: '#/components/schemas/AdminSku'}
+    AdminSku:
+      type: object
+      required: [skuId, skuCode, specName, attributes, imageUrl, status, priceMinor, currency, priceVersion, createdAt, updatedAt]
+      properties:
+        skuId: {$ref: '#/components/schemas/SkuId'}
+        skuCode: {$ref: '#/components/schemas/SkuCode'}
+        specName: {$ref: '#/components/schemas/SpecName'}
+        attributes: {$ref: '#/components/schemas/Attributes'}
+        imageUrl: {type: [string, 'null'], maxLength: 2048}
+        status: {$ref: '#/components/schemas/SkuStatus'}
+        priceMinor: {$ref: '#/components/schemas/PriceMinor'}
+        currency: {$ref: '#/components/schemas/Currency'}
+        priceVersion: {type: integer, format: int64, minimum: 1}
+        createdAt: {type: string, format: date-time}
+        updatedAt: {type: string, format: date-time}
+
+    NewSku:
+      type: object
+      required: [skuCode, priceMinor, currency]
+      properties:
+        skuCode: {$ref: '#/components/schemas/SkuCode'}
+        attributes:
+          $ref: '#/components/schemas/Attributes'
+          default: []
+        imageUrl:
+          description: 選填的規格圖
+          oneOf:
+            - $ref: '#/components/schemas/ImageUrl'
+            - type: 'null'
+        priceMinor: {$ref: '#/components/schemas/PriceMinor'}
+        currency: {$ref: '#/components/schemas/Currency'}
+        status:
+          $ref: '#/components/schemas/SkuStatus'
+          default: ACTIVE
+    CreateProductRequest:
+      type: object
+      required: [title, categoryId]
+      properties:
+        title: {$ref: '#/components/schemas/TitleInput'}
+        description:
+          $ref: '#/components/schemas/DescriptionInput'
+          default: ''
+        categoryId: {$ref: '#/components/schemas/CategoryId'}
+        brand: {$ref: '#/components/schemas/BrandInput'}
+        images:
+          $ref: '#/components/schemas/Images'
+          default: []
+        skus:
+          type: array
+          maxItems: 100
+          default: []
+          description: 陣列順序就是顯示順序
+          items: {$ref: '#/components/schemas/NewSku'}
+        reason: {$ref: '#/components/schemas/OptionalReason'}
+    UpdateProductRequest:
+      type: object
+      required: [title, description, categoryId, brand, images, expectedVersion]
+      properties:
+        title: {$ref: '#/components/schemas/TitleInput'}
+        description: {$ref: '#/components/schemas/DescriptionInput'}
+        categoryId: {$ref: '#/components/schemas/CategoryId'}
+        brand: {$ref: '#/components/schemas/BrandInput'}
+        images: {$ref: '#/components/schemas/Images'}
+        expectedVersion: {$ref: '#/components/schemas/Version'}
+        reason: {$ref: '#/components/schemas/OptionalReason'}
+    VersionedRequest:
+      type: object
+      required: [expectedVersion]
+      properties:
+        expectedVersion: {$ref: '#/components/schemas/Version'}
+        reason: {$ref: '#/components/schemas/OptionalReason'}
+    VersionedReasonRequest:
+      type: object
+      required: [expectedVersion, reason]
+      properties:
+        expectedVersion: {$ref: '#/components/schemas/Version'}
+        reason: {$ref: '#/components/schemas/Reason'}
+    CreateSkuRequest:
+      allOf:
+        - $ref: '#/components/schemas/NewSku'
+        - $ref: '#/components/schemas/VersionedRequest'
+    UpdateSkuRequest:
+      type: object
+      required: [skuCode, attributes, imageUrl, expectedVersion]
+      properties:
+        skuCode: {$ref: '#/components/schemas/SkuCode'}
+        attributes: {$ref: '#/components/schemas/Attributes'}
+        imageUrl:
+          description: 規格圖；清除時帶 `null`
+          oneOf:
+            - $ref: '#/components/schemas/ImageUrl'
+            - type: 'null'
+        expectedVersion: {$ref: '#/components/schemas/Version'}
+        reason: {$ref: '#/components/schemas/OptionalReason'}
+    ChangeSkuPriceRequest:
+      type: object
+      required: [priceMinor, currency, expectedVersion]
+      properties:
+        priceMinor: {$ref: '#/components/schemas/PriceMinor'}
+        currency: {$ref: '#/components/schemas/Currency'}
+        expectedVersion: {$ref: '#/components/schemas/Version'}
+        reason: {$ref: '#/components/schemas/OptionalReason'}
+    CreateCategoryRequest:
+      type: object
+      required: [name]
+      properties:
+        name: {$ref: '#/components/schemas/CategoryNameInput'}
+        parentId: {type: [string, 'null'], maxLength: 64, description: 上層分類；根分類不帶或為 `null`}
+        reason: {$ref: '#/components/schemas/OptionalReason'}
+    RenameCategoryRequest:
+      type: object
+      required: [name, expectedVersion]
+      properties:
+        name: {$ref: '#/components/schemas/CategoryNameInput'}
+        expectedVersion: {$ref: '#/components/schemas/Version'}
+        reason: {$ref: '#/components/schemas/OptionalReason'}
+
+    Problem:
+      type: object
+      description: RFC 9457 ProblemDetail，加上 `code`、`correlationId`、`details`
+      required: [type, title, status, detail, code, correlationId, details]
+      properties:
+        type: {type: string, format: uri}
+        title: {type: string}
+        status: {type: integer, minimum: 400, maximum: 599}
+        detail: {type: string, description: 給人看的說明，不可用來判斷}
+        instance: {type: string, format: uri-reference}
+        code: {type: string, description: 錯誤碼，見文件開頭的錯誤表；用戶端必須能接受不認得的值}
+        correlationId: {type: string, maxLength: 128}
+        details:
+          type: object
+          description: 補充資料，沒有時為空物件
+          properties:
+            errors:
+              type: array
+              description: 選填，`400` 與三種 `SKU_*` 的 `409` 時指出有問題的欄位；無法確定時省略，用戶端不能假設一定有
+              items: {$ref: '#/components/schemas/FieldError'}
+            currentVersion:
+              type: integer
+              format: int64
+              description: 只用於 `VERSION_CONFLICT`，商品或分類目前的版本
+          additionalProperties: true
+    FieldError:
+      type: object
+      description: 單一欄位的錯誤。`code` 供程式判斷，`reason` 供除錯。
+      required: [field, code, reason]
+      properties:
+        field: {type: string, description: '欄位路徑或查詢參數名稱，例如 `reason`、`skus[1].skuCode`'}
+        code:
+          type: string
+          description: |
+            固定代碼，用戶端必須能接受不認得的值：
+
+            * `REQUIRED`：缺少必填欄位，或清單不可為空
+            * `TOO_SHORT`：長度不足
+            * `TOO_LONG`：超過長度或數量上限
+            * `INVALID_FORMAT`：格式不符
+            * `INVALID_VALUE`：格式正確但不接受這個值，例如分類不存在、金額超出範圍
+          examples: [REQUIRED]
+        reason: {type: string, description: 錯誤說明；不含使用者輸入的內容}
+
+  examples:
+    ProductCreated:
+      summary: 剛建立的草稿
+      value:
+        productId: prd_019403f08a1c7b2e9c44000000000001
+        sellerId: sel_self_operated
+        categoryId: cat_019403f08a1c7b2e9c44000000000002
+        title: Nova 無線耳機
+        description: 藍牙 5.4。
+        brand: Nova Audio
+        status: DRAFT
+        version: 1
+        listedAt: null
+        createdAt: '2026-12-29T03:00:00Z'
+        updatedAt: '2026-12-29T03:00:00Z'
+        images:
+          - {url: 'https://images.example.com/nova-bt/main.jpg', primary: true}
+        skus:
+          - skuId: sku_019403f08a1c7b2e9c44000000000011
+            skuCode: NOVA-BT-BLK
+            specName: 黑色
+            attributes:
+              - {name: 顏色, value: 黑色}
+            imageUrl: null
+            status: ACTIVE
+            priceMinor: 129000
+            currency: TWD
+            priceVersion: 1
+            createdAt: '2026-12-29T03:00:00Z'
+            updatedAt: '2026-12-29T03:00:00Z'
+    ProductUpdated:
+      summary: 更新描述並增加圖片
+      value:
+        productId: prd_019403f08a1c7b2e9c44000000000001
+        sellerId: sel_self_operated
+        categoryId: cat_019403f08a1c7b2e9c44000000000002
+        title: Nova 無線耳機
+        description: 藍牙 5.4，續航 30 小時。
+        brand: Nova Audio
+        status: DRAFT
+        version: 2
+        listedAt: null
+        createdAt: '2026-12-29T03:00:00Z'
+        updatedAt: '2026-12-29T03:02:00Z'
+        images:
+          - {url: 'https://images.example.com/nova-bt/main.jpg', primary: true}
+          - {url: 'https://images.example.com/nova-bt/side.jpg', primary: false}
+        skus:
+          - skuId: sku_019403f08a1c7b2e9c44000000000011
+            skuCode: NOVA-BT-BLK
+            specName: 黑色
+            attributes:
+              - {name: 顏色, value: 黑色}
+            imageUrl: null
+            status: ACTIVE
+            priceMinor: 129000
+            currency: TWD
+            priceVersion: 1
+            createdAt: '2026-12-29T03:00:00Z'
+            updatedAt: '2026-12-29T03:00:00Z'
+    ProductSkuCreated:
+      summary: 新增白色 SKU
+      value:
+        productId: prd_019403f08a1c7b2e9c44000000000001
+        sellerId: sel_self_operated
+        categoryId: cat_019403f08a1c7b2e9c44000000000002
+        title: Nova 無線耳機
+        description: 藍牙 5.4，續航 30 小時。
+        brand: Nova Audio
+        status: DRAFT
+        version: 3
+        listedAt: null
+        createdAt: '2026-12-29T03:00:00Z'
+        updatedAt: '2026-12-29T03:03:00Z'
+        images:
+          - {url: 'https://images.example.com/nova-bt/main.jpg', primary: true}
+          - {url: 'https://images.example.com/nova-bt/side.jpg', primary: false}
+        skus:
+          - skuId: sku_019403f08a1c7b2e9c44000000000011
+            skuCode: NOVA-BT-BLK
+            specName: 黑色
+            attributes:
+              - {name: 顏色, value: 黑色}
+            imageUrl: null
+            status: ACTIVE
+            priceMinor: 129000
+            currency: TWD
+            priceVersion: 1
+            createdAt: '2026-12-29T03:00:00Z'
+            updatedAt: '2026-12-29T03:00:00Z'
+          - skuId: sku_019403f08a1c7b2e9c44000000000012
+            skuCode: NOVA-BT-W
+            specName: 白色
+            attributes:
+              - {name: 顏色, value: 白色}
+            imageUrl: null
+            status: ACTIVE
+            priceMinor: 139000
+            currency: TWD
+            priceVersion: 1
+            createdAt: '2026-12-29T03:03:00Z'
+            updatedAt: '2026-12-29T03:03:00Z'
+    ProductSkuUpdated:
+      summary: 更改白色 SKU 的貨號與規格圖
+      value:
+        productId: prd_019403f08a1c7b2e9c44000000000001
+        sellerId: sel_self_operated
+        categoryId: cat_019403f08a1c7b2e9c44000000000002
+        title: Nova 無線耳機
+        description: 藍牙 5.4，續航 30 小時。
+        brand: Nova Audio
+        status: DRAFT
+        version: 4
+        listedAt: null
+        createdAt: '2026-12-29T03:00:00Z'
+        updatedAt: '2026-12-29T03:04:00Z'
+        images:
+          - {url: 'https://images.example.com/nova-bt/main.jpg', primary: true}
+          - {url: 'https://images.example.com/nova-bt/side.jpg', primary: false}
+        skus:
+          - skuId: sku_019403f08a1c7b2e9c44000000000011
+            skuCode: NOVA-BT-BLK
+            specName: 黑色
+            attributes:
+              - {name: 顏色, value: 黑色}
+            imageUrl: null
+            status: ACTIVE
+            priceMinor: 129000
+            currency: TWD
+            priceVersion: 1
+            createdAt: '2026-12-29T03:00:00Z'
+            updatedAt: '2026-12-29T03:00:00Z'
+          - skuId: sku_019403f08a1c7b2e9c44000000000012
+            skuCode: NOVA-BT-WHT
+            specName: 白色
+            attributes:
+              - {name: 顏色, value: 白色}
+            imageUrl: https://images.example.com/nova-bt/white.jpg
+            status: ACTIVE
+            priceMinor: 139000
+            currency: TWD
+            priceVersion: 1
+            createdAt: '2026-12-29T03:03:00Z'
+            updatedAt: '2026-12-29T03:04:00Z'
+    ProductPublished:
+      summary: 已上架
+      value:
+        productId: prd_019403f08a1c7b2e9c44000000000001
+        sellerId: sel_self_operated
+        categoryId: cat_019403f08a1c7b2e9c44000000000002
+        title: Nova 無線耳機
+        description: 藍牙 5.4，續航 30 小時。
+        brand: Nova Audio
+        status: ACTIVE
+        version: 5
+        listedAt: '2026-12-29T03:05:00Z'
+        createdAt: '2026-12-29T03:00:00Z'
+        updatedAt: '2026-12-29T03:05:00Z'
+        images:
+          - {url: 'https://images.example.com/nova-bt/main.jpg', primary: true}
+          - {url: 'https://images.example.com/nova-bt/side.jpg', primary: false}
+        skus:
+          - skuId: sku_019403f08a1c7b2e9c44000000000011
+            skuCode: NOVA-BT-BLK
+            specName: 黑色
+            attributes:
+              - {name: 顏色, value: 黑色}
+            imageUrl: null
+            status: ACTIVE
+            priceMinor: 129000
+            currency: TWD
+            priceVersion: 1
+            createdAt: '2026-12-29T03:00:00Z'
+            updatedAt: '2026-12-29T03:00:00Z'
+          - skuId: sku_019403f08a1c7b2e9c44000000000012
+            skuCode: NOVA-BT-WHT
+            specName: 白色
+            attributes:
+              - {name: 顏色, value: 白色}
+            imageUrl: https://images.example.com/nova-bt/white.jpg
+            status: ACTIVE
+            priceMinor: 139000
+            currency: TWD
+            priceVersion: 1
+            createdAt: '2026-12-29T03:03:00Z'
+            updatedAt: '2026-12-29T03:04:00Z'
+    ProductPriceChanged:
+      summary: 白色 SKU 改價，`priceVersion` 變 2
+      value:
+        productId: prd_019403f08a1c7b2e9c44000000000001
+        sellerId: sel_self_operated
+        categoryId: cat_019403f08a1c7b2e9c44000000000002
+        title: Nova 無線耳機
+        description: 藍牙 5.4，續航 30 小時。
+        brand: Nova Audio
+        status: ACTIVE
+        version: 6
+        listedAt: '2026-12-29T03:05:00Z'
+        createdAt: '2026-12-29T03:00:00Z'
+        updatedAt: '2026-12-29T03:06:00Z'
+        images:
+          - {url: 'https://images.example.com/nova-bt/main.jpg', primary: true}
+          - {url: 'https://images.example.com/nova-bt/side.jpg', primary: false}
+        skus:
+          - skuId: sku_019403f08a1c7b2e9c44000000000011
+            skuCode: NOVA-BT-BLK
+            specName: 黑色
+            attributes:
+              - {name: 顏色, value: 黑色}
+            imageUrl: null
+            status: ACTIVE
+            priceMinor: 129000
+            currency: TWD
+            priceVersion: 1
+            createdAt: '2026-12-29T03:00:00Z'
+            updatedAt: '2026-12-29T03:00:00Z'
+          - skuId: sku_019403f08a1c7b2e9c44000000000012
+            skuCode: NOVA-BT-WHT
+            specName: 白色
+            attributes:
+              - {name: 顏色, value: 白色}
+            imageUrl: https://images.example.com/nova-bt/white.jpg
+            status: ACTIVE
+            priceMinor: 109000
+            currency: TWD
+            priceVersion: 2
+            createdAt: '2026-12-29T03:03:00Z'
+            updatedAt: '2026-12-29T03:06:00Z'
+    ProductSkuDeactivated:
+      summary: 停售白色 SKU
+      value:
+        productId: prd_019403f08a1c7b2e9c44000000000001
+        sellerId: sel_self_operated
+        categoryId: cat_019403f08a1c7b2e9c44000000000002
+        title: Nova 無線耳機
+        description: 藍牙 5.4，續航 30 小時。
+        brand: Nova Audio
+        status: ACTIVE
+        version: 7
+        listedAt: '2026-12-29T03:05:00Z'
+        createdAt: '2026-12-29T03:00:00Z'
+        updatedAt: '2026-12-29T03:07:00Z'
+        images:
+          - {url: 'https://images.example.com/nova-bt/main.jpg', primary: true}
+          - {url: 'https://images.example.com/nova-bt/side.jpg', primary: false}
+        skus:
+          - skuId: sku_019403f08a1c7b2e9c44000000000011
+            skuCode: NOVA-BT-BLK
+            specName: 黑色
+            attributes:
+              - {name: 顏色, value: 黑色}
+            imageUrl: null
+            status: ACTIVE
+            priceMinor: 129000
+            currency: TWD
+            priceVersion: 1
+            createdAt: '2026-12-29T03:00:00Z'
+            updatedAt: '2026-12-29T03:00:00Z'
+          - skuId: sku_019403f08a1c7b2e9c44000000000012
+            skuCode: NOVA-BT-WHT
+            specName: 白色
+            attributes:
+              - {name: 顏色, value: 白色}
+            imageUrl: https://images.example.com/nova-bt/white.jpg
+            status: INACTIVE
+            priceMinor: 109000
+            currency: TWD
+            priceVersion: 2
+            createdAt: '2026-12-29T03:03:00Z'
+            updatedAt: '2026-12-29T03:07:00Z'
+    ProductSkuActivated:
+      summary: 恢復販售白色 SKU
+      value:
+        productId: prd_019403f08a1c7b2e9c44000000000001
+        sellerId: sel_self_operated
+        categoryId: cat_019403f08a1c7b2e9c44000000000002
+        title: Nova 無線耳機
+        description: 藍牙 5.4，續航 30 小時。
+        brand: Nova Audio
+        status: ACTIVE
+        version: 8
+        listedAt: '2026-12-29T03:05:00Z'
+        createdAt: '2026-12-29T03:00:00Z'
+        updatedAt: '2026-12-29T03:08:00Z'
+        images:
+          - {url: 'https://images.example.com/nova-bt/main.jpg', primary: true}
+          - {url: 'https://images.example.com/nova-bt/side.jpg', primary: false}
+        skus:
+          - skuId: sku_019403f08a1c7b2e9c44000000000011
+            skuCode: NOVA-BT-BLK
+            specName: 黑色
+            attributes:
+              - {name: 顏色, value: 黑色}
+            imageUrl: null
+            status: ACTIVE
+            priceMinor: 129000
+            currency: TWD
+            priceVersion: 1
+            createdAt: '2026-12-29T03:00:00Z'
+            updatedAt: '2026-12-29T03:00:00Z'
+          - skuId: sku_019403f08a1c7b2e9c44000000000012
+            skuCode: NOVA-BT-WHT
+            specName: 白色
+            attributes:
+              - {name: 顏色, value: 白色}
+            imageUrl: https://images.example.com/nova-bt/white.jpg
+            status: ACTIVE
+            priceMinor: 109000
+            currency: TWD
+            priceVersion: 2
+            createdAt: '2026-12-29T03:03:00Z'
+            updatedAt: '2026-12-29T03:08:00Z'
+    ProductUnpublished:
+      summary: 已下架
+      value:
+        productId: prd_019403f08a1c7b2e9c44000000000001
+        sellerId: sel_self_operated
+        categoryId: cat_019403f08a1c7b2e9c44000000000002
+        title: Nova 無線耳機
+        description: 藍牙 5.4，續航 30 小時。
+        brand: Nova Audio
+        status: INACTIVE
+        version: 9
+        listedAt: '2026-12-29T03:05:00Z'
+        createdAt: '2026-12-29T03:00:00Z'
+        updatedAt: '2026-12-29T03:09:00Z'
+        images:
+          - {url: 'https://images.example.com/nova-bt/main.jpg', primary: true}
+          - {url: 'https://images.example.com/nova-bt/side.jpg', primary: false}
+        skus:
+          - skuId: sku_019403f08a1c7b2e9c44000000000011
+            skuCode: NOVA-BT-BLK
+            specName: 黑色
+            attributes:
+              - {name: 顏色, value: 黑色}
+            imageUrl: null
+            status: ACTIVE
+            priceMinor: 129000
+            currency: TWD
+            priceVersion: 1
+            createdAt: '2026-12-29T03:00:00Z'
+            updatedAt: '2026-12-29T03:00:00Z'
+          - skuId: sku_019403f08a1c7b2e9c44000000000012
+            skuCode: NOVA-BT-WHT
+            specName: 白色
+            attributes:
+              - {name: 顏色, value: 白色}
+            imageUrl: https://images.example.com/nova-bt/white.jpg
+            status: ACTIVE
+            priceMinor: 109000
+            currency: TWD
+            priceVersion: 2
+            createdAt: '2026-12-29T03:03:00Z'
+            updatedAt: '2026-12-29T03:08:00Z'
+    ProductArchived:
+      summary: 已封存
+      value:
+        productId: prd_019403f08a1c7b2e9c44000000000001
+        sellerId: sel_self_operated
+        categoryId: cat_019403f08a1c7b2e9c44000000000002
+        title: Nova 無線耳機
+        description: 藍牙 5.4，續航 30 小時。
+        brand: Nova Audio
+        status: ARCHIVED
+        version: 10
+        listedAt: '2026-12-29T03:05:00Z'
+        createdAt: '2026-12-29T03:00:00Z'
+        updatedAt: '2026-12-29T03:10:00Z'
+        images:
+          - {url: 'https://images.example.com/nova-bt/main.jpg', primary: true}
+          - {url: 'https://images.example.com/nova-bt/side.jpg', primary: false}
+        skus:
+          - skuId: sku_019403f08a1c7b2e9c44000000000011
+            skuCode: NOVA-BT-BLK
+            specName: 黑色
+            attributes:
+              - {name: 顏色, value: 黑色}
+            imageUrl: null
+            status: ACTIVE
+            priceMinor: 129000
+            currency: TWD
+            priceVersion: 1
+            createdAt: '2026-12-29T03:00:00Z'
+            updatedAt: '2026-12-29T03:00:00Z'
+          - skuId: sku_019403f08a1c7b2e9c44000000000012
+            skuCode: NOVA-BT-WHT
+            specName: 白色
+            attributes:
+              - {name: 顏色, value: 白色}
+            imageUrl: https://images.example.com/nova-bt/white.jpg
+            status: ACTIVE
+            priceMinor: 109000
+            currency: TWD
+            priceVersion: 2
+            createdAt: '2026-12-29T03:03:00Z'
+            updatedAt: '2026-12-29T03:08:00Z'
+    INVALID_REQUEST:
+      summary: 欄位格式或範圍錯誤
+      value:
+        type: https://mercato.dev/problems/invalid-request
+        title: Bad Request
+        status: 400
+        detail: The request is invalid
+        code: INVALID_REQUEST
+        correlationId: req_9f2a4c1d8b3e4a70
+        details:
+          errors:
+            - field: size
+              code: INVALID_VALUE
+              reason: must be between 1 and 100
+    INVALID_REASON:
+      summary: reason 去除空白後不足 5 字元
+      value:
+        type: https://mercato.dev/problems/invalid-request
+        title: Bad Request
+        status: 400
+        detail: The request is invalid
+        code: INVALID_REQUEST
+        correlationId: req_9f2a4c1d8b3e4a70
+        details:
+          errors:
+            - field: reason
+              code: TOO_SHORT
+              reason: must be 5 to 500 characters after trimming
+    UNAUTHENTICATED:
+      summary: 沒登入或 Token 無效
+      value:
+        type: https://mercato.dev/problems/unauthenticated
+        title: Unauthenticated
+        status: 401
+        detail: Authentication is required
+        code: UNAUTHENTICATED
+        correlationId: req_9f2a4c1d8b3e4a70
+        details: {}
+    FORBIDDEN:
+      summary: 權限不足或跨 realm
+      value:
+        type: https://mercato.dev/problems/forbidden
+        title: Forbidden
+        status: 403
+        detail: Access denied
+        code: FORBIDDEN
+        correlationId: req_9f2a4c1d8b3e4a70
+        details: {}
+    ACCOUNT_NOT_ACTIVE:
+      summary: 帳號不是 ACTIVE
+      value:
+        type: https://mercato.dev/problems/account-not-active
+        title: Account Not Active
+        status: 403
+        detail: The account is not active
+        code: ACCOUNT_NOT_ACTIVE
+        correlationId: req_9f2a4c1d8b3e4a70
+        details: {}
+    NOT_FOUND:
+      summary: 資源不存在
+      value:
+        type: https://mercato.dev/problems/not-found
+        title: Not Found
+        status: 404
+        detail: Resource not found
+        code: NOT_FOUND
+        correlationId: req_9f2a4c1d8b3e4a70
+        details: {}
+    INVALID_STATUS_TRANSITION:
+      summary: 商品已封存，或不在狀態圖上的轉換
+      value:
+        type: https://mercato.dev/problems/invalid-status-transition
+        title: Invalid Status Transition
+        status: 409
+        detail: This operation is not allowed for the current product status
+        code: INVALID_STATUS_TRANSITION
+        correlationId: req_9f2a4c1d8b3e4a70
+        details: {}
+    VERSION_CONFLICT:
+      summary: 版本不是最新
+      value:
+        type: https://mercato.dev/problems/version-conflict
+        title: Version Conflict
+        status: 409
+        detail: The resource was modified by someone else
+        code: VERSION_CONFLICT
+        correlationId: req_9f2a4c1d8b3e4a70
+        details:
+          currentVersion: 8
+    CATEGORY_NOT_LEAF:
+      summary: 分類有子分類，不能掛商品
+      value:
+        type: https://mercato.dev/problems/category-not-leaf
+        title: Category Not Leaf
+        status: 409
+        detail: Products can only be assigned to a category without subcategories
+        code: CATEGORY_NOT_LEAF
+        correlationId: req_9f2a4c1d8b3e4a70
+        details: {}
+    CATEGORY_HAS_CHILDREN:
+      summary: 分類有子分類，不能刪除
+      value:
+        type: https://mercato.dev/problems/category-has-children
+        title: Category Has Children
+        status: 409
+        detail: The category has subcategories
+        code: CATEGORY_HAS_CHILDREN
+        correlationId: req_9f2a4c1d8b3e4a70
+        details: {}
+    CATEGORY_HAS_PRODUCTS:
+      summary: 分類有商品，不能刪除或新增子分類
+      value:
+        type: https://mercato.dev/problems/category-has-products
+        title: Category Has Products
+        status: 409
+        detail: The category has products
+        code: CATEGORY_HAS_PRODUCTS
+        correlationId: req_9f2a4c1d8b3e4a70
+        details: {}
+    CATEGORY_NAME_EXISTS:
+      summary: 同一層已有同名分類
+      value:
+        type: https://mercato.dev/problems/category-name-exists
+        title: Category Name Exists
+        status: 409
+        detail: A category with this name already exists at the same level
+        code: CATEGORY_NAME_EXISTS
+        correlationId: req_9f2a4c1d8b3e4a70
+        details: {}
+    SKU_SPEC_NAMES_MISMATCH:
+      summary: 屬性名稱與其他 SKU 不一致
+      value:
+        type: https://mercato.dev/problems/sku-spec-names-mismatch
+        title: SKU Spec Names Mismatch
+        status: 409
+        detail: All SKUs of a product must use the same attribute names
+        code: SKU_SPEC_NAMES_MISMATCH
+        correlationId: req_9f2a4c1d8b3e4a70
+        details:
+          errors:
+            - field: attributes
+              code: INVALID_VALUE
+              reason: must use the same attribute names as the other SKUs
+    SKU_SPEC_DUPLICATE:
+      summary: 規格組合重複
+      value:
+        type: https://mercato.dev/problems/sku-spec-duplicate
+        title: SKU Spec Duplicate
+        status: 409
+        detail: The product already has a SKU with the same attributes
+        code: SKU_SPEC_DUPLICATE
+        correlationId: req_9f2a4c1d8b3e4a70
+        details:
+          errors:
+            - field: attributes
+              code: INVALID_VALUE
+              reason: duplicates another SKU of this product
+    SKU_CODE_EXISTS:
+      summary: 貨號重複
+      value:
+        type: https://mercato.dev/problems/sku-code-exists
+        title: SKU Code Exists
+        status: 409
+        detail: A SKU with this code already exists
+        code: SKU_CODE_EXISTS
+        correlationId: req_9f2a4c1d8b3e4a70
+        details:
+          errors:
+            - field: skuCode
+              code: INVALID_VALUE
+              reason: is already used by another SKU
+    NO_ACTIVE_SKU:
+      summary: 沒有可售 SKU，不能上架
+      value:
+        type: https://mercato.dev/problems/no-active-sku
+        title: No Active SKU
+        status: 409
+        detail: The product has no active SKU
+        code: NO_ACTIVE_SKU
+        correlationId: req_9f2a4c1d8b3e4a70
+        details: {}
+    PRIMARY_IMAGE_REQUIRED:
+      summary: 沒有主圖，或移除上架中商品的主圖
+      value:
+        type: https://mercato.dev/problems/primary-image-required
+        title: Primary Image Required
+        status: 409
+        detail: A primary image is required
+        code: PRIMARY_IMAGE_REQUIRED
+        correlationId: req_9f2a4c1d8b3e4a70
+        details: {}
+    LAST_ACTIVE_SKU:
+      summary: 最後一個可售 SKU，不能停售
+      value:
+        type: https://mercato.dev/problems/last-active-sku
+        title: Last Active SKU
+        status: 409
+        detail: The last active SKU of an active product cannot be deactivated
+        code: LAST_ACTIVE_SKU
+        correlationId: req_9f2a4c1d8b3e4a70
+        details: {}
+    INTERNAL_ERROR:
+      summary: 未預期的錯誤
+      value:
+        type: https://mercato.dev/problems/internal-error
+        title: Internal Server Error
+        status: 500
+        detail: An unexpected error occurred
+        code: INTERNAL_ERROR
+        correlationId: req_9f2a4c1d8b3e4a70
+        details: {}
+    SERVICE_UNAVAILABLE:
+      summary: 沒有金鑰可驗證 Token
+      value:
+        type: https://mercato.dev/problems/service-unavailable
+        title: Service Unavailable
+        status: 503
+        detail: Token verification keys are currently unavailable
+        code: SERVICE_UNAVAILABLE
+        correlationId: req_9f2a4c1d8b3e4a70
+        details: {}
+    INVENTORY_UNAVAILABLE:
+      summary: 查詢庫存失敗
+      value:
+        type: https://mercato.dev/problems/service-unavailable
+        title: Service Unavailable
+        status: 503
+        detail: Stock information is currently unavailable
+        code: SERVICE_UNAVAILABLE
+        correlationId: req_9f2a4c1d8b3e4a70
+        details: {}
