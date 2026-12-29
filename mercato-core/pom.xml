@@ -142,7 +142,7 @@
                 <version>${maven-enforcer-plugin.version}</version>
                 <executions>
                     <execution>
-                        <id>enforce-java-and-jackson3</id>
+                        <id>enforce-java-and-banned-dependencies</id>
                         <goals>
                             <goal>enforce</goal>
                         </goals>
@@ -156,6 +156,16 @@
                                     <excludes>
                                         <exclude>com.fasterxml.jackson.core:jackson-databind</exclude>
                                         <exclude>com.fasterxml.jackson.core:jackson-core</exclude>
+                                    </excludes>
+                                </bannedDependencies>
+                                <bannedDependencies>
+                                    <message>JPA and Hibernate ORM are banned. Use jOOQ or JdbcClient (docs/adr/ADR-0012). Note: Hibernate Validator (org.hibernate.validator) is allowed.</message>
+                                    <excludes>
+                                        <exclude>jakarta.persistence:*</exclude>
+                                        <exclude>javax.persistence:*</exclude>
+                                        <exclude>org.hibernate:*</exclude>
+                                        <exclude>org.hibernate.orm:*</exclude>
+                                        <exclude>org.springframework.data:spring-data-jpa</exclude>
                                     </excludes>
                                 </bannedDependencies>
                             </rules>

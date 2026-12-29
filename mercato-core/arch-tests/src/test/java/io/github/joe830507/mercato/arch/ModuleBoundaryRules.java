@@ -1,5 +1,6 @@
 package io.github.joe830507.mercato.arch;
 
+import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.classes;
 import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.noClasses;
 import static com.tngtech.archunit.library.dependencies.SlicesRuleDefinition.slices;
 
@@ -75,6 +76,32 @@ public final class ModuleBoundaryRules {
                 .should().dependOnClassesThat(nonApiInTargetModule)
                 .because("Module '" + targetModule + "' may only be accessed via '"
                         + rootPackage + "." + targetModule + ".api..' from outside the module");
+    }
+
+    /**
+     * Generated jOOQ classes ({@code <module>.internal.jooq..}) may only be used by the
+     * {@code internal..} packages of the same module.
+     */
+    public static ArchRule generatedJooqClassesAreOnlyUsedByOwnInternalPackages(String rootPackage, String module) {
+        String internalPackage = rootPackage + "." + module + ".internal";
+        return noClasses()
+                .that().resideOutsideOfPackage(internalPackage + "..")
+                .should().dependOnClassesThat().resideInAPackage(internalPackage + ".jooq..")
+                .because("Generated jOOQ classes expose the tables of module '" + module + "'");
+    }
+
+    /**
+     * Generated jOOQ classes anywhere else would escape
+     * {@link #generatedJooqClassesAreOnlyUsedByOwnInternalPackages}.
+     */
+    public static ArchRule generatedJooqClassesResideInInternalJooqPackages(String rootPackage) {
+        return classes()
+                .that().areAssignableTo("org.jooq.Table")
+                .or().areAssignableTo("org.jooq.Record")
+                .or().areAssignableTo("org.jooq.Schema")
+                .or().areAssignableTo("org.jooq.Catalog")
+                .should().resideInAPackage(rootPackage + ".*.internal.jooq..")
+                .because("Generated jOOQ classes must stay in the internal.jooq package of their module");
     }
 
     /**

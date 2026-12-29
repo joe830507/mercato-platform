@@ -41,6 +41,21 @@ class ModuleArchitectureTest {
     }
 
     @Test
+    void generatedJooqClassesAreOnlyUsedByInternalPackagesOfTheirOwnModule() {
+        for (String module : DISCOVERED_DOMAIN_MODULES) {
+            ModuleBoundaryRules.generatedJooqClassesAreOnlyUsedByOwnInternalPackages(
+                            ModuleBoundaryRules.BASE_PACKAGE, module)
+                    .check(PRODUCTION_CLASSES);
+        }
+    }
+
+    @Test
+    void generatedJooqClassesResideInInternalJooqPackages() {
+        ModuleBoundaryRules.generatedJooqClassesResideInInternalJooqPackages(ModuleBoundaryRules.BASE_PACKAGE)
+                .check(PRODUCTION_CLASSES);
+    }
+
+    @Test
     void noCyclesBetweenDomainModules() {
         ModuleBoundaryRules.noCyclesBetweenDomainModules(
                         ModuleBoundaryRules.BASE_PACKAGE, DISCOVERED_DOMAIN_MODULES)
@@ -112,6 +127,34 @@ class ModuleArchitectureTest {
                 .isInstanceOf(AssertionError.class)
                 .hasMessageContaining("StockRepository")
                 .hasMessageContaining("RootLeakCaller");
+    }
+
+    @Test
+    void jooqUsageRuleFailsOnCrossModuleAccessFixture() {
+        String fixtureRoot = "io.github.joe830507.mercato.arch.fixtures";
+        JavaClasses fixtureClasses = new ClassFileImporter().importPackages(fixtureRoot);
+
+        assertThatThrownBy(() ->
+                ModuleBoundaryRules.generatedJooqClassesAreOnlyUsedByOwnInternalPackages(fixtureRoot, "alpha")
+                        .check(fixtureClasses)
+        )
+                .isInstanceOf(AssertionError.class)
+                .hasMessageContaining("AlphaTable")
+                .hasMessageContaining("JooqLeakCaller");
+    }
+
+    @Test
+    void jooqLocationRuleFailsOnMisplacedTableFixture() {
+        String fixtureRoot = "io.github.joe830507.mercato.arch.fixtures";
+        JavaClasses fixtureClasses = new ClassFileImporter().importPackages(fixtureRoot);
+
+        assertThatThrownBy(() ->
+                ModuleBoundaryRules.generatedJooqClassesResideInInternalJooqPackages(fixtureRoot)
+                        .check(fixtureClasses)
+        )
+                .isInstanceOf(AssertionError.class)
+                .hasMessageContaining("MisplacedTable")
+                .hasMessageNotContaining("AlphaTable");
     }
 
     @Test

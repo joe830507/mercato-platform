@@ -1,5 +1,6 @@
 package io.github.joe830507.mercato;
 
+import static io.github.joe830507.mercato.iam.internal.jooq.Tables.SELLERS;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -62,6 +63,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.assertj.core.api.SoftAssertions;
+import org.jooq.DSLContext;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
 import org.slf4j.LoggerFactory;
@@ -74,6 +76,7 @@ import org.springframework.context.annotation.Primary;
 import org.springframework.dao.DataAccessException;
 import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.security.access.AccessDeniedException;
@@ -199,6 +202,12 @@ class IamSecurityAndAuditIntegrationTest {
 
     @Autowired
     private JdbcTemplate jdbcTemplate;
+
+    @Autowired
+    private JdbcClient jdbcClient;
+
+    @Autowired
+    private DSLContext dsl;
 
     @Autowired
     private ObjectMapper objectMapper;
@@ -1094,6 +1103,34 @@ class IamSecurityAndAuditIntegrationTest {
         assertThatThrownBy(() -> jdbcTemplate.execute("TRUNCATE TABLE mercato_iam.audit_logs CASCADE"))
                 .isInstanceOf(DataAccessException.class)
                 .hasMessageContaining("append-only");
+    }
+
+    @Test
+    void jooqAndJdbcClientShareOneSpringTransaction() {
+        Instant now = Instant.parse("2026-01-01T00:00:00Z");
+        String countSql = "SELECT count(*) FROM mercato_iam.sellers WHERE seller_id IN ('sel_jooq', 'sel_jdbc')";
+
+        new TransactionTemplate(transactionManager).executeWithoutResult(status -> {
+            dsl.insertInto(SELLERS)
+                    .set(SELLERS.SELLER_ID, "sel_jooq")
+                    .set(SELLERS.NAME, "jOOQ")
+                    .set(SELLERS.TYPE, "THIRD_PARTY")
+                    .set(SELLERS.STATUS, "ACTIVE")
+                    .set(SELLERS.CREATED_AT, now)
+                    .set(SELLERS.UPDATED_AT, now)
+                    .execute();
+            jdbcClient.sql("""
+                    INSERT INTO mercato_iam.sellers (seller_id, name, type, status, created_at, updated_at)
+                    SELECT 'sel_jdbc', name, type, status, created_at, updated_at
+                      FROM mercato_iam.sellers WHERE seller_id = 'sel_jooq'
+                    """).update();
+
+            assertThat(dsl.fetchCount(SELLERS, SELLERS.SELLER_ID.in("sel_jooq", "sel_jdbc"))).isEqualTo(2);
+            assertThat(jdbcClient.sql(countSql).query(Integer.class).single()).isEqualTo(2);
+            status.setRollbackOnly();
+        });
+
+        assertThat(jdbcClient.sql(countSql).query(Integer.class).single()).isZero();
     }
 
     @Test

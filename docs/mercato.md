@@ -86,6 +86,7 @@ github.com/mercato-platform/
 | **JSON** | Jackson 3（`tools.jackson.*`） | 用 `dependency:tree` 攔截 2.x 的 `jackson-databind` 與 `jackson-core`；`jackson-annotations` 為官方沿用，不在此限 |
 | **模組邊界** | Spring Modulith＋ArchUnit | 違規時 CI 失敗 |
 | **資料庫** | PostgreSQL 18.7＋Flyway | 每個模組有獨立 Schema 與 migration 路徑 |
+| **資料存取** | jOOQ＋`JdbcClient` | 禁用 JPA／Hibernate，由 Maven enforcer 攔截；使用規則見 [ADR-0012](adr/ADR-0012-jooq-data-access.md) |
 | **搜尋** | P0a：PostgreSQL 索引；P0b：OpenSearch | 兩者以同一份資料集比較，寫入 ADR-0006 |
 | **快取** | Redis | 只做限流與售罄短快取（短快取等 P0b 壓測後決定） |
 | **身份驗證** | Keycloak | 買家與員工分開管理 |
@@ -155,7 +156,7 @@ mercato-core/
 │   ├── event-envelope/               # 標準信封物件、金額與時間型別
 │   ├── outbox-core/                  # Outbox 寫入、Relay、EventPublisher 介面（P0 本地 / P2 Kafka）
 │   ├── observability-starter/        # 結構化日誌、W3C traceparent 透傳
-│   └── test-support/                 # Testcontainers 共用基底
+│   └── test-support/                 # Testcontainers 共用基底、jOOQ 產生與比對
 ├── modules/                          # 各自持有獨立 DB Schema
 │   ├── iam/                          # mercato_iam：使用者資料、賣家、審計紀錄
 │   ├── catalog/                      # mercato_catalog：商品、規格（seller_id、price_version）、分類

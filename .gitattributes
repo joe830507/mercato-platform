@@ -6,6 +6,9 @@ mvnwDebug text eol=lf
 *.yml text eol=lf
 *.yaml text eol=lf
 
+# Generated jOOQ classes (docs/adr/ADR-0012): collapsed in GitHub diffs
+**/internal/jooq/** text eol=lf linguist-generated=true
+
 # Windows batch scripts require CRLF
 *.cmd text eol=crlf
 *.bat text eol=crlf
