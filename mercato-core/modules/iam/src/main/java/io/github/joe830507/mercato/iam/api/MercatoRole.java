@@ -17,8 +17,4 @@ public enum MercatoRole {
     public String roleName() {
         return roleName;
     }
-
-    public String authority() {
-        return "ROLE_" + roleName;
-    }
 }

@@ -48,6 +48,30 @@ public class SpringSecurityActorContext implements ActorContext {
     }
 
     @Override
+    public AuthenticatedActor requirePermission(String code) {
+        requireText(code, "code");
+        AuthenticatedActor actor = currentActor()
+                .orElseThrow(() -> new AccessDeniedException("Authentication is required"));
+        if (!actor.permissions().contains(code)) {
+            throw new AccessDeniedException("Permission is required: " + code);
+        }
+        return actor;
+    }
+
+    @Override
+    public AuthenticatedActor requirePermission(String code, String sellerId) {
+        requireText(code, "code");
+        requireText(sellerId, "sellerId");
+        throw new AccessDeniedException("Seller-scoped permission is required: " + code);
+    }
+
+    private static void requireText(String value, String name) {
+        if (value == null || value.isBlank()) {
+            throw new IllegalArgumentException(name + " must not be null or blank");
+        }
+    }
+
+    @Override
     public void assertBuyerOwnership(String ownerSubjectId) {
         AuthenticatedActor buyer = requireBuyer();
         if (ownerSubjectId == null || !buyer.subjectId().equals(ownerSubjectId)) {

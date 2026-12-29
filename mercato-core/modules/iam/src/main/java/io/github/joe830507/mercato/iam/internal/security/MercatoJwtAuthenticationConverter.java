@@ -23,15 +23,16 @@ import org.springframework.security.oauth2.server.resource.InvalidBearerTokenExc
 import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
 
 /**
- * Converts a verified {@link Jwt} into a {@link JwtAuthenticationToken} with issuer-scoped roles.
+ * Converts a verified {@link Jwt} into a {@link JwtAuthenticationToken} with issuer-scoped roles
+ * and the permissions they stand for. Only permissions become authorities, so {@code hasRole} never matches.
  *
  * <p>Critical isolation invariant:
  * <ul>
- *     <li>Tokens issued by {@code mercato-buyer} can ONLY receive {@code ROLE_BUYER}.
+ *     <li>Tokens issued by {@code mercato-buyer} can ONLY receive the {@code BUYER} role.
  *         Even if a buyer token contains forged {@code ADMIN} or {@code OPERATOR} claims,
  *         those roles are strictly stripped.</li>
- *     <li>Tokens issued by {@code mercato-staff} can ONLY receive {@code ROLE_ADMIN} and/or
- *         {@code ROLE_OPERATOR}. Any {@code BUYER} claim is strictly stripped.</li>
+ *     <li>Tokens issued by {@code mercato-staff} can ONLY receive the {@code ADMIN} and/or
+ *         {@code OPERATOR} roles. Any {@code BUYER} claim is strictly stripped.</li>
  * </ul>
  */
 public class MercatoJwtAuthenticationConverter implements Converter<Jwt, AbstractAuthenticationToken> {
@@ -58,8 +59,9 @@ public class MercatoJwtAuthenticationConverter implements Converter<Jwt, Abstrac
         Set<String> rawRoles = extractRoles(jwt, properties.getRoleClaimPath());
         Set<MercatoRole> allowedRoles = mapIssuerScopedRoles(realm, rawRoles);
 
-        Collection<GrantedAuthority> authorities = allowedRoles.stream()
-                .map(role -> new SimpleGrantedAuthority(role.authority()))
+        Set<String> permissions = TokenRolePermissions.of(allowedRoles);
+        Collection<GrantedAuthority> authorities = permissions.stream()
+                .map(SimpleGrantedAuthority::new)
                 .collect(Collectors.toUnmodifiableSet());
 
         String correlationId = MDC.get(CorrelationIdFilter.MDC_KEY);
@@ -72,6 +74,7 @@ public class MercatoJwtAuthenticationConverter implements Converter<Jwt, Abstrac
                 subject,
                 realm,
                 allowedRoles,
+                permissions,
                 correlationId,
                 traceId
         );

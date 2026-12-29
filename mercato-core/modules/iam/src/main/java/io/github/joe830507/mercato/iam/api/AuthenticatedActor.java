@@ -5,11 +5,13 @@ import java.util.Set;
 
 /**
  * Immutable representation of the currently authenticated actor derived from a verified JWT.
+ * {@code permissions} holds only {@code PLATFORM}-scoped permission codes (see {@link Permissions}).
  */
 public record AuthenticatedActor(
         String subjectId,
         ActorRealm realm,
         Set<MercatoRole> roles,
+        Set<String> permissions,
         String correlationId,
         String traceId
 ) {
@@ -20,9 +22,17 @@ public record AuthenticatedActor(
         }
         Objects.requireNonNull(realm, "realm must not be null");
         roles = roles == null ? Set.of() : Set.copyOf(roles);
+        permissions = permissions == null ? Set.of() : Set.copyOf(permissions);
         if (correlationId == null || correlationId.isBlank()) {
             throw new IllegalArgumentException("correlationId must not be null or blank");
         }
+    }
+
+    /**
+     * The IAM account id, which is the token subject.
+     */
+    public String accountId() {
+        return subjectId;
     }
 
     public boolean isAdmin() {

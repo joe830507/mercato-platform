@@ -2,6 +2,7 @@ package io.github.joe830507.mercato.iam.internal.web;
 
 import io.github.joe830507.mercato.iam.api.AuditLogRecord;
 import io.github.joe830507.mercato.iam.api.AuditOutcome;
+import io.github.joe830507.mercato.iam.api.Permissions;
 import io.github.joe830507.mercato.iam.internal.audit.AuditLogRepository;
 import java.util.List;
 import java.util.Objects;
@@ -13,7 +14,7 @@ import org.springframework.web.bind.annotation.RestController;
 
 /**
  * Read-only staff endpoint for inspecting append-only audit logs.
- * Accessible to both {@code ROLE_ADMIN} and {@code ROLE_OPERATOR}.
+ * Requires {@code audit:log:read}.
  */
 @RestController
 @RequestMapping("/api/v1/admin/audit-logs")
@@ -28,7 +29,7 @@ public class AdminAuditLogController {
     }
 
     @GetMapping
-    @PreAuthorize("hasAnyRole('ADMIN', 'OPERATOR')")
+    @PreAuthorize("hasAuthority('" + Permissions.AUDIT_LOG_READ + "')")
     public List<AuditLogRecord> listAuditLogs(
             @RequestParam(required = false) String actorId,
             @RequestParam(required = false) String resourceType,

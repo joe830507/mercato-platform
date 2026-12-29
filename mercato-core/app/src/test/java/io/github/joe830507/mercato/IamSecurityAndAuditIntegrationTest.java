@@ -974,6 +974,7 @@ class IamSecurityAndAuditIntegrationTest {
                 "staff-admin-fail",
                 ActorRealm.STAFF,
                 Set.of(MercatoRole.ADMIN),
+                Set.of(),
                 "corr-record-success-fail-" + UUID.randomUUID(),
                 null
         );
@@ -1017,6 +1018,7 @@ class IamSecurityAndAuditIntegrationTest {
                 "staff-rollback",
                 ActorRealm.STAFF,
                 Set.of(MercatoRole.ADMIN),
+                Set.of(),
                 rollbackCorr,
                 null
         );

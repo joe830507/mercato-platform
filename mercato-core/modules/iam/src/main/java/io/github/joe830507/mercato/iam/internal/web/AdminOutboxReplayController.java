@@ -4,6 +4,7 @@ import io.github.joe830507.mercato.iam.api.ActorContext;
 import io.github.joe830507.mercato.iam.api.AuditLogEntry;
 import io.github.joe830507.mercato.iam.api.AuditLogWriter;
 import io.github.joe830507.mercato.iam.api.AuthenticatedActor;
+import io.github.joe830507.mercato.iam.api.Permissions;
 import io.github.joe830507.mercato.iam.internal.outbox.AdminOutboxReplayService;
 import io.github.joe830507.mercato.iam.internal.security.LogSanitizer;
 import io.github.joe830507.mercato.iam.internal.security.MercatoAccessDeniedHandler;
@@ -35,9 +36,9 @@ import org.springframework.web.bind.annotation.RestController;
 /**
  * Staff Admin endpoints for inspecting and manually replaying outbox events:
  * <ul>
- *     <li>{@code GET /api/v1/admin/outbox/events?status=FAILED}: accessible to {@code ADMIN} and {@code OPERATOR}
+ *     <li>{@code GET /api/v1/admin/outbox/events?status=FAILED}: requires {@code outbox:event:read}
  *         (newest-first cursor pagination, omits {@code payload}, rejects non-{@code FAILED} status with {@code 400}).</li>
- *     <li>{@code POST /api/v1/admin/outbox/{eventId}/replay}: strictly restricted to {@code ADMIN}.</li>
+ *     <li>{@code POST /api/v1/admin/outbox/{eventId}/replay}: requires {@code outbox:event:replay}.</li>
  * </ul>
  */
 @RestController
@@ -72,7 +73,7 @@ public class AdminOutboxReplayController {
     }
 
     @GetMapping("/events")
-    @PreAuthorize("hasAnyRole('ADMIN', 'OPERATOR')")
+    @PreAuthorize("hasAuthority('" + Permissions.OUTBOX_EVENT_READ + "')")
     public OutboxEventPageResponse listEvents(
             @RequestParam(required = false) String status,
             @RequestParam(defaultValue = "20") int size,
@@ -111,7 +112,7 @@ public class AdminOutboxReplayController {
     }
 
     @PostMapping("/{eventId}/replay")
-    @PreAuthorize("hasRole('ADMIN')")
+    @PreAuthorize("hasAuthority('" + Permissions.OUTBOX_EVENT_REPLAY + "')")
     public OutboxReplayResponse replay(
             @PathVariable UUID eventId,
             @RequestBody(required = false) OutboxReplayRequest request

@@ -3,6 +3,7 @@ package io.github.joe830507.mercato.iam.internal.web;
 import io.github.joe830507.mercato.iam.api.ActorContext;
 import io.github.joe830507.mercato.iam.api.AuthenticatedActor;
 import io.github.joe830507.mercato.iam.api.MercatoRole;
+import io.github.joe830507.mercato.iam.api.Permissions;
 import java.util.List;
 import java.util.Objects;
 import org.springframework.security.access.prepost.PreAuthorize;
@@ -25,14 +26,14 @@ public class BuyerMeController {
     }
 
     @GetMapping("/me")
-    @PreAuthorize("hasRole('BUYER')")
+    @PreAuthorize("hasAuthority('" + Permissions.IAM_SELF_READ + "')")
     public BuyerIdentityResponse me() {
         AuthenticatedActor actor = actorContext.requireBuyer();
         return toResponse(actor);
     }
 
     @GetMapping("/buyers/{buyerId}/profile")
-    @PreAuthorize("hasRole('BUYER')")
+    @PreAuthorize("hasAuthority('" + Permissions.IAM_SELF_READ + "')")
     public BuyerIdentityResponse buyerProfile(@PathVariable String buyerId) {
         actorContext.assertBuyerOwnership(buyerId);
         AuthenticatedActor actor = actorContext.requireBuyer();

@@ -36,6 +36,9 @@ mercato:
     # Set for one start to rebuild the whole search index from the catalog module
     rebuild-on-startup: ${MERCATO_SEARCH_REBUILD_ON_STARTUP:false}
   security:
+    # Where permissions come from. Only "token" (roles in the access token) is supported; any other value
+    # stops the application from starting.
+    authorization-source: ${MERCATO_AUTHORIZATION_SOURCE:token}
     role-claim-path: realm_access.roles
     # Access token TTL is 5 minutes (300s) in Keycloak; account disablement/role revocation
     # takes effect at most at access token expiry.
