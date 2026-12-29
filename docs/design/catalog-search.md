@@ -94,7 +94,9 @@ stateDiagram-v2
 
 ### 2.2 欄位規則
 
-以下長度都以 Unicode 字元（code point）計算，先去除前後空白再檢查；不可含控制字元，描述可以有換行與 Tab。**正規化**指 NFKC、轉小寫、連續空白收斂成一個，只用於比對，畫面仍顯示原文。違反欄位規則回 `400`。
+以下長度都以 Unicode 字元（code point）計算，先去除前後空白再檢查；不可含控制字元，描述可以有換行與 Tab。違反欄位規則回 `400`。
+
+**正規化**只用於比對，畫面仍顯示原文。步驟固定為：去除前後空白 → NFKC → `toLowerCase(Locale.ROOT)` → 再一次 NFKC → 連續空白收斂成一個半形空白 → 再去除前後空白。空白一律指 Unicode `White_Space`，欄位檢查前的去除前後空白也用同一組。`spec_key`、`name_key`、`brand_key` 與品牌篩選共用**同一個方法**，不可各寫一份；上線後修改就要全部重算。
 
 | 欄位 | 規則 |
 | ----- | ----- |
@@ -205,14 +207,16 @@ erDiagram
 | `sku` | 唯一索引 `(seller_id, lower(sku_code))` | 貨號重複 |
 | `sku` | `UNIQUE (product_id, spec_key)` | 規格重複，含停售的 |
 | `sku` | `attributes` CHECK：是 JSON 陣列且最多 5 個元素 | |
+| `sku` | `position` CHECK：1 至 100 | 第 101 個 SKU（SKU 不會刪除，`position` 只會遞增） |
+| `sku` | `price_minor` CHECK：最多 10,000,000,000 | 超過 1 億元 |
 | `product_image` | PK `(product_id, position)`；`position` 1 至 10；部分唯一索引 `(product_id) WHERE is_primary` | 超過 10 張、兩張主圖 |
 | `category` | `UNIQUE NULLS NOT DISTINCT (parent_id, name_key)` | 同層同名，**包含根層** |
 | `category` | `cardinality(path)` 須為 1 至 3；`version >= 1` | 第 4 層 |
 | `product` | 索引 `(created_at DESC, product_id)`；`(category_id, created_at DESC, product_id)` 取代 `idx_product_category` | 後台清單、分類檢查 |
 
 * 上表的複合外鍵、同層同名、貨號、規格、圖片、深度與 `listed_at` 約束都已實測會擋下。
-* 資料庫表達不了、由程式負責：商品只掛葉節點、最後一個 `ACTIVE` SKU、100 個 SKU 上限、屬性名稱一致。
-* 價格、`price_version`、`uq_sku_position` 等既有約束不變。整份更新圖片時，先刪除該商品的圖片再寫入。
+* 資料庫表達不了、由程式負責：商品只掛葉節點、最後一個 `ACTIVE` SKU、屬性名稱一致。SKU 數量與價格上限由資料庫把關，程式仍要先檢查，才能回 `400`。
+* 價格下限、整數元、`price_version`、`uq_sku_position` 等既有約束不變。其餘格式類 CHECK、欄位型別與索引用途見[細部資料庫設計](../catalog/db-schema.md)。整份更新圖片時，先刪除該商品的圖片再寫入。
 
 ### 3.2 `mercato_search`
 
@@ -272,12 +276,13 @@ erDiagram
 
 **取得鎖之後**，依下列順序回第一個不符的結果：
 
-1. `400`：格式、範圍，以及請求內容引用了不存在的分類。
+1. `400`：格式、範圍、請求內容引用了不存在的分類，以及第 4 層分類（建立分類不帶版本，上層的層數也不會變）。
 2. `404`：網址上的商品、SKU（或 SKU 不屬於該商品）、分類不存在。
 3. 商品已封存：`INVALID_STATUS_TRANSITION`。唯一放行的是更新基本資料，且除了 `categoryId` 其他欄位都與現況相同。
 4. `VERSION_CONFLICT`。
-5. 內容或狀態與現況相同：回 `200` 與現況，不加版本，不寫事件，不寫成功審計。
-6. 其他 `409`，依[錯誤碼表](#65-錯誤碼)由上到下。
+5. `400`：新增後會有第 101 個 SKU。建立商品的請求本身就超過 100 個時，屬於第 1 項。
+6. 內容或狀態與現況相同：回 `200` 與現況，不加版本，不寫事件，不寫成功審計。
+7. 其他 `409`，依[錯誤碼表](#65-錯誤碼)由上到下。
 
 因此回應遺失後以舊版本重送，會得到 `VERSION_CONFLICT`，不會重複執行；重新讀取即可確認。
 
@@ -328,19 +333,14 @@ sequenceDiagram
     T1->>D: 另一句 SQL：扣除 SKU 1 還有幾個 ACTIVE
     D-->>T1: 1 個
     T1->>D: 停售 SKU 1，version 加 1，審計與事件，COMMIT
-    D-->>T2: 取得鎖
-    alt expectedVersion 是舊的（一般情況）
-        T2->>T2: ROLLBACK，回 409 VERSION_CONFLICT
-    else 模組內部呼叫，沒有帶版本
-        T2->>D: 另一句 SQL：扣除 SKU 2 還有幾個 ACTIVE
-        D-->>T2: 0 個
-        T2->>T2: ROLLBACK，回 409 LAST_ACTIVE_SKU
-    end
+    D-->>T2: 取得鎖，讀到新的 version
+    T2->>T2: ROLLBACK，回 409 VERSION_CONFLICT
+    Note over T2,D: 重新載入後再停售 SKU 2：版本相符，但扣除 SKU 2 是 0 個，回 409 LAST_ACTIVE_SKU
 ```
 
 * 計數一定要在**取得鎖之後、用另一句 SQL** 執行，隔離等級維持 `READ COMMITTED`。每句 SQL 只看得到它開始時已提交的資料；把計數寫在 `FOR UPDATE` 同一句，等鎖的那一方看到的是等待前的舊數字。
 * 實測：不鎖商品，或把計數與 `FOR UPDATE` 寫在同一句，兩邊都會成功，剩下 0 個；分成兩句則只有一邊成功。
-* 透過 API 併發時，後到的一方先遇到版本衝突，這是正確結果。測試不變量是「至少剩一個 `ACTIVE`」，兩種 `409` 都可接受。
+* `expectedVersion` 一律必填，模組內部呼叫也一樣，所以後到的一方會先遇到版本衝突。測試不變量是「至少剩一個 `ACTIVE`」。
 
 ### 4.4 掛商品與新增子分類同時發生
 
@@ -619,7 +619,7 @@ LIMIT :size_plus_one
 | 介面 | 變更 |
 | ----- | ----- |
 | `CatalogModuleApi` 讀取 | `findSkus`、`findProducts`、`listProductIds`、`listCategories` 方法不變，回傳值多了欄位 |
-| `CatalogModuleApi` 寫入 | 所有異動加入 `expectedVersion`；`renameSku` 改為 `updateSku`；新增 `renameCategory`、`deleteCategory`。**只供範例資料與測試使用，不檢查權限、不寫審計**；後台 API 由 `catalog` 內部的服務在外層開交易，一併寫審計 |
+| `CatalogModuleApi` 寫入 | 除了建立商品與建立分類，所有異動都必填 `expectedVersion`；`renameSku` 改為 `updateSku`；新增 `renameCategory`、`deleteCategory`。**只供範例資料與測試使用，不檢查權限、不寫審計**；後台 API 由 `catalog` 內部的服務在外層開交易，一併寫審計 |
 | `NewProduct`、`NewSku` | `sellerId` 移到 `NewProduct`；新增 `brand`、`images`、`skuCode`、`attributes`、`imageUrl`、`status`；移除 `specName` |
 | `Category` | 新增 `version` |
 | `CatalogException.Reason` | 對應 [6.5](#65-錯誤碼) 的新增代碼；`INVALID_STATUS_CHANGE` 改名為 `INVALID_STATUS_TRANSITION` |
@@ -701,17 +701,13 @@ LIMIT :size_plus_one
 ## 九、由現況演進
 
 1. **`iam`**：一份 migration 加入三個新權限點並指派給兩個角色；擴充審計白名單；公開庫存路徑。
-2. **`catalog` V3**，一次完成。遇到下列資料就**中止**，列出 ID 由人處理，不自動猜測：
-   * 商品的 SKU 屬於兩個以上賣家，或商品沒有 SKU 而無法得知賣家。
-   * `spec_name` 超過 100 字（放不進屬性值），或同商品轉換後重複。
-   * 只差大小寫的 `sku_id`（`sku_code` 以它回填）、同層同名分類、超過 3 層的分類。
-   * 其餘：`spec_name` 轉成一組「規格」屬性並算出 `spec_key`，`category.version` 填 1，再移除 `spec_name`。掛在非葉節點的既有商品不中止，只列出來。
+2. **`catalog` V3**，一次完成，**不回填舊資料**。P0 沒有正式環境，現有資料都可重建。先檢查 `category`、`product`、`sku` 是否都是空的；有任何資料就中止並提示重設開發資料庫，不自動刪除。
 3. **`search` V3**：清空並加欄位、建 `category_index`。`inventory` 不需要 migration，但新增 HTTP 端點與 web 相依。
 4. 讀取端先支援新欄位與 `ARCHIVED`，再開放寫入（[部署順序](#72-事件)）。
 5. 以 `MERCATO_SEARCH_REBUILD_ON_STARTUP=true` 啟動一次。重建完成前搜尋結果不完整。
 6. 後台 API 在 IAM 過渡步驟 2 完成後開放。
 
-**範例資料**：以 `MERCATO_SAMPLE_DATA_ENABLED=true` 啟動才載入 [`catalog.json`](../../mercato-core/modules/catalog/src/main/resources/sample-data/catalog.json)，經模組 API 建立，已存在的略過。改版後要補品牌、貨號、屬性與主圖，否則上架會被 `PRIMARY_IMAGE_REQUIRED` 擋下；現有測試中直接上架的案例也一樣。
+**範例資料**：以 `MERCATO_SAMPLE_DATA_ENABLED=true` 啟動才載入 [`catalog.json`](../../mercato-core/modules/catalog/src/main/resources/sample-data/catalog.json)，經模組 API 建立。**只在 `category` 是空的時候載入**，分類與商品放在同一筆交易，失敗就全部不留；刪掉範例分類後重新啟動，也不會以相同 ID 重建（分類 ID 不可重複使用，見 [5.5](#55-索引更新)）。改版後要補品牌、貨號、屬性與主圖，否則上架會被 `PRIMARY_IMAGE_REQUIRED` 擋下；現有測試中直接上架的案例也一樣。
 
 ## 十、需求追溯
 
@@ -764,11 +760,11 @@ LIMIT :size_plus_one
 * `mercato.md` 第 4 項「不需登入的路徑」少了 `GET /api/v1/inventory/availability`；第七節 topic 表的 `mercato.catalog.events.v1` 只寫 `productId`，分類事件用分類 ID。
 * `iam-openapi.yaml` 的 `OPS_ADMIN` 回應範例、`docs/iam` 的資料庫與 UI 文件，還沒有三個新權限點。
 
-### B. 待 James／owner 決定
+### B. 已由 owner 決定
 
-| # | 問題 | 建議 |
+| # | 問題 | 決定 |
 | ----- | ----- | ----- |
-| B1 【待確認】 | 可以用品牌篩選，但沒有任何地方列出品牌，買家不知道能選什麼 | P0 只做「點商品卡或詳情頁的品牌名稱，看同品牌商品」，不提供品牌清單；有需要再加查詢 API |
+| B1 【已決定】 | 可以用品牌篩選，但沒有任何地方列出品牌，買家不知道能選什麼 | P0 僅支援「點商品卡或詳情頁的品牌名稱，看同品牌商品」，P0 不提供品牌清單 API；後續有需要再另行評估新增 |
 
 ## 十二、下一步
 
@@ -776,11 +772,11 @@ LIMIT :size_plus_one
 * 先做模組契約：快照新欄位與舊事件預設值、`expectedVersion`、`findInStockSkuIds`。購物車分支的測試替身要跟著改。
 * PR #20 合併前後都要把 `specName` 上限改為 512。
 * 所有寫入走同一個入口：鎖定、依 [4.1](#41-鎖與檢查順序) 檢查、加版本、寫審計與事件。
+* 正規化只寫一個共用方法（[2.2](#22-欄位規則)）；範例資料改為只在 `category` 是空的時候以一筆交易載入。
 
 **Hank**
 * OpenAPI 依[第六節](#六權限與-api)；買家的分類清單與商品詳情是加欄位，不是新路徑。
-* Flyway 依[第三節](#三資料模型)與[第九節](#九由現況演進)，中止條件要各有一個測試。
-* migration 算出的 `spec_key`、`name_key` 必須與 Java 相同，用同一組測試資料比對兩邊；資料庫的 `lower()` 受 locale 影響。
+* Flyway 依[第三節](#三資料模型)、[第九節](#九由現況演進)與[細部資料庫設計](../catalog/db-schema.md)；V3 只檢查三張表是否為空，不回填。
 * `iam` 的權限點 migration 與白名單先合併。
 
 **Mary**
