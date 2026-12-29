@@ -230,9 +230,9 @@ mercato-core/
 | 沒登入或 token 無效 | `401 UNAUTHENTICATED` |
 | 權限不足 | `403 FORBIDDEN` |
 | 帳號非 `ACTIVE`（停權、停用或已註銷，不透露具體狀態） | `403 ACCOUNT_NOT_ACTIVE` |
+| 改自己的角色，或改自己持有角色的權限 | `403 SELF_ROLE_CHANGE_FORBIDDEN` |
 | 資源不存在，或屬於別人 | `404 NOT_FOUND` |
 | 重送的事件不是 `FAILED` | `409 EVENT_NOT_FAILED` |
-| 改自己的角色，或改自己持有角色的權限 | `409 SELF_ROLE_CHANGE_FORBIDDEN` |
 | 停用或降權將使 `ACTIVE` 的 `SUPER_ADMIN` 歸零 | `409 LAST_SUPER_ADMIN` |
 | 不在帳號狀態圖上的轉換（含對買家用 `disable`、對員工用 `suspend`） | `409 INVALID_STATUS_TRANSITION` |
 | 內部開帳的 Email 已存在 | `409 ACCOUNT_ALREADY_EXISTS` |
@@ -474,7 +474,7 @@ CREATE TABLE mercato_outbox.processed_events (
 
 * 買家與員工使用 Keycloak 的兩個獨立 realm。沒登入或 token 無效回 `401`；用另一個 realm 的有效 token 或角色不足回 `403`。
 * 不需登入的路徑只有 `GET /api/v1/products/**`、`GET /api/v1/search/**` 與 `/actuator/health/**`；API 文件只在本機公開。未設定規則的路徑預設拒絕。
-* 要檢查 token 的簽發者與 `audience`。Access token 有效 5 分鐘，容許 30 秒的時鐘誤差。停用帳號或收回角色改為**即時生效**（透過每次受保護 API 請求查核 `mercato_iam` 狀態與權限；註：此行為於 `docs/design/iam.md` 第八節**過渡步驟 4** 將授權來源切換為 `database` 後正式生效，過渡期前仍最慢於 Access Token 到期時生效）。沒有金鑰可驗證時回 `503`，不可放行。
+* 要檢查 token 的簽發者與 `audience`。Access token 有效 270 秒，容許 30 秒的時鐘誤差（合計最長 5 分鐘）。停用帳號或收回角色改為**即時生效**（透過每次受保護 API 請求查核 `mercato_iam` 狀態與權限；註：此行為於 `docs/design/iam.md` 第八節**過渡步驟 4** 將授權來源切換為 `database` 後正式生效，過渡期前仍最慢於 Access Token 到期時生效）。沒有金鑰可驗證時回 `503`，不可放行。
 * 買家只能存取自己的資料；存取別人的資源回 `404`，不透露是否存在。本項先用測試用路徑驗證，第 7 項再用訂單查詢 API 驗證。
 * 員工角色演進為 `SUPER_ADMIN`（原 `ADMIN`；最高管理與 IAM 權限，含 5 項保留權限、檢視審計日誌與重送事件）與 `OPS_ADMIN`（原 `OPERATOR`；日常營運，不可重送事件、不可檢視審計日誌）。後端授權一律採**資料驅動權限點（Permission）檢查**，不在業務邏輯中寫死角色名稱；`OPS_ADMIN` 的其他營運權限在第 11 項驗收。
 * 後台寫入成功就一定有審計紀錄，寫入回滾則不留「成功」紀錄。內容包含操作者、時間、動作、對象、異動前後與 `correlationId`。
