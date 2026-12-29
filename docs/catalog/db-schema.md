@@ -1,7 +1,7 @@
 # Catalog & Search 細部資料庫設計與 ERD
 
-> **狀態**：草案，待 Tech Lead 審查。
-> **依據**：[Catalog & Search 系統設計](../design/catalog-search.md)（以下簡稱「設計」）、[ADR-0011](../adr/ADR-0011-product-aggregate-boundary.md)、[ADR-0004](../adr/ADR-0004-transactional-outbox-and-event-publisher-abstraction.md)、[Catalog PRD & SRS](prd-srs.md)、[`mercato.md`](../mercato.md)。內容不一致時以設計與 ADR 為準，沒寫清楚的列在[第七節](#七待確認)。
+> **狀態**：已依 Tech Lead 裁定修改，待複審。
+> **依據**：[Catalog & Search 系統設計](../design/catalog-search.md)（以下簡稱「設計」）、[ADR-0011](../adr/ADR-0011-product-aggregate-boundary.md)、[ADR-0004](../adr/ADR-0004-transactional-outbox-and-event-publisher-abstraction.md)、[Catalog PRD & SRS](prd-srs.md)、[`mercato.md`](../mercato.md)。內容不一致時以設計與 ADR 為準。
 > **範圍**：PostgreSQL 16 的 `mercato_catalog` 與 `mercato_search`，只含 P0a。本文不是 migration，欄位與約束由後續的 V3 起實作。`mercato_outbox`、`mercato_iam`、庫存的表不在此重述。
 
 ## 一、閱讀方式
@@ -13,7 +13,6 @@
 | **現況** | 已由 `catalog` [V1](../../mercato-core/modules/catalog/src/main/resources/db/migration/catalog/V1__init_schema.sql)、[V2](../../mercato-core/modules/catalog/src/main/resources/db/migration/catalog/V2__create_categories_products_and_skus.sql) 或 `search` [V1](../../mercato-core/modules/search/src/main/resources/db/migration/search/V1__init_schema.sql)、[V2](../../mercato-core/modules/search/src/main/resources/db/migration/search/V2__create_product_index.sql) 建立，不改 |
 | **新增** | 設計已定，V3 建立 |
 | **變更** | 既有欄位或約束，V3 調整 |
-| **建議** | 設計沒有寫、本文提出的補強，採用與否見 [Q1](#七待確認)。拿掉也不影響其他內容 |
 
 ### 1.2 資料表總覽
 
@@ -34,6 +33,7 @@
 * **時間**：`TIMESTAMPTZ`，沒有預設值，由應用層的 `Clock` 傳入 UTC，並先截到**微秒**（現況的 `CatalogService.now()`），與 PostgreSQL 的精度一致。
 * **金額**：`BIGINT`，單位是分。
 * **版本**：`product.version`、`category.version`、`sku.price_version` 都從 1 開始。
+* **正規化**：`name_key`、`spec_key`、`brand_key` 由程式的**同一個共用方法**算出，步驟見設計 [2.2](../design/catalog-search.md#22-欄位規則)。空白一律指 Unicode `White_Space`。資料庫不自行計算，避開主機語系差異。
 * **長度**：`VARCHAR(n)` 以字元（code point）計算，與設計相同；Java 的 `String.length()` 算的是 UTF-16 單位，檢查時要改用 `codePointCount`。
 * **外鍵**：只在 `mercato_catalog` 內建立，不設 `CASCADE`。跨 Schema 沒有外鍵；`mercato_search` 內也沒有，因為事件可能先後不一。
 * **命名**：沿用 `pk_`、`fk_`、`uq_`、`chk_`、`idx_`。`uq_` 的名稱同時是程式判斷錯誤碼的依據（見 [5.7](#57-唯一約束與錯誤碼)），改名要一起改程式。
@@ -155,7 +155,7 @@ erDiagram
 | `uq_category_parent_name` | 新增 | `UNIQUE NULLS NOT DISTINCT (parent_id, name_key)` | 同層同名，**包含根層**（一般的唯一約束不會比對 `NULL`） |
 | `chk_category_depth` | 新增 | `cardinality(path) BETWEEN 1 AND 3` | 第 4 層。也補上現況的漏洞：空陣列會讓 `chk_category_path` 算出 `NULL` 而通過 |
 | `chk_category_version` | 新增 | `version >= 1` | |
-| `chk_category_path_parent` | 建議 | `path[cardinality(path) - 1] IS NOT DISTINCT FROM parent_id` | 路徑與上層不符，例如用錯誤的路徑繞過層數限制 |
+| `chk_category_path_parent` | 新增 | `path[cardinality(path) - 1] IS NOT DISTINCT FROM parent_id` | 路徑與上層不符，例如用錯誤的路徑繞過層數限制 |
 
 「商品只掛葉節點」要看其他列，CHECK 做不到，由程式加鎖保證，見 [5.4](#54-掛商品新增子分類與刪除分類)。
 
@@ -194,7 +194,7 @@ erDiagram
 | `product_id` | `VARCHAR(64) COLLATE "C"` | ✓ | 現況 | |
 | `seller_id` | `VARCHAR(64) COLLATE "C"` | ✓ | 變更 | 改為 SPU 的副本。現況沒有 `COLLATE "C"`，一併補上 |
 | `position` | `INTEGER` | ✓ | 現況 | 顯示順序，從 1 開始遞增 |
-| `sku_code` | `VARCHAR(64) COLLATE "C"` | ✓ | 新增 | 貨號，保留原本大小寫。`COLLATE "C"` 為建議：索引的 `lower()` 才不受主機語系影響（例如土耳其文的 `I`） |
+| `sku_code` | `VARCHAR(64) COLLATE "C"` | ✓ | 新增 | 貨號，保留原本大小寫。`COLLATE "C"` 讓索引的 `lower()` 不受主機語系影響（例如土耳其文的 `I`） |
 | `attributes` | `JSONB` | ✓ | 新增 | 有順序的 `[{"name": "顏色", "value": "黑"}]`，存原文；沒有屬性是 `[]` |
 | `spec_key` | `VARCHAR(64) COLLATE "C"` | ✓ | 新增 | 規格組合的 SHA-256，小寫十六進位 |
 | `image_url` | `VARCHAR(2048)` | | 新增 | 選填的規格圖 |
@@ -217,10 +217,10 @@ SKU 沒有自己的 `version`，一律用 `product.version`（ADR-0011）。
 | `uq_sku_product_spec` | 新增 | `UNIQUE (product_id, spec_key)` | 同商品規格重複，含停售的；沒有屬性的 SKU 也因此最多一個 |
 | `uq_sku_seller_code` | 新增 | 唯一索引 `(seller_id, lower(sku_code))` | 同賣家貨號重複，不分大小寫 |
 | `chk_sku_attributes` | 新增 | 是 JSON 陣列且最多 5 個元素 | 寫法見下方 |
-| `chk_sku_code` | 建議 | `sku_code ~ '^[A-Za-z0-9._-]{1,64}$'` | 格式不符的貨號 |
-| `chk_sku_spec_key` | 建議 | `spec_key ~ '^[0-9a-f]{64}$'` | 誤存原文或大寫雜湊，造成重複規格沒被擋下 |
-| `chk_sku_position` | 建議 | `position BETWEEN 1 AND 100` | SKU 不會刪除、`position` 只會遞增，所以這條等於由資料庫保證**每個商品最多 100 個 SKU** |
-| `chk_sku_price_max` | 建議 | `price_minor <= 10000000000` | 超過 1 億元 |
+| `chk_sku_code` | 新增 | `sku_code ~ '^[A-Za-z0-9._-]{1,64}$'` | 格式不符的貨號 |
+| `chk_sku_spec_key` | 新增 | `spec_key ~ '^[0-9a-f]{64}$'` | 誤存原文或大寫雜湊，造成重複規格沒被擋下 |
+| `chk_sku_position` | 新增 | `position BETWEEN 1 AND 100` | SKU 不會刪除、`position` 只會遞增，所以這條等於由資料庫保證**每個商品最多 100 個 SKU** |
+| `chk_sku_price_max` | 新增 | `price_minor <= 10000000000` | 超過 1 億元 |
 
 ```sql
 -- jsonb_array_length 遇到非陣列會直接丟錯，而 AND 不保證由左到右計算，所以用 CASE。
@@ -229,7 +229,7 @@ CONSTRAINT chk_sku_attributes CHECK (
          THEN jsonb_array_length(attributes) <= 5 ELSE false END)
 ```
 
-* **`spec_key` 算法**見設計 [2.2](../design/catalog-search.md#22-欄位規則)。對照值供 Java 與 migration 共用，雜湊前以 UTF-8 編碼：
+* **`spec_key` 算法**見設計 [2.2](../design/catalog-search.md#22-欄位規則)。雜湊前以 UTF-8 編碼，下列對照值供單元測試使用：
 
   | 屬性 | 雜湊前的文字 | `spec_key` |
   | ----- | ----- | ----- |
@@ -286,16 +286,16 @@ CONSTRAINT chk_sku_attributes CHECK (
 | ----- | ----- | ----- |
 | `pk_product_index` | 現況 | `(product_id)` |
 | `chk_product_index_visible` | 現況 | 可見時，幣別、最低價、最高價、上架時間都不可為空 |
-| `chk_product_index_version` | 建議 | `version >= 1` |
-| `chk_product_index_brand` | 建議 | `(brand IS NULL) = (brand_key IS NULL)` |
-| `chk_product_index_active_skus` | 建議 | `visible = (cardinality(active_sku_ids) > 0)` |
+| `chk_product_index_version` | 新增 | `version >= 1` |
+| `chk_product_index_brand` | 新增 | `(brand IS NULL) = (brand_key IS NULL)` |
+| `chk_product_index_active_skus` | 新增 | `visible = (cardinality(active_sku_ids) > 0)` |
 
 ### 3.6 `category_index`（新增）
 
 | 欄位 | 型別 | `NOT NULL` | 說明 |
 | ----- | ----- | :-----: | ----- |
 | `category_id` | `VARCHAR(64) COLLATE "C"` | ✓ | 主鍵 `pk_category_index` |
-| `version` | `BIGINT` | ✓ | 等於 `category.version`。建議加 `chk_category_index_version`：`version >= 1` |
+| `version` | `BIGINT` | ✓ | 等於 `category.version`。`chk_category_index_version`：`version >= 1` |
 | `name` | `VARCHAR(100)` | ✓ | |
 | `name_text` | `TEXT` | ✓ | 經 `SearchText` 處理 |
 | `deleted` | `BOOLEAN` | ✓ | 墓碑。刪除後保留這一列，遲到的舊事件才不會讓分類復活 |
@@ -319,9 +319,9 @@ CONSTRAINT chk_sku_attributes CHECK (
 | `pk_product_image` | 新增 | 依序讀取圖片 |
 | `uq_product_image_primary` | 新增 | 後台清單的主圖、上架檢查主圖 |
 
-* **後台依貨號查詢**寫成 `seller_id = :sellerId AND lower(sku_code) = lower(:skuCode)`。P0 帶預設賣家。不帶賣家時要掃過整個索引，實測 10 萬筆約 1.9 ms，帶賣家則是 0.02 ms。
+* **後台依貨號查詢**寫成 `seller_id = :sellerId AND lower(sku_code) = lower(:skuCode)`。P0 固定帶預設賣家，P2 再決定跨賣家的查法。不帶賣家時要掃過整個索引，實測 10 萬筆約 1.9 ms，帶賣家則是 0.02 ms。
 * **分類含子分類**：先從 `category` 找出 `path @> ARRAY[:categoryId]` 的 ID（只有幾百到幾千列，直接掃描），再以 `category_id = ANY(...)` 查商品。
-* **只用狀態篩選**沒有專屬索引。資料很少的狀態會掃過多數商品，實測 10 萬筆中找 50 筆約 6 ms，P0 可接受，見 [Q7](#七待確認)。
+* **只用狀態篩選**沒有專屬索引。資料很少的狀態會掃過多數商品，實測 10 萬筆中找 50 筆約 6 ms，P0 可接受，不加索引；P0b 壓測後再決定。
 * **讀取完整商品維持一句 SQL**〔現況的規定〕，版本、價格與圖片才會來自同一時間點。加入圖片時，要在子查詢先用 `jsonb_agg(... ORDER BY position)` 聚合，不可直接再 JOIN 一張表，否則 100 個 SKU × 10 張圖會變成 1,000 列。
 
 ### 4.2 `mercato_search`
@@ -388,7 +388,7 @@ LIMIT :sizePlusOne
 
 ```sql
 BEGIN;
--- 1. 會改分類時才需要；查不到就是分類不存在，回 400
+-- 1. 只有建立與 PUT 商品需要，一律先鎖請求中的目標分類；查不到回 400
 SELECT path FROM mercato_catalog.category WHERE category_id = :categoryId FOR SHARE;
 -- 2. 鎖聚合根
 SELECT status, version, category_id FROM mercato_catalog.product WHERE product_id = :productId FOR UPDATE;
@@ -399,7 +399,10 @@ UPDATE mercato_catalog.product SET version = version + 1, updated_at = :now WHER
 COMMIT;
 ```
 
-* 檢查順序見設計 [4.1](../design/catalog-search.md#41-鎖與檢查順序)。取得鎖之後才比對版本，兩個人同時送出相同的 `expectedVersion`，只有先取得鎖的成功，後到的看到新版本，回 `409 VERSION_CONFLICT`。
+* **PUT 商品不論分類有沒有變，都先鎖目標分類**。鎖商品之前還不能確定目前的分類，若鎖了商品才回頭鎖分類，就違反鎖順序。鎖定商品後發現分類沒變，就不檢查葉節點。
+* 檢查順序見設計 [4.1](../design/catalog-search.md#41-鎖與檢查順序)。第 101 個 SKU 的 `400` 在版本檢查之後、其他 `409` 之前。
+* 除了建立商品與建立分類，`expectedVersion` 一律必填，模組內部呼叫也一樣，沒有不比對版本的入口。
+* 取得鎖之後才比對版本，兩個人同時送出相同的 `expectedVersion`，只有先取得鎖的成功，後到的看到新版本，回 `409 VERSION_CONFLICT`。
 * 內容沒有變動就不加版本、不寫事件、不寫審計。
 * 建立時 `version` 直接是 1，不執行加 1。
 
@@ -417,7 +420,7 @@ WHERE product_id = :productId AND status = 'ACTIVE' AND sku_id <> :skuId;
 | 先鎖商品，再用另一句計數（採用） | 一個成功，一個被拒，剩 1 個 |
 | 不鎖商品，直接計數 | 兩個都成功，剩 0 個 |
 
-* 透過 API 時，後到的一方通常先遇到 `VERSION_CONFLICT`，同樣不會違反規則。
+* 上表只測鎖與計數。實際流程必填 `expectedVersion`，後到的一方會先得到 `VERSION_CONFLICT`；重新載入後再停售，才會得到 `LAST_ACTIVE_SKU`。
 * 上架時檢查「至少一個 `ACTIVE` SKU」與「有主圖」用同一把鎖，所以「上架」與「停售最後一個 SKU」、「移除主圖」同時發生也不會兩邊都通過。
 * 商品不是 `ACTIVE` 時可以停售全部 SKU。
 * 資料庫沒有第二道防線（ADR-0011 已放棄 trigger），因此**所有寫入都必須先鎖商品**，不可直接 `UPDATE sku`。
@@ -439,16 +442,15 @@ SELECT EXISTS (SELECT 1 FROM mercato_catalog.category WHERE parent_id = :categor
 SELECT EXISTS (SELECT 1 FROM mercato_catalog.product WHERE category_id = :categoryId);
 ```
 
-* **分類沒有搬移功能**，所以不會有「搬移後超過 3 層」或形成循環的競爭。新增子分類時，上層的 `path` 不會變，層數在鎖定後讀一次即可。
+* **分類沒有搬移功能**，所以不會有「搬移後超過 3 層」或形成循環的競爭。新增子分類時，上層的 `path` 不會變，層數在鎖定後讀一次即可；第 4 層回 `400`，排在其他檢查之前。
 * **商品換分類**只鎖目標分類，不鎖原分類。商品離開的同時刪除原分類：刪除的一方在商品交易提交前還看得到商品而被拒，提交後才能刪除，不會留下指向不存在分類的商品。
-* 分類沒有改變時不檢查葉節點，掛在非葉節點的既有商品仍可編輯。
 * 兩人同時建立同名的同層分類，或同時建立同名根分類，由 `uq_category_parent_name` 擋下後到的一方。
 
 ### 5.5 一次寫入多個 SKU
 
 依 `lower(sku_code)` 排序寫入，`position` 仍照請求順序。實測兩筆交易以相反順序寫入相同貨號時會死鎖；排序後，後到的一方只會得到唯一約束錯誤。
 
-現況的 `insertSku` 在 SQL 內以 `MAX(position) + 1` 決定順序，排序寫入後會打亂顯示順序，要改為由程式傳入 `position`。
+現況的 `insertSku` 在 SQL 內以 `MAX(position) + 1` 決定順序，排序寫入後會打亂顯示順序，要改為由程式傳入 `position`：從目前最大值加 1 起，依請求順序編號。
 
 ### 5.6 事件與索引更新
 
@@ -466,31 +468,34 @@ SELECT EXISTS (SELECT 1 FROM mercato_catalog.product WHERE category_id = :catego
 | `uq_sku_seller_code` | `409 SKU_CODE_EXISTS` | 不能，跨商品 |
 | `uq_category_parent_name` | `409 CATEGORY_NAME_EXISTS` | 不能，更名只鎖自己；根層沒有上層可鎖 |
 | `uq_sku_product_spec` | `409 SKU_SPEC_DUPLICATE` | 能，已鎖商品 |
-| 其他 | `500` | 代表程式漏了檢查，應告警 |
+| `chk_sku_position`、`chk_sku_price_max` 與其他約束 | `500` | 代表程式漏了檢查，應告警 |
 
 唯一約束錯誤會讓整筆交易失效，必須先回滾，再以獨立交易寫 `DENIED` 審計。
 
 ## 六、由現況演進
 
-V1、V2 不修改。順序與中止條件以設計[第九節](../design/catalog-search.md#九由現況演進)為準，以下是資料庫層要注意的地方。
+V1、V2 不修改，順序以設計[第九節](../design/catalog-search.md#九由現況演進)為準。**V3 不回填舊資料**：P0 沒有正式環境，現有資料都可重建。
 
 | 步驟 | 內容 | 注意事項 |
 | ----- | ----- | ----- |
-| 1 | 執行中止檢查 | 任何一項不符就丟出例外，列出 ID，整個 migration 回滾 |
-| 2 | `catalog` V3：新欄位先允許空值 → 回填 → 設 `NOT NULL` → 加約束與索引 | 先加 `uq_product_id_seller` 再換外鍵；最後才移除 `spec_name` |
-| 3 | `search` V3：清空 `product_index`，加欄位與索引，建立 `category_index` | 清空後新欄位可直接 `NOT NULL` |
-| 4 | 重建一次索引 | migration 不發事件，`category_index` 與新欄位都靠重建填入 |
+| 1 | `catalog` V3 先檢查 `category`、`product`、`sku` 是否都是空的 | 有任何資料就中止、整個 migration 回滾，並提示重設開發資料庫。不自動刪除 |
+| 2 | `catalog` V3 調整欄位、約束與索引，建立 `product_image` | 表是空的，新欄位可直接 `NOT NULL`。先加 `uq_product_id_seller` 再換外鍵 |
+| 3 | `search` V3 清空 `product_index`，加欄位與索引，建立 `category_index` | 讀模型可重建，直接清空 |
+| 4 | 部署後重建一次索引 | 見設計 [7.2](../design/catalog-search.md#72-事件)的部署順序 |
 
-| 欄位 | 回填方式 |
-| ----- | ----- |
-| `product.seller_id` | 該商品 SKU 共同的賣家 |
-| `sku.sku_code` | `sku_id` |
-| `sku.attributes` | `[{"name": "規格", "value": <spec_name>}]` |
-| `sku.spec_key`、`category.name_key` | 與 Java 相同的正規化，見 [Q2](#七待確認) |
-| `category.version` | 1 |
-| `category.updated_at` | `created_at`（設計未寫，本文建議） |
+```sql
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM mercato_catalog.category)
+       OR EXISTS (SELECT 1 FROM mercato_catalog.product)
+       OR EXISTS (SELECT 1 FROM mercato_catalog.sku) THEN
+        RAISE EXCEPTION 'mercato_catalog is not empty: reset the development database, then retry';
+    END IF;
+END $$;
+```
 
-採用 `chk_sku_price_max` 與 `chk_sku_position` 時，要把「價格超過 1 億元」與「超過 100 個 SKU」加入中止檢查。
+* **要重設整個開發資料庫**，不可只清空這三張表。Outbox 仍留有舊的 `idempotency_key`，以相同 ID 重新載入範例資料會撞到 `uq_outbox_idempotency`。
+* **範例資料**只在 `category` 是空的時候載入，分類與商品在同一筆交易。現況是逐筆載入、已存在的略過，需要修改。
 
 ### 驗證紀錄
 
@@ -509,22 +514,7 @@ V1、V2 不修改。順序與中止條件以設計[第九節](../design/catalog-
 | 先掛商品再新增子分類、先新增子分類再掛商品 | 後到的一方等待，並看到先到者的資料 |
 | 刪除分類後掛商品 | 鎖不到列；略過檢查直接寫入時被外鍵拒絕 |
 | 相反順序與排序後寫入相同貨號 | 前者死鎖，後者只有唯一約束錯誤 |
+| V3 的空表檢查 | 有資料時中止並回滾，資料不變；空的時候通過 |
 | 10 萬個商品：後台清單翻頁、葉分類、根分類、貨號、「有沒有子分類」與「有沒有商品」、品牌、關鍵字加分類 | 都使用第四節的索引；關鍵字加分類是同一個 GIN 的 `BitmapOr` |
 
-沒有驗證：正式 migration 與舊資料回填、Java 程式、Outbox 與審計的同交易寫入、上架與停售同時發生、分類表重建的併發、Java 與 SQL 的正規化是否一致，以及 P0b 規模的效能。由實作的整合測試涵蓋。
-
-## 七、待確認
-
-以下是來源沒寫清楚或互相矛盾的地方，本文沒有自行決定。
-
-| # | 問題 | 影響 | 建議 |
-| ----- | ----- | ----- | ----- |
-| Q1 | 標為「建議」的補強是否採用：`chk_category_path_parent`、`chk_sku_code`、`chk_sku_spec_key`、`chk_sku_position`、`chk_sku_price_max`、`chk_product_index_*`（version、brand、active_skus）、`chk_category_index_version`，以及 `sku_code` 的 `COLLATE "C"` | 設計 3.1 把 100 個 SKU 上限列為「資料庫表達不了」，又說價格的既有約束不變；其中 `chk_sku_position` 與 `chk_sku_price_max` 與這兩句不同 | 全部採用，成本低，且能擋下繞過程式的寫入 |
-| Q2 | 「正規化」的細節沒有定義：哪些字元算空白、轉小寫後是否再做一次 NFKC（現有 `SearchText` 會做兩次） | 直接決定 `spec_key`、`name_key`、`brand_key`。上線後才改，就要全部重算，還可能出現重複 | 定為：去前後空白 → NFKC → `toLowerCase(Locale.ROOT)` → 再一次 NFKC → 連續的 Unicode 空白收斂成一個半形空白 → 再去前後空白。回填用 Java 版的 Flyway migration，與程式共用同一個方法，避開資料庫語系差異 |
-| Q3 | 模組 API 要不要帶 `expectedVersion`：設計 7.1 說所有異動都加入，4.3 的圖卻有「模組內部呼叫，沒有帶版本」 | 決定是否保留不比對版本的入口 | 一律必填，只留一個入口；`LAST_ACTIVE_SKU` 仍會在版本正確、只剩一個可售 SKU 時發生 |
-| Q4 | 第 101 個 SKU 與第 4 層分類回 `400`，但要讀到目前狀態才能判斷；設計 4.1 把 `400` 排在 `404`、封存與版本檢查之前 | 舊畫面同時遇到版本過期與 SKU 已滿時，要回哪一個 | 只看請求就能判斷的 `400` 維持最先；需要目前狀態的 `400` 放在版本檢查之後，與業務規則一起判斷 |
-| Q5 | 範例資料用固定的分類 ID。刪除後再次啟動，載入程式會以版本 1 重建同一個 ID，與設計 5.5「分類 ID 不可重複使用」衝突 | Outbox 的 `category:<ID>:v1:changed` 重複，啟動失敗；就算事件已清除，也會被墓碑擋住 | 只影響開發環境。範例資料只在 `category` 為空時載入分類，或文件註明要重設資料庫 |
-| Q6 | P2 多賣家時，後台依貨號查詢要不要指定賣家 | 不同賣家可有相同貨號，不帶賣家會回多筆，也較慢 | P0 固定帶預設賣家；P2 再決定是否新增 `(lower(sku_code))` 索引 |
-| Q7 | 後台清單只用狀態篩選，要不要加 `(status, created_at DESC, product_id)` | 只在該狀態的商品很少、總量很大時變慢 | P0 不加，P0b 壓測後再決定 |
-
-已由 owner 決定、來源文件尚未更新：設計第十一節的 B1 仍標為待確認，實際已決定 P0 不提供品牌清單 API，需另行同步。
+沒有驗證：正式 migration、Java 程式、Outbox 與審計的同交易寫入、上架與停售同時發生、分類表重建的併發，以及 P0b 規模的效能。由實作的整合測試涵蓋。
