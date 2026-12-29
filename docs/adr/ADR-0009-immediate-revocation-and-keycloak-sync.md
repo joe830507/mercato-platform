@@ -33,7 +33,7 @@
 
 ### 3. 停用後一定要登出
 
-實測 Keycloak 26.1.5 只停用帳號時 Session 仍保留，重新啟用後舊的 Refresh Token 又能使用，因此兩個動作缺一不可。
+實測 Keycloak 26.8.4（26.1.5 相同）只停用帳號時 Session 仍保留，重新啟用後舊的 Refresh Token 又能使用，因此兩個動作缺一不可。
 
 流程與參數見[設計說明 5.2](../design/iam.md#52-停權與-keycloak-同步)。
 

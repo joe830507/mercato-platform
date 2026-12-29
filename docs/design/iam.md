@@ -2,7 +2,7 @@
 
 > **依據**：[IAM PRD & SRS](../iam/prd-srs.md)（以下簡稱 PRD）與 [`mercato.md`](../mercato.md)。需求內容不在此重抄，只寫怎麼做。
 > **狀態**：草案。架構取捨見 [ADR-0008](../adr/ADR-0008-identity-and-authorization-boundary.md)、[ADR-0009](../adr/ADR-0009-immediate-revocation-and-keycloak-sync.md)、[ADR-0010](../adr/ADR-0010-login-event-auditing.md)。
-> **查證基準**：compose 的 `quay.io/keycloak/keycloak:26.1` 實際是 26.1.5；PostgreSQL 是 16（實測 16.15）。標「實測」的行為在 2026-12-29 以這兩個映像驗證；標「待驗證」的尚未確認。
+> **查證基準**：Keycloak 以升級目標 **26.8.4** 為準（compose 目前仍是 26.1，見 [D18](#十需求差異與待確認)）；PostgreSQL 是 16（實測 16.15）。標「實測」的行為在 2026-12-29 以這兩個版本的容器驗證；標「待驗證」的尚未確認。
 
 ## 一、範圍、現況與差距
 
@@ -43,7 +43,7 @@ flowchart LR
     subgraph EDGE["入口層（待建，見 10 節 D1）"]
         GW["反向代理<br/>IP 限流"]
     end
-    subgraph KC["Keycloak 26.1"]
+    subgraph KC["Keycloak 26.8.4"]
         BR["mercato-buyer realm<br/>註冊、登入、改密碼"]
         SR["mercato-staff realm<br/>登入、強制 TOTP"]
     end
@@ -78,12 +78,18 @@ flowchart LR
 
 ### 2.3 Keycloak 服務帳號
 
-每個 realm 各建兩個 confidential client，只授予該 realm 的 `realm-management` 角色（[官方說明](https://www.keycloak.org/docs/26.1.5/server_admin/#_per_realm_admin_permissions)），不使用 `master` realm 的管理員：
+每個 realm 各建兩個 confidential client，只授予該 realm 的 `realm-management` 角色（[官方說明](https://www.keycloak.org/docs/26.8.4/server_admin/#_per_realm_admin_permissions)），不使用 `master` realm 的管理員：
 
 | Client | 角色 | 用途 |
 | ----- | ----- | ----- |
 | `mercato-iam-sync` | `manage-users` | 建立、啟用、停用、登出、解鎖、寄信 |
 | `mercato-audit-reader` | `view-events` | 讀取事件與事件設定 |
+
+兩個 client 的共同設定，已在 26.8.4 實測可用：
+
+* **必須指派 `kc-admin-api` client scope**。[26.8.2 起](https://www.keycloak.org/docs/26.8.4/upgrading/#admin-rest-api-now-enforces-an-audience-check) Admin API 會檢查 Token 的 audience 與 scope，只有角色會得到 `401`。
+* **取 Token 與呼叫 Admin API 必須用同一個網址**。audience 由 Keycloak 的對外網址產生，實測主機名稱不同就回 `401`，因此部署時要固定 `hostname`。不可用關閉檢查來解決。
+* `fullScopeAllowed` 設為 `false`，再以 scope mapping 加入上表的角色。Token 才不會帶其他角色，而且這個開關[已棄用](https://www.keycloak.org/docs/26.8.4/upgrading/#full-scope-allowed-switch-on-clients-is-deprecated)。
 
 `manage-users` 可以重設任何人的密碼，外洩等於失去整個 realm。Secret 由部署環境注入，不進 repo、不寫日誌。
 
@@ -142,18 +148,22 @@ erDiagram
         varchar_32 scope_type FK
         varchar_128 display_name
         boolean is_system "不可經 API 修改"
+        boolean allows_reserved UK "只有 SUPER_ADMIN 為 true"
         bigint version
         timestamptz created_at
         timestamptz updated_at
     }
     permissions {
         varchar_128 permission_code PK
+        boolean is_reserved UK "保留權限"
         varchar_256 description
         timestamptz created_at
     }
     role_permissions {
         uuid role_id PK, FK
         varchar_128 permission_code PK, FK
+        boolean allows_reserved FK "與 roles 相同"
+        boolean is_reserved FK "與 permissions 相同"
         timestamptz created_at
     }
     account_roles {
@@ -210,7 +220,7 @@ erDiagram
 
 ### 4.2 鍵與約束
 
-以下組合已在 PostgreSQL 16.15 實測：跨 realm、範圍類型不符、賣家不存在、範圍漏填與空範圍重複指派，都被資料庫拒絕。
+以下組合已在 PostgreSQL 16.15 實測：跨 realm、範圍類型不符、賣家不存在、範圍漏填、空範圍重複指派，以及把保留權限放進其他角色，都被資料庫拒絕。
 
 | 資料表 | 約束 | 用途 |
 | ----- | ----- | ----- |
@@ -218,6 +228,10 @@ erDiagram
 | `accounts` | CHECK `realm_type` 為 `BUYER` 或 `STAFF` | |
 | `accounts` | CHECK 狀態與 realm 的組合：`SUSPENDED`、`DEACTIVATED`、`ANONYMIZED` 只給 `BUYER`；`DISABLED` 只給 `STAFF` | 擋下不合理的狀態 |
 | `roles` | `UNIQUE (role_id, realm_type, scope_type)` | 供複合外鍵參照 |
+| `roles` | CHECK `allows_reserved = (role_code = 'SUPER_ADMIN')`，以及 `UNIQUE (role_id, allows_reserved)` | 只有 `SUPER_ADMIN` 能持有保留權限 |
+| `permissions` | `UNIQUE (permission_code, is_reserved)` | 供複合外鍵參照 |
+| `role_permissions` | FK `(role_id, allows_reserved)` → `roles`；FK `(permission_code, is_reserved)` → `permissions` | 兩個旗標不能填假值 |
+| `role_permissions` | CHECK `NOT is_reserved OR allows_reserved` | 擋下把保留權限放進其他角色 |
 | `account_roles` | FK `(account_id, realm_type)` → `accounts` | 與下一條合起來擋跨 realm 指派 |
 | `account_roles` | FK `(role_id, realm_type, scope_type)` → `roles` | 同時擋範圍類型不符 |
 | `account_roles` | CHECK `(scope_type = 'PLATFORM') = (scope_id IS NULL)` | `PLATFORM` 必空，其他類型必填；新增類型不用改 |
@@ -228,6 +242,7 @@ erDiagram
 * 外鍵都不設 `ON DELETE CASCADE` 或 `ON UPDATE CASCADE`。
 * 範圍類型 P0 種子為 `PLATFORM`、`SELLER`。日後新增 `WAREHOUSE` 只要加一列，已實測不必改表；倉庫在別的 Schema，本來就不建外鍵。
 * `email` 不設唯一。唯一性由 Keycloak 保證，這裡只是快照，買家改 Email 後可能過期，不可用來識別帳號。
+* `is_reserved` 只能由 migration 設定，沒有 API 可改。已被其他角色使用的權限點無法直接改成保留，外鍵會擋下，必須先從那些角色移除。
 
 ### 4.3 索引
 
@@ -245,7 +260,7 @@ erDiagram
 
 V2 不修改，從 V3 起新增：
 
-1. 建立新表與種子：範圍類型、P0 權限點、`SUPER_ADMIN`、`OPS_ADMIN`、`BUYER` 及其權限。
+1. 建立新表與種子：範圍類型、P0 權限點（含保留標記）、`SUPER_ADMIN`、`OPS_ADMIN`、`BUYER` 及其權限。
 2. 把 `users_profile` 複製到 `accounts`：`mercato-buyer`／`mercato-staff` 對應 `BUYER`／`STAFF`，員工的 `SUSPENDED` 對應 `DISABLED`。程式從未寫入，正常是 0 筆，複製只是保險。
 3. 擴充 `audit_logs`。它的 trigger 會擋 `UPDATE`，**不能回填舊資料**：`source` 用 `DEFAULT 'MERCATO'` 新增；`occurred_at` 保持可空，讀取時用 `COALESCE(occurred_at, created_at)`。
 4. 下一個版本確認沒有舊實例後，才以獨立 migration 刪除 `users_profile`。
@@ -464,8 +479,8 @@ sequenceDiagram
 * 殘留的停用帳號沒有 `accounts` 列，不具任何權限，可以留著等下次開帳沿用。
 * 不可改成「刪掉殘留再重建」：另一位管理員可能剛建立它、正要寫入資料庫。
 * 兩位管理員同時開同一個 Email 時，後寫入的一方違反 `accounts` 主鍵，回 `409 ACCOUNT_ALREADY_EXISTS`。
-* 設定連結預設 12 小時有效，過期用「重寄設定信」API。
-* 強制 TOTP 不能只靠設定信：staff realm 的 Browser flow 要把 OTP 設為 `REQUIRED`，沒有綁定的人登入時會被要求綁定（[官方說明](https://www.keycloak.org/docs/26.1.5/server_admin/#_authentication-flows)）。
+* 設定連結預設 12 小時有效，完成後不能再用（實測再開回 `400`）。過期用「重寄設定信」API。
+* 強制 TOTP 不能只靠設定信：staff realm 的 Browser flow 要把 OTP 設為 `REQUIRED`，沒有綁定的人登入時會被要求綁定（[官方說明](https://www.keycloak.org/docs/26.8.4/server_admin/#_authentication-flows)）。
 
 ### 5.5 Bootstrap
 
@@ -482,9 +497,9 @@ sequenceDiagram
 
 | 動作 | 做法 |
 | ----- | ----- |
-| 登出目前裝置 | 前端走 Keycloak 的 [RP-Initiated Logout](https://www.keycloak.org/docs/26.1.5/server_admin/#_oidc-logout)，mercato 不提供 API |
+| 登出目前裝置 | 前端走 Keycloak 的 [RP-Initiated Logout](https://www.keycloak.org/docs/26.8.4/server_admin/#_oidc-logout)，mercato 不提供 API |
 | 登出所有裝置 | `POST /api/v1/me/sessions/revoke-all`，寫審計與待同步工作（標記登出） |
-| 改密碼、忘記密碼 | Keycloak 頁面。theme 必須固定送出 `logout-sessions=on`，不讓使用者取消，限制見 [D7](#十需求差異與待確認) |
+| 改密碼、忘記密碼 | Keycloak 頁面。theme 必須固定送出 `logout-sessions=on`；26.8.4 預設是未勾選的選項，限制見 [D7](#十需求差異與待確認) |
 
 ## 六、審計
 
@@ -502,7 +517,7 @@ sequenceDiagram
 
 * **`before_state`、`after_state` 白名單**：`status`、`roleCode`、`scopeType`、`scopeId`、`permissionCodes`、`version`。不放 Email、姓名。`reason` 由人輸入，畫面要提示不可填個資。
 * **IP 與 User-Agent 分表**：`audit_logs` 永遠不能刪改，個資一旦寫入就無法到期清除。分表後審計主體保持不可變，過期只刪個資。該表的 trigger 擋 `UPDATE`、`TRUNCATE`，以及 `purge_after` 之前的 `DELETE`。
-* **操作者**：`actor_role` 填主要角色代碼，有 `SUPER_ADMIN` 就填它，否則取字母順序第一個；全部角色放 `metadata.actorRoles`。系統操作三個 `actor_*` 欄位都填 `SYSTEM`。舊紀錄的 `ADMIN`、`OPERATOR` 保持原樣。
+* **操作者**（mercato 自己的操作）：`actor_role` 填主要角色代碼，有 `SUPER_ADMIN` 就填它，否則取字母順序第一個；全部角色放 `metadata.actorRoles`。系統操作三個 `actor_*` 欄位都填 `SYSTEM`。舊紀錄的 `ADMIN`、`OPERATOR` 保持原樣。
 
 ### 登入類事件
 
@@ -517,10 +532,30 @@ sequenceDiagram
 | `LOGOUT` | `LOGOUT` | `SUCCESS` |
 | `UPDATE_CREDENTIAL`、`REMOVE_CREDENTIAL` | 依 `credential_type` 為 `PASSWORD_CHANGED`、`MFA_CHANGED`、`MFA_REMOVED` | `SUCCESS` |
 | `SEND_RESET_PASSWORD` | `PASSWORD_RESET_REQUESTED` | `SUCCESS` |
-| 管理事件：在 Admin Console 改使用者或憑證 | `KEYCLOAK_ADMIN_CHANGE` | `SUCCESS` |
+| 全部管理事件（Admin Console 或服務帳號的異動） | `KEYCLOAK_ADMIN_CHANGE` | `SUCCESS` |
 
 * 不收 `UPDATE_PASSWORD`、`UPDATE_TOTP`、`REMOVE_TOTP`：已標記為棄用，會與新事件重複。
 * `details.username` 是使用者輸入的原文，可能是 Email，甚至是誤填的密碼，一律丟棄。
+* 註冊時若在驗證 Email 後才設定密碼（[D21](#十需求差異與待確認)），也會產生 `UPDATE_CREDENTIAL`，同樣記為 `PASSWORD_CHANGED`。
+
+**欄位來源**。`audit_logs` 的下列欄位都是 `NOT NULL`，Keycloak 事件依此填寫：
+
+| 情況 | `actor_id` | `actor_role` | `actor_realm` | `resource_type`／`resource_id` |
+| ----- | ----- | ----- | ----- | ----- |
+| 使用者事件，有 `accounts` 列 | 事件的 `userId` | 拉取當下的主要角色 | 拉取的 realm 名稱 | `account`／`userId` |
+| 使用者事件，沒有 `accounts` 列（例如尚未使用 API 的買家） | 事件的 `userId` | `NONE` | 拉取的 realm 名稱 | `account`／`userId` |
+| 鎖定事件 | `SYSTEM` | `SYSTEM` | `SYSTEM` | `account`／被鎖定的 `userId` |
+| 管理事件，操作者是人 | `authDetails.userId` | `KEYCLOAK_ADMIN` | `authDetails.realmId` 等於事件的 `realmId` 時填拉取的 realm 名稱，否則填 `master` | 見下 |
+| 管理事件，操作者是同步 client | `SYSTEM` | `SYSTEM` | `SYSTEM` | 見下 |
+| `AUDIT_EVENT_GAP` | `SYSTEM` | `SYSTEM` | `SYSTEM` | `keycloak_event_stream`／`<realm 名稱>:<USER 或 ADMIN>` |
+
+* **管理事件的對象**：`resourcePath` 含 `users/<id>` 時填 `account` 與該 ID。其他填 `keycloak_` 加小寫的 `resourceType`，ID 取路徑第二段；實測修改 realm 設定的事件沒有 `resourcePath`，改填 realm 名稱。`metadata` 保留 `operationType` 與 `resourcePath`。
+* **同步 client 的判斷**：比對 `authDetails.userId` 與它自己 Token 的 `sub`。這些事件也要保存，Secret 外洩時才看得到異常操作；對應的業務審計仍由管理服務寫入。
+* **`correlation_id`**：填 `kc_<事件 ID>`，`source_event_key` 填同一個值。缺口紀錄兩欄都填 `gap:<realm 名稱>:<USER 或 ADMIN>:<缺口起點毫秒>`，重做時不會重複。`trace_id` 為空。
+* **`metadata.realm`** 一律填拉取的 realm 名稱，操作者是 `SYSTEM` 時才查得到來源。
+* **登入失敗與要求重設密碼** 的 `actor_id` 只是對方宣稱的帳號，沒有經過驗證，另填 `metadata.actorVerified=false`。
+* `occurred_at` 取事件的 `time`，缺口紀錄取缺口起點。`reason` 為空。`audit_client_info` 只有 IP；Keycloak 事件不含 User-Agent。
+* 該有的 ID 若缺少，填 `unknown` 並寫 `ERROR`，不可丟棄整筆事件。
 
 ### 指標
 
@@ -542,12 +577,12 @@ sequenceDiagram
 | 權限點 | `SUPER_ADMIN` | `OPS_ADMIN` | `BUYER` |
 | ----- | :-----: | :-----: | :-----: |
 | `iam:account:read` | ✓ | | |
-| `iam:account:create` | ✓ | | |
-| `iam:account:disable`（員工停用與啟用） | ✓ | | |
-| `iam:account:suspend`（買家停權與解封） | ✓ | | |
-| `iam:account:unlock` | ✓ | | |
+| `iam:account:create` **保留** | ✓ | | |
+| `iam:account:disable`（員工停用與啟用） **保留** | ✓ | | |
+| `iam:account:suspend`（買家停權與解封） **保留** | ✓ | | |
+| `iam:account:unlock` **保留** | ✓ | | |
 | `iam:role:read` | ✓ | | |
-| `iam:role:manage`（角色、權限、指派） | ✓ | | |
+| `iam:role:manage`（角色、權限、指派） **保留** | ✓ | | |
 | `audit:log:read` | ✓ | [D15](#十需求差異與待確認) | |
 | `outbox:event:read` | ✓ | ✓ | |
 | `outbox:event:replay` | ✓ | | |
@@ -557,8 +592,9 @@ sequenceDiagram
 | `iam:self:read`、`iam:self:revoke_sessions` | ✓ | ✓ | ✓ |
 | `cart:own:manage`、`checkout:own:create`、`order:own:read`、`order:own:cancel` | | | ✓ |
 
+* **保留權限只能屬於 `SUPER_ADMIN`**。`iam:role:manage` 能指派 `SUPER_ADMIN`，放進自訂角色就等於讓持有人自行升級；其餘四項能開帳、停權或解鎖。以 `permissions.is_reserved` 標示，API 與[資料庫約束](#42-鍵與約束)各擋一次。
 * `SUPER_ADMIN` 的權限也是資料列，程式不寫「超級管理員一律放行」。
-* 新增權限點由使用它的 PR 加一份 `iam` migration，並同時決定指派給哪些角色；只有程式碼認得的權限點才有意義，所以不提供新增權限點的 API。
+* 新增權限點由使用它的 PR 加一份 `iam` migration，並同時決定指派給哪些角色、是否保留；只有程式碼認得的權限點才有意義，所以不提供新增權限點的 API。
 * 商品、庫存、訂單的後台權限在 P0a 第 11 項啟用時以實際 API 為準。
 * P2 預留角色 `SELLER_OWNER`、`SELLER_STAFF`（`BUYER` realm、`SELLER` 範圍）與 `CUSTOMER_SUPPORT`、`FINANCE_AUDITOR`、`WAREHOUSE_STAFF`（`STAFF` realm）P0 不建立資料。
 * 管理 API 只能建立 `STAFF`、`PLATFORM` 的角色，因此後台權限不會被設定給買家角色。P2 開放賣家角色時要重新設計這道檢查。
@@ -584,9 +620,9 @@ sequenceDiagram
 | `POST /api/v1/admin/iam/accounts/{accountId}/unlock` | `iam:account:unlock` | `reason`；解除暴力破解鎖定 | 202 | |
 | `POST /api/v1/admin/iam/accounts/{accountId}/roles` | `iam:role:manage` | `roleId`、`scopeType`、`scopeId`、`reason`；只限員工 | 201 | `SELF_ROLE_CHANGE_FORBIDDEN` |
 | `POST /api/v1/admin/iam/accounts/{accountId}/roles/{assignmentId}/revoke` | `iam:role:manage` | `reason` | 200 | `SELF_ROLE_CHANGE_FORBIDDEN`、`LAST_SUPER_ADMIN` |
-| `GET /api/v1/admin/iam/roles`、`/permissions` | `iam:role:read` | 角色含權限點與 `version` | 200 | |
-| `POST /api/v1/admin/iam/roles` | `iam:role:manage` | `roleCode`、`displayName`、`permissionCodes[]`、`reason` | 201 | `ROLE_CODE_EXISTS` |
-| `PUT /api/v1/admin/iam/roles/{roleId}/permissions` | `iam:role:manage` | 完整的 `permissionCodes[]`、`expectedVersion`、`reason` | 200 | `SELF_ROLE_CHANGE_FORBIDDEN`、`SYSTEM_ROLE_IMMUTABLE`、`VERSION_CONFLICT` |
+| `GET /api/v1/admin/iam/roles`、`/permissions` | `iam:role:read` | 角色含權限點與 `version`；權限點含 `reserved` | 200 | |
+| `POST /api/v1/admin/iam/roles` | `iam:role:manage` | `roleCode`、`displayName`、`permissionCodes[]`、`reason` | 201 | `ROLE_CODE_EXISTS`、`RESERVED_PERMISSION` |
+| `PUT /api/v1/admin/iam/roles/{roleId}/permissions` | `iam:role:manage` | 完整的 `permissionCodes[]`、`expectedVersion`、`reason` | 200 | `SELF_ROLE_CHANGE_FORBIDDEN`、`SYSTEM_ROLE_IMMUTABLE`、`VERSION_CONFLICT`、`RESERVED_PERMISSION` |
 | `GET /api/v1/admin/audit-logs`（既有） | `audit:log:read` | 補游標分頁與時間篩選 | 200 | |
 | `GET /api/v1/admin/outbox/events`（既有） | `outbox:event:read` | 行為不變 | 200 | |
 | `POST /api/v1/admin/outbox/{eventId}/replay`（既有） | `outbox:event:replay` | 行為不變 | 200 | `EVENT_NOT_FAILED` |
@@ -600,6 +636,7 @@ sequenceDiagram
 * 指派角色：同一角色與範圍已存在時回 `200` 與既有指派，不重複寫審計。移除已不存在的指派回 `404`。
 * 開帳：以 Email 為自然鍵。回應遺失後重送會得到 `409`，管理員改用 Email 查詢確認。
 * 修改角色權限：整組取代，以 `expectedVersion` 防止覆蓋別人的修改。
+* 建立角色與修改角色權限：`permissionCodes[]` 含任何保留權限就整筆拒絕，不會略過後繼續，並以獨立交易寫入 `DENIED` 審計。
 * `202` 代表已記錄並會執行，不代表 Keycloak 已完成；用帳號詳情的 `keycloakSync`（`PENDING`、`SYNCED`）查看。
 
 ### 7.3 錯誤碼
@@ -616,9 +653,10 @@ sequenceDiagram
 | 409 | `ROLE_CODE_EXISTS` | 角色代碼重複 |
 | 409 | `SYSTEM_ROLE_IMMUTABLE` | 修改系統角色的權限；操作者自己持有該角色時先回 `SELF_ROLE_CHANGE_FORBIDDEN` |
 | 409 | `VERSION_CONFLICT` | `expectedVersion` 不是最新 |
+| 409 | `RESERVED_PERMISSION` | 建立角色或修改角色權限時，內容含保留權限 |
 | 409 | `UNFINISHED_ORDERS` | P1：有未完成訂單，不能註銷 |
 
-前四項之外的代碼是本文新增，需要補進 `mercato.md`，見 [D17](#十需求差異與待確認)。
+`mercato.md` 目前沒有上表任何一個代碼，全部都要補進去，見 [D17](#十需求差異與待確認)。
 
 ### 7.4 `iam.api` 契約
 
@@ -658,11 +696,11 @@ sequenceDiagram
 | 需求 | 設計位置 |
 | ----- | ----- |
 | `IAM-FR-001` 訪客邊界 | [2.1](#21-責任分工)、[5.1](#51-每次請求授權)；公開路徑沿用現況 |
-| `IAM-FR-002` 註冊與驗證 | [2.1](#21-責任分工)、[5.1](#51-每次請求授權)、[D4](#十需求差異與待確認)、[D16](#十需求差異與待確認) |
+| `IAM-FR-002` 註冊與驗證 | [2.1](#21-責任分工)、[5.1](#51-每次請求授權)、[D4、D16、D21](#十需求差異與待確認) |
 | `IAM-FR-003` 登入、鎖定、MFA | [5.4](#54-員工開帳)、[D1 至 D3](#十需求差異與待確認) |
 | `IAM-FR-004` 改密碼與登出 | [5.6](#56-登出與改密碼)、[D6、D7](#十需求差異與待確認) |
 | `IAM-FR-005` 員工開帳與 Bootstrap | [5.4](#54-員工開帳)、[5.5](#55-bootstrap) |
-| `IAM-FR-006` 角色管理防呆 | [5.3](#53-兩位-super_admin-互相停用)、[7.2](#72-api-邊界)、[7.3](#73-錯誤碼) |
+| `IAM-FR-006` 角色管理防呆 | [5.3](#53-兩位-super_admin-互相停用)、[7.1](#71-角色與權限矩陣)、[7.2](#72-api-邊界)、[7.3](#73-錯誤碼) |
 | `IAM-FR-007` 即時撤權 | [5.1](#51-每次請求授權)、[5.2](#52-停權與-keycloak-同步) |
 | `IAM-FR-008` 註銷（P1） | [三](#三帳號狀態)、[7.4](#74-iamapi-契約) |
 | `IAM-FR-009` 審計 | [六](#六審計)、[ADR-0010](../adr/ADR-0010-login-event-auditing.md) |
@@ -678,26 +716,41 @@ sequenceDiagram
 
 | # | 需求或現況 | 實際情況 | 建議 | 決定者 |
 | ----- | ----- | ----- | ----- | ----- |
-| D1 | 同一 IP 錯 5 次鎖定並回 `429` | Keycloak [Brute Force](https://www.keycloak.org/docs/26.1.5/server_admin/#password-guess-brute-force-attacks) 只以帳號為單位。本機沒有入口層 | 在 Keycloak 前加反向代理做 IP 限流。門檻要高於 5 次，否則同一辦公室或電信 NAT 的使用者會互相影響 | PM 定門檻；Dennis 建置 |
-| D2 | 錯 5 次鎖 15 分鐘，到期計數歸零 | Keycloak 到期不歸零，只看距離上次失敗多久。預設另有「1 秒內連錯兩次鎖 1 分鐘」 | `failureFactor=5`、`waitIncrementSeconds=900`、`maxFailureWaitSeconds=900`、`maxDeltaTimeSeconds=900`、`quickLoginCheckMilliSeconds=0`。實測第 5 次後鎖 15 分鐘；到期後歸零是依原始碼判斷，**待驗證**。官方建議重設時間大於最長鎖定時間，那會變成到期後再錯一次就鎖 | Dennis 驗證 |
+| D1 | 同一 IP 錯 5 次鎖定並回 `429` | Keycloak [Brute Force](https://www.keycloak.org/docs/26.8.4/server_admin/#password-guess-brute-force-attacks) 只以帳號為單位。本機沒有入口層 | 在 Keycloak 前加反向代理做 IP 限流。門檻要高於 5 次，否則同一辦公室或電信 NAT 的使用者會互相影響 | PM 定門檻；Dennis 建置 |
+| D2 | 錯 5 次鎖 15 分鐘，到期計數歸零 | Keycloak 沒有「到期就歸零」的設定，要靠 `maxDeltaTimeSeconds`：距離上次失敗超過它，計數就清除。它也會限制鎖定的實際長度，實測鎖 12 秒、此值 4 秒時，4 秒就解鎖。預設另有「1 秒內連錯兩次鎖 1 分鐘」 | `failureFactor=5`、`waitIncrementSeconds=901`、`maxFailureWaitSeconds=901`、`maxDeltaTimeSeconds=900`、`quickLoginCheckMilliSeconds=0`。以縮短的秒數實測：鎖滿設定時間，到期後計數為 0，再錯一次只算 1 次。**三個值不可都設 900**：秒數捨去會提早不到 1 秒解鎖，實測這時再錯一次就重新鎖滿。官方建議重設時間大於鎖定時間，那會變成到期後再錯一次就鎖。`maxSecondaryAuthFailures` 維持 0，它會永久停用 Keycloak 帳號，與資料庫狀態不一致 | |
 | D3 | 畫面提示帳號已鎖定 | Keycloak 刻意顯示與密碼錯誤相同的訊息，避免洩漏帳號存在 | 保留預設，改在登入頁固定顯示「連續錯誤會暫時鎖定」 | PM、Alex |
-| D4 | 重寄驗證信每 60 秒 1 次、每小時 5 次，超過回 `429` | [26.1.5 的重寄功能](https://github.com/keycloak/keycloak/blob/26.1.5/services/src/main/java/org/keycloak/authentication/requiredactions/VerifyEmail.java)沒有任何頻率限制，頁面也不回 RFC 9457。[26.4](https://github.com/keycloak/keycloak/blob/26.4.0/services/src/main/java/org/keycloak/authentication/requiredactions/VerifyEmail.java) 起有重寄冷卻時間，但沒有每小時上限 | P0 由入口層依 IP 限流並回 `429`；升級後用冷卻時間達成 60 秒。放棄「每小時 5 次」，否則要自製 Keycloak 擴充 | PM |
+| D4 | 重寄驗證信每 60 秒 1 次、每小時 5 次，超過回 `429` | Keycloak 內建[重寄冷卻](https://github.com/keycloak/keycloak/blob/26.8.4/services/src/main/java/org/keycloak/authentication/requiredactions/VerifyEmail.java)，預設 30 秒，沒有每小時上限。實測冷卻中只在頁面顯示剩餘秒數，不回 `429`。**重新登入不受冷卻限制**：採 D21 建議時，實測 60 秒內註冊後再登入 3 次共寄出 4 封 | 把 `VERIFY_EMAIL` 的 `emailResendCooldownSeconds` 設為 60（實測有效），再由入口層依 IP 限流並回 `429`。放棄「每小時 5 次」，否則要自製 Keycloak 擴充 | PM |
 | D5 | 活動圖在登入當下查 `mercato_iam` | Keycloak 不會查我們的資料庫 | 靠同步停用擋登入，靠每次請求檢查擋 API。同步完成前可能登入成功，但所有受保護 API 都回 `403` | |
 | D6 | 登出所有裝置或改密碼後，裝置立即失效 | Session 與 Refresh Token 立即失效；已簽發的 Access Token 最長還能用 5 分鐘（加 30 秒誤差） | P0 接受。若不接受，可在 `accounts` 加「此時間前簽發的 Token 無效」，沿用同一次查詢，成本低；但改密碼仍要等事件拉取 | PM |
-| D7 | 改密碼後強制登出**所有**裝置 | [Keycloak](https://github.com/keycloak/keycloak/blob/26.1.5/services/src/main/java/org/keycloak/authentication/requiredactions/UpdatePassword.java) 只在表單帶 `logout-sessions=on` 時登出，而且保留目前這個 Session。預設畫面是可取消的勾選框 | theme 改成固定送出，目前裝置保持登入。使用者竄改表單只會影響自己的帳號 | PM 接受保留目前裝置；Alex 改 theme |
+| D7 | 改密碼後強制登出**所有**裝置 | [Keycloak](https://github.com/keycloak/keycloak/blob/26.8.4/services/src/main/java/org/keycloak/authentication/requiredactions/UpdatePassword.java) 只在表單帶 `logout-sessions=on` 時登出，而且保留目前這個 Session（實測 3 個 Session 剩 1 個；不帶則 3 個都在）。預設畫面是未勾選的選項 | **甲（建議）**：theme 固定送出，目前裝置保持登入。使用者竄改表單只會影響自己的帳號。<br>**乙（完全符合 PRD）**：甲之外，拉到 `PASSWORD_CHANGED` 就標記 `logout_requested`，約 30 秒內登出全部裝置。代價是使用者剛改完密碼，目前裝置也會被登出；還要排除註冊時首次設定密碼，並處理沒有 `accounts` 列、無法排入同步工作的買家 | PM 選甲或乙；Alex 改 theme |
 | D8 | 首次登入「更新臨時密碼」 | 本設計不產生臨時密碼，由本人從信件設定 | 採本設計，管理員不經手密碼 | |
 | D9 | `IAM-FR-007` 提到 `DELETED` 狀態 | 與 `DEACTIVATED`、`ANONYMIZED` 重複 | 不採用 | |
 | D10 | 不透露 Email 是否已註冊 | Keycloak 註冊頁在 Email 重複時會顯示已存在；登入與忘記密碼沒有這個問題 | P0 接受，由入口層限流降低大量探測 | PM |
 | D11 | 交棒清單要求 `/api/v1/auth/**` 的 OpenAPI | 登入相關都是 Keycloak 頁面 | 不建立這組路徑 | |
 | D12 | 登入失敗都要寫審計 | 不存在的帳號任何人都能大量嘗試，會灌爆只能新增的審計表 | 帳號存在的才寫審計；不存在的只寫日誌與指標，與 `401` 的處理一致 | PM |
 | D13 | 審計記錄 IP | IP 與 User-Agent 屬個資，PRD 沒有保存期限 | 分表保存 180 天後清除，見[第六節](#六審計) | PM 定期限 |
-| D14 | 最後一位 `SUPER_ADMIN` 以 `ACTIVE` 計算 | 剛開帳、還沒設定密碼的人也算 `ACTIVE`。停用唯一能登入的人後，系統可能沒有人能管理 | P0 照規則實作，並在停用 `SUPER_ADMIN` 的畫面提示。更嚴格的做法是記錄首次成功使用時間，只計算用過的人 | Tech Lead |
+| D14 | 最後一位 `SUPER_ADMIN` 以 `ACTIVE` 計算 | 剛開帳、還沒設定密碼的人也算 `ACTIVE`。停用唯一能登入的人後，暫時沒有人能管理系統 | **已裁定**：P0 維持以 `ACTIVE` 計算，不加欄位；停用 `SUPER_ADMIN` 的畫面要提示。發生時由維運在 Keycloak Admin Console 對仍是 `ACTIVE` 的 `SUPER_ADMIN` 重寄設定信（`UPDATE_PASSWORD`、`CONFIGURE_TOTP`），由本人完成後登入。不可直接在 Keycloak 啟用被停用的人，資料庫仍會拒絕 | |
 | D15 | 目前 `OPERATOR` 可查審計；PRD 的 Use Case 圖只有 `SUPER_ADMIN` | 過渡會讓現有營運人員失去這項功能 | 依 PRD 收回，在步驟 4 前執行 | PM |
 | D16 | 完成 Email 驗證後建立買家主檔 | Keycloak 驗證完成不會通知我們 | 首次呼叫受保護 API 時建檔。註冊後從未使用的人不會出現在後台清單 | |
-| D17 | `mercato.md` 與 PRD 不一致：角色仍是 `ADMIN`／`OPERATOR`、停用「最慢於到期時生效」、沒有 IAM 錯誤碼、P0 ADR 清單沒有 0008 至 0010 | 本 PR 不能改 `mercato.md` | 過渡步驟 4 上線時一起更新；`application.yml` 的對應註解也要改 | Tech Lead |
-| D18 | Keycloak 固定在 26.1 | 26.1 的事件 API 沒有事件 ID，只能以日期篩選；26.2 起兩者都有 | 實作事件拉取前先升級，可省掉自製去重鍵與整日重讀。本文件的實測要在新版重跑 | Dennis、Tech Lead |
+| D17 | `mercato.md` 與 PRD 不一致：角色仍是 `ADMIN`／`OPERATOR`、停用「最慢於到期時生效」、沒有 IAM 錯誤碼、P0 ADR 清單沒有 0008 至 0010 | 本 PR 不改 `mercato.md` | **已裁定**：本 PR 合併後、Joe 與 Hank 開工前，以獨立的文件 PR 更新，並標明哪些行為尚未上線。`application.yml` 的對應註解在過渡步驟 4 上線時再改 | |
+| D18 | Keycloak 固定在 26.1 | 26.1 已停止支援，事件也沒有 ID。目前[只有 26.8 仍受支援](https://endoflife.date/keycloak) | **已裁定**：先升級，再實作同步與事件拉取。目標 **26.8.4**（2026-12-21 發布），映像固定到修補版號。兩份 realm JSON 可直接匯入；與 26.1 的差異見[下表](#升級到-2684-的影響) | Dennis 改 compose |
 | D19 | 兩個前端 client 開啟 `directAccessGrantsEnabled` | 可以繞過託管頁面，直接用密碼換 Token | 部署環境關閉；本機若測試需要，另建測試專用 client | Dennis |
 | D20 | 員工遺失手機時的 MFA 重設 | PRD 只要求審計，沒有定義由誰操作 | P0 由維運在 Keycloak Admin Console 移除憑證，經管理事件進入審計；不提供 API | PM |
+| D21 | 註冊時提交 Email 與密碼；未驗證就登入時，要提示並提供重寄入口 | [26.7 起](https://www.keycloak.org/docs/26.8.4/upgrading/#verify-email-required-before-credentials-setup-during-user-self-registration)預設改為驗證 Email 之後才設定密碼。實測未驗證的人沒有密碼，登入只會看到「帳號或密碼錯誤」，要改走忘記密碼才會再收到驗證信 | 在註冊流程的密碼步驟開啟「Always set password on register form」，實測符合 PRD。這個選項已標記棄用，將來移除時要改 PRD。另一個選擇是現在就採新流程，好處是別人不能用你的 Email 先設好密碼 | PM |
+
+### 升級到 26.8.4 的影響
+
+以 26.8.4 重跑先前在 26.1.5 的實測。停用後 Session 仍在、重新啟用後舊 Refresh Token 可用、登出後失效、停用中不能寄設定信、對已啟用帳號送 `enabled=true` 會清除鎖定、Email 不分大小寫重複會被拒，結果都相同。不同之處：
+
+| 項目 | 26.1.5 | 26.8.4 | 影響 |
+| ----- | ----- | ----- | ----- |
+| Admin API 授權 | 有角色即可 | 另需 `kc-admin-api` scope，且網址要一致 | [2.3](#23-keycloak-服務帳號)；沒設定時同步與拉取全部 `401` |
+| 事件 | 無 ID、只能以日期篩選、固定由新到舊 | 有 ID、可用毫秒篩選、可由舊到新 | [ADR-0010](../adr/ADR-0010-login-event-auditing.md) 的拉取方式簡化 |
+| 註冊 | 表單直接設定密碼 | 預設驗證 Email 後才設定 | D21 |
+| 重寄驗證信 | 無限制 | 有冷卻時間 | D4 |
+| 失敗計數 | 依原始碼，紀錄不會自動消失 | 紀錄只保留 `maxDeltaTimeSeconds` | D2 的參數 |
+| 改密碼畫面 | 「登出其他裝置」預設勾選 | 預設不勾選 | D7，theme 必須處理 |
+| 設定信連結 | 未實測 | 完成後即失效 | [5.4](#54-員工開帳) |
 
 ## 十一、下一步
 
@@ -709,20 +762,22 @@ sequenceDiagram
 
 **Hank**
 
-1. 依第四節寫 V3 起的 migration，把 4.2 的每一條拒絕情況寫成整合測試。
+1. 依第四節寫 V3 起的 migration，把 4.2 的每一條拒絕情況寫成整合測試，並確認保留權限剛好是 7.1 標示的五項。
 2. 依 7.2、7.3 寫 OpenAPI；不包含 `/api/v1/auth/**`。
 3. `audit_logs` 只新增欄位與放寬 CHECK，不可用 `UPDATE` 回填。
 
 **Mary**
 
-1. RTM 以第九節為起點；D1 至 D20 中需要 PM 決定的項目，先標為「待定」再寫驗收。
+1. RTM 以第九節為起點；D1 至 D21 中需要 PM 決定的項目，先標為「待定」再寫驗收。
 2. 併發測試：互相停用、三位管理員的連鎖停用、同一買家 50 個併發首次請求、同時執行兩個 Bootstrap。
 3. 停權測試分兩段驗證：commit 後 API 立即 `403`；Keycloak 登出則等 `keycloakSync` 為 `SYNCED` 再驗。
-4. 故障測試：授權查詢時資料庫中斷回 `503`、Keycloak 停機時停權仍成功。
+4. 權限提升測試：建立角色與修改權限時放入任一保留權限，都回 `409 RESERVED_PERMISSION` 且留下 `DENIED` 審計。
+5. 故障測試：授權查詢時資料庫中斷回 `503`、Keycloak 停機時停權仍成功。
 
 **Dennis**
 
-1. realm 設定：D2 的鎖定參數、`verifyEmail`、SMTP（本機可用假信箱容器）、staff 的 OTP 設為 `REQUIRED`、事件保存 7 天。
-2. 建立 2.3 的服務帳號與 Secret 管理；評估 D18 的升級。
+1. 先把 compose 升級到 26.8.4（D18），再做 realm 設定：D2 的鎖定參數、D4 的冷卻時間、D21 的註冊選項（待 PM）、`verifyEmail`、SMTP（本機可用假信箱容器）、staff 的 OTP 設為 `REQUIRED`、事件保存 7 天。
+2. 建立 2.3 的服務帳號（含 `kc-admin-api` scope 與固定的 `hostname`）與 Secret 管理。
 3. 建立入口層與 IP 限流（D1、D4）。
-4. 告警：PRD 列出的五項，加上待同步超過 2 分鐘、事件拉取延遲超過 10 分鐘。Bootstrap 指令與「所有管理員都無法登入」的復原手冊也由此產出。
+4. 告警：PRD 列出的五項，加上待同步超過 2 分鐘、事件拉取延遲超過 10 分鐘。Bootstrap 指令也由此產出。
+5. 復原手冊：所有管理員都無法登入時的處理，包含 D14 的重寄設定信步驟。
