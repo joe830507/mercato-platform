@@ -34,7 +34,7 @@ flowchart LR
 
 - **IAM-FR-009**：應涵蓋登入成功／失敗／鎖定、單／全裝置登出、改密／重設、MFA 異動、開帳／停用／復用、停權／解封與角色權限異動。受限審計資料保留 UUIDv7、UTC、操作者與 Realm、來源 IP／user agent、目標、動作與結果、白名單前後狀態、高風險操作原因及關聯碼。依 D13，審計來源 IP 保存 180 天。規劃將 IP 分開存放於受控儲存，以事件 ID 關聯，屆期清除 IP，保留不可改寫的事件主體；驗收時確認到期後無法再由事件回查 IP。P1 再納入主動註銷。
 - 成功審計與業務同交易，寫入失敗應回滾；已認證後台拒絕（403／404／409）依規格以獨立交易留痕，未認證 API 401 只產生安全日誌與指標。現有 writer 提供 MANDATORY 與 REQUIRES_NEW 兩條路徑；事件覆蓋率、拒絕入口與所需欄位仍須逐項驗收。
-- **IAM-NFR-002**：writer 已做部分欄位限長與 NUL 清除，LogSanitizer 可處理日誌控制字元。仍須在序列化、任何日誌／例外輸出與匯出前套用欄位白名單，遞迴檢查快照、metadata、陣列及自由文字（含 reason），過濾控制字元並限長。禁止明文／雜湊密碼、各類 Token、Authorization、完整 Cookie、MFA Secret／Recovery Codes、卡號；遇違規資料阻擋寫入，僅產生固定事件碼與計數。見 [審計 writer](../../mercato-core/modules/iam/src/main/java/io/github/joe830507/mercato/iam/internal/audit/DefaultAuditLogWriter.java)。
+- **IAM-NFR-002**：writer 已做部分欄位限長與 NUL 清除，LogSanitizer 可處理日誌控制字元。仍須在序列化、任何日誌／例外輸出與匯出前套用欄位白名單，遞迴檢查快照、metadata、陣列及自由文字（含 reason），過濾控制字元並限長。禁止明文／雜湊密碼、各類 Token、Authorization、完整 Cookie、MFA Secret／Recovery Codes、卡號；命中敏感欄位時，**剔除／遮蔽該欄位後照常寫入審計紀錄**（不可阻擋整筆寫入，以免導致停權等高風險業務交易回滾），並同時遞增計數指標、記錄不含敏感值的 `ERROR` 日誌（僅帶固定事件碼）及觸發告警。見 [審計 writer](../../mercato-core/modules/iam/src/main/java/io/github/joe830507/mercato/iam/internal/audit/DefaultAuditLogWriter.java)。
 - 計數器標籤限環境、Realm、固定動作／結果；單 IP 判斷在受控來源以短期分桶完成，只匯出達標數。通知只帶規則名、期間、環境、Realm、數量與 runbook 連結；帳號、IP、自由文字、headers、快照、原始例外及命中片段均不得轉送至遙測或告警。查案由授權人員在受控系統內進行。
 
 ## 登入入口防護（D1，待建置）
@@ -51,7 +51,7 @@ flowchart LR
 | 大量停權／異常角色異動。由成功提交的異動事件去重，計入 `mercato_iam_account_status_changed_total`、`mercato_iam_role_changed_total` | 10 分鐘停權／停用 ≥10 筆即 Critical；同一窗口未核准的角色異動 ≥5 筆亦為 Critical（角色異動數量為待驗證建議值）。 | 重播 9／10 筆、角色異動 4／5 筆，比對變更單；交易回滾與事件重送不得增加計數。查明操作者權限及影響範圍，窗口恢復再結案。 |
 | 撤銷同步積壓（規劃）。以目前時間減去最舊待同步工作的建立時間，重試保留原建立時間。 | 年齡 >120 秒發 Warning，>300 秒升為 Critical。5 分鐘僅為告警門檻。 | 合成工作年齡為 120、121、300、301 秒時，依序驗證無告警、Warning、Warning、Critical；清空積壓後驗證解除通知。 |
 | 審計寫入失敗。應用 `mercato_audit_write_failed_total` 與安全 ERROR 事件碼 | 5 分鐘增量 >0 即 Critical。 | 模擬一次寫入失敗，確認業務回滾、無成功審計，並收到通知；修復後驗證新交易可留痕。 |
-| 審計敏感資料。寫入前守衛 `mercato_iam_sensitive_field_blocked_total` 與安全 WARN／ERROR；另對審計庫及輸出端於受限環境做掃描 | 攔截增量 >0 即 Critical；評估週期 1 分鐘為待驗證建議值。已落地或外送的命中容忍度為零，發現一筆即啟動外洩應變。 | 以無效合成標記覆蓋巢狀欄位、reason 與錯誤路徑。確認攔截有通知，DB、應用日誌、Loki、trace、通知皆無標記；掃描器僅回報類別與筆數。確認外洩時停止受影響外送、限制讀取、保全證據並由資安安排憑證撤換與影響評估，再驗證修正。 |
+| 審計敏感資料。寫入前守衛剔除／遮蔽敏感欄位後照常寫入審計，並遞增 `mercato_iam_sensitive_field_blocked_total` 與輸出安全 `ERROR` 日誌；另對審計庫及輸出端於受限環境做掃描 | 攔截剔除增量 >0 即 Critical；評估週期 1 分鐘為待驗證建議值。已落地或外送的命中容忍度為零，發現一筆即啟動外洩應變。 | 以無效合成標記覆蓋巢狀欄位、reason 與錯誤路徑。確認審計紀錄照常寫入且已剔除敏感欄位，同時輸出 `ERROR` 日誌並收到通知，DB、應用日誌、Loki、trace、通知皆無標記；掃描器僅回報類別與筆數。確認外洩時停止受影響外送、限制讀取、保全證據並由資安安排憑證撤換與影響評估，再驗證修正。 |
 | JWKS 不可用。驗證器 `mercato_iam_jwks_unavailable_total` | 1 分鐘增量 >0 即 Critical。 | 模擬無可用金鑰且無法取得 JWKS，確認受保護請求回 503；恢復後以合成請求確認簽章及雙 Realm 隔離。 |
 
 啟用前用合成資料走完「事件 → 儲存 → 規則 → 測試收件端 → 解除」；保存規則版本、UTC 時段、預期／實得計數與通知結果。另模擬來源中斷，確認 Grafana 顯示缺資料並通知值班檢查接收器；缺資料期間無法判定事件已解除。
