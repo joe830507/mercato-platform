@@ -190,6 +190,7 @@ erDiagram
         boolean setup_email_requested
         integer attempt_count
         timestamptz next_attempt_at
+        timestamptz pending_since "可空，開始等待同步的時間"
         varchar_64 lease_owner
         timestamptz lease_until
         varchar_512 last_error
@@ -198,8 +199,8 @@ erDiagram
     keycloak_event_cursors {
         varchar_16 realm_type PK
         varchar_16 stream PK "USER 或 ADMIN"
-        timestamptz last_event_at
-        timestamptz last_success_at
+        timestamptz pulled_until "可空，已拉取到的時間"
+        timestamptz last_success_at "可空"
         varchar_64 lease_owner
         timestamptz lease_until
     }
@@ -207,7 +208,7 @@ erDiagram
         uuid audit_id PK "其餘既有欄位見 V2"
         varchar_16 source "新增：MERCATO 或 KEYCLOAK"
         varchar_64 source_event_key "新增：去重鍵"
-        timestamptz occurred_at "新增：可空"
+        timestamptz occurred_at "新增：KEYCLOAK 必填"
     }
     audit_client_info {
         uuid audit_id PK, FK
@@ -217,7 +218,7 @@ erDiagram
     }
 ```
 
-型別 `varchar_128` 代表 `VARCHAR(128)`，其餘類推。時間欄位沿用 V2 的規則：沒有預設值，由應用層 `Clock` 傳入。
+型別 `varchar_128` 代表 `VARCHAR(128)`，其餘類推。時間欄位沿用 V2 的規則：沒有預設值，由應用層 `Clock` 傳入；唯一的例外是清除過期 IP，trigger 與清除 SQL 都用資料庫時間。`accounts` 與 `roles` 的 `version` 從 1 開始。完整的欄位與約束見[細部資料庫設計](../iam/db-schema.md)。
 
 ### 4.2 鍵與約束
 
@@ -239,7 +240,14 @@ erDiagram
 | `account_roles` | CHECK `(scope_type = 'PLATFORM') = (scope_id IS NULL)` | `PLATFORM` 必空，其他類型必填；新增類型不用改 |
 | `account_roles` | `seller_id` 為 `GENERATED ALWAYS AS (CASE WHEN scope_type = 'SELLER' THEN scope_id END) STORED`，並有 FK → `sellers` | 補回 `SELLER` 範圍的完整性 |
 | `account_roles` | `UNIQUE NULLS NOT DISTINCT (account_id, role_id, scope_id)` | 空值也視為相同，擋下重複指派（[PostgreSQL 15 起支援](https://www.postgresql.org/docs/16/sql-createtable.html)） |
+| `accounts`、`roles` | CHECK `version >= 1`；`roles.realm_type` 為 `BUYER` 或 `STAFF` | |
+| `keycloak_sync_tasks` | CHECK `(requested_version > synced_version) = (pending_since IS NOT NULL)` | 待同步時一定有起算時間，已同步時一定為空 |
+| `keycloak_sync_tasks` | CHECK `synced_version >= 0 AND requested_version >= synced_version`、`attempt_count >= 0` | |
+| `keycloak_sync_tasks`、`keycloak_event_cursors` | CHECK `lease_owner` 與 `lease_until` 同時有值或同時為空 | |
+| `keycloak_event_cursors` | CHECK `realm_type` 為 `BUYER` 或 `STAFF`，`stream` 為 `USER` 或 `ADMIN` | |
 | `audit_logs` | CHECK `outcome` 增加 `FAILED` | |
+| `audit_logs` | CHECK `source` 為 `MERCATO` 或 `KEYCLOAK` | |
+| `audit_logs` | CHECK `KEYCLOAK` 時 `source_event_key` 與 `occurred_at` 都要有值，`MERCATO` 時都為空 | `AUDIT_EVENT_GAP` 的 `source` 填 `KEYCLOAK` |
 
 * 外鍵都不設 `ON DELETE CASCADE` 或 `ON UPDATE CASCADE`。
 * 範圍類型 P0 種子為 `PLATFORM`、`SELLER`。日後新增 `WAREHOUSE` 只要加一列，已實測不必改表；倉庫在別的 Schema，本來就不建外鍵。
@@ -252,9 +260,11 @@ erDiagram
 | ----- | ----- |
 | `accounts` 主鍵、`account_roles` 的唯一約束（`account_id` 在最前） | 每次請求授權 |
 | `account_roles (role_id, account_id)` | 計算 `SUPER_ADMIN` 人數 |
-| `accounts (realm_type, status, created_at DESC, account_id)` | 後台清單 |
-| `accounts (lower(email))` | 後台依 Email 查詢 |
-| `keycloak_sync_tasks (next_attempt_at)`，條件為 `requested_version > synced_version` | 撈待同步工作 |
+| `accounts (realm_type, status, created_at DESC, account_id DESC)` | 後台清單，指定 realm 與狀態 |
+| `accounts (realm_type, created_at DESC, account_id DESC)` | 後台清單，只指定 realm（必填） |
+| `accounts (lower(email))` | 後台依 Email 完整比對 |
+| `keycloak_sync_tasks (next_attempt_at)`，條件為 `requested_version > synced_version` | 撈待同步工作、計算最舊的 `pending_since` |
+| `audit_logs ((COALESCE(occurred_at, created_at)) DESC, audit_id DESC)` | 審計清單的時間篩選、排序與游標分頁 |
 | `audit_logs (source, source_event_key)`，唯一，條件為 `source_event_key IS NOT NULL` | Keycloak 事件去重 |
 | `audit_client_info (purge_after)` | 清除過期的 IP |
 
@@ -262,9 +272,9 @@ erDiagram
 
 V2 不修改，從 V3 起新增：
 
-1. 建立新表與種子：範圍類型、P0 權限點（含保留標記）、`SUPER_ADMIN`、`OPS_ADMIN`、`BUYER` 及其權限。
-2. 把 `users_profile` 複製到 `accounts`：`mercato-buyer`／`mercato-staff` 對應 `BUYER`／`STAFF`，員工的 `SUSPENDED` 對應 `DISABLED`。程式從未寫入，正常是 0 筆，複製只是保險。
-3. 擴充 `audit_logs`。它的 trigger 會擋 `UPDATE`，**不能回填舊資料**：`source` 用 `DEFAULT 'MERCATO'` 新增；`occurred_at` 保持可空，讀取時用 `COALESCE(occurred_at, created_at)`。
+1. 建立新表與種子：範圍類型、P0 權限點（含保留標記）、`SUPER_ADMIN`、`OPS_ADMIN`、`BUYER` 及其權限。三個角色的範圍類型都是 `PLATFORM`。另建立 `keycloak_event_cursors` 的四列，`pulled_until` 與 `last_success_at` 留空。
+2. `users_profile` 不複製到 `accounts`。程式從未寫入，正常是 0 筆；migration 先檢查，有任何資料就中止，由人處理。
+3. 擴充 `audit_logs`。它的 trigger 會擋 `UPDATE`，**不能回填舊資料**：`source` 用 `DEFAULT 'MERCATO'` 新增；`occurred_at` 保持可空，讀取時的排序、篩選與游標都用 `COALESCE(occurred_at, created_at)`，再比 `audit_id`。
 4. 下一個版本確認沒有舊實例後，才以獨立 migration 刪除 `users_profile`。
 
 ## 五、關鍵流程
@@ -345,7 +355,7 @@ sequenceDiagram
         M->>D: 鎖定帳號列，檢查狀態
         M->>D: 更新狀態，version 加 1
         M->>D: 寫入成功審計
-        M->>D: 待同步工作 requested_version 加 1，標記要登出
+        M->>D: 待同步工作 requested_version 加 1，標記要登出，pending_since 為空才填現在時間
     end
     M-->>A: 200，keycloakSync 為 PENDING
     Note over M,K: 從 commit 起，新請求已被 5.1 擋下
@@ -355,7 +365,7 @@ sequenceDiagram
     W->>K: 停用使用者
     W->>K: 登出全部 Session
     alt 全部成功
-        W->>D: 短交易：確認租約，synced_version 設為 V
+        W->>D: 短交易：確認租約，synced_version 設為 V，沒有新異動才清空 pending_since
     else 逾時或錯誤
         W->>D: 短交易：記錄錯誤，排定下次重試
         Note over W,D: 不放棄重試，超過門檻就告警
@@ -388,10 +398,10 @@ worker 規則：
 1. 認領用 `FOR UPDATE SKIP LOCKED` 加租約。單次 HTTP 逾時 5 秒、整筆上限 20 秒、租約 60 秒，租約必須大於整筆上限。
 2. 狀態不是 `ACTIVE`：**先停用，再登出**。只停用不夠：實測停用後 Session 仍在，重新啟用後舊的 Refresh Token 又能換發。
 3. 狀態是 `ACTIVE`：先查目前的 `enabled`，**不同才更新**。實測對已啟用的帳號再送 `enabled=true`，會清掉暴力破解鎖定。接著依標記登出、解鎖、寄設定信。
-4. 完成時驗證 `lease_owner`。驗證失敗代表別人已接手，而自己較晚的 HTTP 可能蓋掉結果，因此把 `requested_version` 加 1 再同步一次。
-5. 完成時只有 `requested_version` 仍等於 V 才清除標記。重做時設定信可能寄兩次，屬可接受。
-6. 重試間隔從 1 秒起每次加倍，上限 30 秒，實際等待取其 50% 至 100% 的隨機值，避免 Keycloak 恢復時所有工作同時湧入。不設次數上限，也沒有 `FAILED`。新的異動會把 `next_attempt_at` 改成現在並歸零次數。
-7. 最舊的待同步工作超過 2 分鐘發 Warning，超過 5 分鐘發 Critical。不以失敗次數告警，短暫重啟就會誤報。Keycloak 回 `403` 或 `404` 代表設定或資料不一致，立即寫 `ERROR`。
+4. 完成時驗證 `lease_owner`。驗證失敗代表別人已接手，而自己較晚的 HTTP 可能蓋掉結果，因此把 `requested_version` 加 1 再同步一次，並以 `COALESCE(pending_since, 現在時間)` 補上起算時間。
+5. 完成時只有 `requested_version` 仍等於 V 才清除標記與 `pending_since`；已有新異動就都保留。重做時設定信可能寄兩次，屬可接受。
+6. 重試間隔從 1 秒起每次加倍，上限 30 秒，實際等待取其 50% 至 100% 的隨機值，避免 Keycloak 恢復時所有工作同時湧入。不設次數上限，也沒有 `FAILED`。新的異動會把 `next_attempt_at` 改成現在並歸零次數。`pending_since` 不因重試或新的異動而改變。
+7. 最舊的待同步工作超過 2 分鐘發 Warning，超過 5 分鐘發 Critical，都從 `pending_since` 起算；帳號詳情的 `keycloakSync` 也以它判斷是否為 `DELAYED`。不以失敗次數告警，短暫重啟就會誤報。Keycloak 回 `403` 或 `404` 代表設定或資料不一致，立即寫 `ERROR`。
 8. 使用自己的執行緒，不可加進預設的 `@Scheduled` 排程器，否則同樣會卡住 Outbox。
 
 同步失敗只影響「還能不能登入或換發 Token」；帳號換到新的 Access Token 也過不了 5.1。正常情況 commit 後 2 秒內完成。**5 分鐘是告警門檻，不是保證**：Keycloak 停機更久時無法完成撤銷，但會持續重試，恢復後約 30 秒內開始補上；期間 API 仍即時阻擋。
