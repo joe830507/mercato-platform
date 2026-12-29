@@ -1,6 +1,6 @@
 # IAM 細部資料庫設計與 ERD
 
-> **狀態**：草案。Tech Lead 已對第一版提出裁定，本版依裁定修改，待複審。
+> **狀態**：已通過審查。Tech Lead 已對第一版提出裁定，本版已依裁定修改並通過複審。
 > **依據**：[IAM 系統設計](../design/iam.md)（以下簡稱「設計」）、[ADR-0008](../adr/ADR-0008-identity-and-authorization-boundary.md)、[ADR-0009](../adr/ADR-0009-immediate-revocation-and-keycloak-sync.md)、[ADR-0010](../adr/ADR-0010-login-event-auditing.md)、[IAM PRD & SRS](prd-srs.md)、[`mercato.md`](../mercato.md)。內容不一致時以設計與 ADR 為準，裁定紀錄見[第七節](#七審查裁定)。
 > **範圍**：PostgreSQL 16 的 `mercato_iam` Schema。本文不是 migration，欄位與約束由後續的 V3 起實作。
 
