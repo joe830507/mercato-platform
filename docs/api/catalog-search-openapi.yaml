@@ -11,7 +11,6 @@ info:
 
     * `x-required-permissions`：需要的權限點。買家 API 不需登入，因此沒有這個欄位。
     * `x-implementation-status`：`existing` 是現有端點（回應依本檔增加欄位），`planned` 是尚未實作。
-    * **〔提案 Pn〕**：設計沒有寫明，先依建議起草，待架構師裁定。
 
     ## 不在本檔的項目
 
@@ -22,7 +21,7 @@ info:
 
     ## 授權
 
-    * 買家 API 不需登入，前端不要附上 `Authorization` 標頭。若仍附上，Token 會照常驗證，無效或過期時回 `401 UNAUTHENTICATED`。〔提案 P9〕
+    * 買家 API 不需登入，前端不要附上 `Authorization` 標頭。若仍附上，Token 會照常驗證，無效或過期時回 `401 UNAUTHENTICATED`。
     * `/api/v1/admin/**` 只接受 `mercato-staff` 的 Token，跨 realm 回 `403 FORBIDDEN`。
     * 四個權限點 `catalog:product:read`、`catalog:product:write`、`catalog:product:publish`、`catalog:category:write` 都授予 `SUPER_ADMIN` 與 `OPS_ADMIN`，都不是保留權限。
 
@@ -63,7 +62,7 @@ info:
     | 409 | `PRIMARY_IMAGE_REQUIRED` | 上架時沒有主圖，或移除上架中商品的主圖 |
     | 409 | `LAST_ACTIVE_SKU` | 停售上架中商品的最後一個可售 SKU |
     | 500 | `INTERNAL_ERROR` | 未預期的錯誤，不透露內部細節 |
-    | 503 | `SERVICE_UNAVAILABLE` | 沒有金鑰可驗證 Token，或授權查詢的資料庫故障 |
+    | 503 | `SERVICE_UNAVAILABLE` | 沒有金鑰可驗證 Token、授權查詢的資料庫故障，或搜尋時查詢庫存失敗 |
 
     ### 同時違反多項時
 
@@ -74,30 +73,32 @@ info:
     3. 商品已封存：`409 INVALID_STATUS_TRANSITION`。唯一例外是只改分類，見「更新商品基本資料」。
     4. `409 VERSION_CONFLICT`。
     5. 與現況相同：回 `200` 與現況。
-    6. 第 101 個 SKU：`400 INVALID_REQUEST`，因為要先讀到商品才能判斷。〔提案 P3〕
+    6. 第 101 個 SKU：`400 INVALID_REQUEST`，因為要先讀到商品才能判斷。
     7. 其他 `409`，依上表由上到下。
 
     ### 指出有問題的欄位
 
-    `400` 以選填的 `details.errors[]` 指出欄位。三種 `SKU_*` 的 `409` 也附相同格式的 `details.errors[]`，讓前端在一次建立多個 SKU 時知道是哪一個，`code` 固定為 `INVALID_VALUE`。〔提案 P4〕
+    `400` 以選填的 `details.errors[]` 指出欄位。三種 `SKU_*` 的 `409` 也附相同格式的 `details.errors[]`，讓前端在一次建立多個 SKU 時知道是哪一個，`code` 固定為 `INVALID_VALUE`。
+
+    **`details.errors[]` 是選填，前端不能假設一定有。**併發寫入由資料庫的唯一約束擋下時，可能無法確定是哪一個 SKU，此時會省略；前端要能只依 `code` 顯示整體訊息。
 
     ## 文字與未知欄位
 
     * 輸入文字先去除前後空白再檢查與保存。長度以 Unicode 字元（code point）計算；不可含控制字元，只有 `description` 可以有換行與 Tab。
-    * 請求中不認得的欄位會被忽略，含不可輸入的 `sellerId`、`specName`、`version`。`PUT` 商品帶 `status`、`PUT` SKU 帶 `priceMinor` 也不會生效，要用專屬端點。〔提案 P12〕
+    * 請求中不認得的欄位會被忽略，含不可輸入的 `sellerId`、`specName`、`version`。`PUT` 商品帶 `status`、`PUT` SKU 帶 `priceMinor` 也不會生效，要用專屬端點。
     * 用戶端必須能接受回應中不認得的欄位與列舉值；P2 會增加商品狀態。
 
     ## 操作原因 `reason`
 
     下架與封存**必填**。先去除前後空白，再檢查是否為 5 至 500 個 Unicode 字元，不符回 `400 INVALID_REQUEST`，不會截斷後接受。內容會永久保存在審計，**不可填入個資、密碼或 Token**。
 
-    其他有請求內容的後台寫入都可選填：不帶或為 `null` 表示沒有原因；有填就用同一規則，空白字串回 `400`。〔提案 P2〕
+    其他有請求內容的後台寫入都可選填：不帶或為 `null` 表示沒有原因；有填就用同一規則，空白字串回 `400`。
 
     ## 分頁
 
     `size` 預設 20、最多 100，超出範圍回 `400`；把回應的 `nextCursor` 原樣帶入 `cursor` 取下一頁。游標不透明，並綁定篩選條件與排序；換條件、被改過或格式錯誤都回 `400`。
 
-    後台清單沿用 IAM 的 `items`、`nextCursor`、`hasMore`；買家搜尋維持現有的 `items`、`nextCursor`，以 `nextCursor` 是否為 `null` 判斷最後一頁。〔提案 P10〕
+    後台清單沿用 IAM 的 `items`、`nextCursor`、`hasMore`；買家搜尋維持現有的 `items`、`nextCursor`，以 `nextCursor` 是否為 `null` 判斷最後一頁。
 servers:
   - url: https://api.example.com
     description: 範例網址，依部署環境替換
@@ -127,8 +128,9 @@ paths:
         只回上架中且至少有一個可售 SKU 的商品。各條件之間是「且」。結果來自索引，商品異動約數秒後生效；詳情與結帳一律以主資料為準。
 
         * 全部缺貨的商品仍會出現，`inStock` 為 `false`，畫面標示「暫時缺貨」。`inStock` 只供顯示，能不能買以結帳為準。
+        * 查詢庫存失敗時，整個請求回 `503 SERVICE_UNAVAILABLE`，不回部分結果，也不會把商品當成缺貨。前端顯示可重試的錯誤。
         * 價格區間只要有任一可售 SKU 落在範圍內（含上下限）就符合，因此回傳的最低價或最高價可能在範圍外。
-        * 空字串的 `categoryId`、`brand` 與空白的 `keyword` 都視為沒有條件。〔提案 P8〕
+        * 空字串的 `categoryId`、`brand` 與空白的 `keyword` 都視為沒有條件。
       security: []
       x-implementation-status: existing
       parameters:
@@ -193,7 +195,7 @@ paths:
         '400': {$ref: '#/components/responses/InvalidRequest'}
         '401': {$ref: '#/components/responses/InvalidToken'}
         '500': {$ref: '#/components/responses/InternalError'}
-        '503': {$ref: '#/components/responses/ServiceUnavailable'}
+        '503': {$ref: '#/components/responses/SearchUnavailable'}
 
   /api/v1/products/{productId}:
     parameters:
@@ -207,6 +209,7 @@ paths:
         直接讀主資料，下架與改價立即生效。只回可售的 SKU，不回貨號、狀態與版本。
 
         * 草稿、下架、封存、沒有可售 SKU、不存在，以及格式不符的 ID，一律回相同的 `404 NOT_FOUND`。
+        * 回應不可快取（`Cache-Control: no-store`，含 `404`），否則下架與改價不會立即生效。
         * 不含庫存。畫面另外呼叫 `GET /api/v1/inventory/availability`，並處理它載入中與失敗的樣子。
       security: []
       x-implementation-status: existing
@@ -215,6 +218,7 @@ paths:
           description: 成功
           headers:
             X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+            Cache-Control: {$ref: '#/components/headers/NoStore'}
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Product'}
@@ -259,7 +263,7 @@ paths:
       operationId: listCategories
       summary: 取得全部分類
       description: |
-        一次回全部分類，上層一定排在子分類之前，不分頁。回應維持現有的陣列格式，新增 `version`。後台也用這個端點讀取分類，更名與刪除時把 `version` 當成 `expectedVersion`。
+        一次回全部分類，不分頁。依層級由上到下，同層再依分類 ID 由小到大，因此上層一定排在子分類之前，同層順序固定。回應維持現有的陣列格式，新增 `version`。後台也用這個端點讀取分類，更名與刪除時把 `version` 當成 `expectedVersion`。
 
         沒有任何分類的 `parentId` 指向它，就是葉節點，可以掛商品。
       security: []
@@ -289,11 +293,11 @@ paths:
       operationId: getAvailability
       summary: 查詢 SKU 是否有貨
       description: |
-        只回是否有貨，不回數量。只供顯示，能不能買以結帳為準。
+        只回是否有貨，不回數量。只供顯示，能不能買以結帳為準。回應不可快取（`Cache-Control: no-store`）。
 
-        * 一次 1 至 100 個，逗號分隔；重複的合併成一筆，合併後才計算數量。回應依第一次出現的順序。〔提案 P7〕
+        * 一次 1 至 100 個，逗號分隔；重複的合併成一筆，合併後才計算數量。回應依第一次出現的順序。
         * 不存在的 SKU 與沒有庫存資料的 SKU 都回 `false`，不回 `404`。
-        * 沒帶 `skuIds`、含空的項目（例如 `a,,b`）或 ID 格式不符，回 `400`。〔提案 P7〕
+        * 沒帶 `skuIds`、含空的項目（例如 `a,,b`）或 ID 格式不符，回 `400`。
       security: []
       x-implementation-status: planned
       parameters:
@@ -314,6 +318,7 @@ paths:
           description: 成功
           headers:
             X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+            Cache-Control: {$ref: '#/components/headers/NoStore'}
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Availability'}
@@ -348,7 +353,7 @@ paths:
         - $ref: '#/components/parameters/CategoryFilter'
         - name: skuCode
           in: query
-          description: 貨號，完整比對、不分大小寫，含停售的 SKU。格式不符回 `400`。〔提案 P8〕
+          description: 貨號，完整比對、不分大小寫，含停售的 SKU。格式不符回 `400`。
           schema: {$ref: '#/components/schemas/SkuCode'}
           example: NOVA-BT-BLK
         - $ref: '#/components/parameters/Size'
@@ -389,7 +394,7 @@ paths:
       description: |
         建立 `DRAFT` 商品，可同時建立 0 至 100 個 SKU，全部成功或全部不寫入。商品 ID、SKU ID 與賣家由後端填入。
 
-        * 只有 `title`、`categoryId` 必填；沒帶的 `description` 為空字串、`brand` 為 `null`、`images` 與 `skus` 為空清單。〔提案 P1〕
+        * 只有 `title`、`categoryId` 必填；沒帶的 `description` 為空字串、`brand` 為 `null`、`images` 與 `skus` 為空清單。
         * SKU 的 `status` 預設 `ACTIVE`，商品上架前買家看不到。
         * 同一份請求內的 SKU 彼此衝突，也回相同的 `409`。
         * **貨號是自然鍵**：回應遺失後重送會得到 `409 SKU_CODE_EXISTS`，請改用貨號查詢確認。沒有帶 SKU 的草稿沒有這層保護，重送會多一份草稿。
@@ -416,7 +421,7 @@ paths:
                   currency: TWD
       responses:
         '201':
-          description: 已建立，沒有 `Location` 標頭〔提案 P13〕
+          description: 已建立，沒有 `Location` 標頭
           headers:
             X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
           content:
@@ -477,7 +482,7 @@ paths:
       description: |
         **整份取代**名稱、描述、分類、品牌與圖片，不影響 SKU、價格與狀態。
 
-        * 每個欄位都必須帶，沒帶回 `400`（`REQUIRED`），避免漏帶欄位而清空資料。清除品牌用 `null`，清除圖片用空清單。〔提案 P1〕
+        * 每個欄位都必須帶，沒帶回 `400`（`REQUIRED`），避免漏帶欄位而清空資料。清除品牌用 `null`，清除圖片用空清單。
         * 上架中的商品不能移除主圖，回 `409 PRIMARY_IMAGE_REQUIRED`，要先下架。原本就沒有圖片的既有商品，仍可修改其他欄位。
         * **封存的商品只能改分類**：其他欄位照原值送回；任何一個不同就回 `409 INVALID_STATUS_TRANSITION`。新分類也必須是葉節點。
       security: [{staffBearer: []}]
@@ -681,12 +686,13 @@ paths:
       operationId: createSku
       summary: 新增 SKU
       description: |
-        新增一個 SKU，排在最後，回完整商品。新的 SKU ID 以貨號在回應中尋找。〔提案 P13〕
+        新增一個 SKU，排在最後，回完整商品。新的 SKU ID 以貨號在回應中尋找。
 
         * 每個商品最多 100 個 SKU，含停售的；超過回 `400`。
         * 屬性名稱必須與同商品其他 SKU 相同，順序可以不同。已有兩個以上 SKU 時不能再增加維度。
         * 沒有屬性的 SKU 最多一個，且不能與有屬性的 SKU 並存。
         * 商品上架中時，`ACTIVE` 的新 SKU 會立即開賣；要先建檔請帶 `INACTIVE`。
+        * **已知取捨**：只有 `catalog:product:write`、沒有 `catalog:product:publish` 的人，也能在上架中的商品新增可售 SKU。P2 做審核時再評估。
       security: [{staffBearer: []}]
       x-required-permissions: ['catalog:product:write']
       x-implementation-status: planned
@@ -743,7 +749,7 @@ paths:
       operationId: updateSku
       summary: 更新 SKU 基本資料
       description: |
-        **整份取代**貨號、屬性與規格圖，三個欄位都必須帶，沒帶回 `400`。清除規格圖用 `null`。〔提案 P1〕
+        **整份取代**貨號、屬性與規格圖，三個欄位都必須帶，沒帶回 `400`。清除規格圖用 `null`。
 
         只有一個 SKU 的商品可以自由更改屬性名稱；有兩個以上時不能增加、移除或改名維度。改價與停售用專屬端點。
       security: [{staffBearer: []}]
@@ -1092,7 +1098,7 @@ components:
       name: productId
       in: path
       required: true
-      description: 商品 ID。格式不符視為不存在，回 `404`〔提案 P11〕
+      description: 商品 ID。格式不符視為不存在，回 `404`
       schema: {$ref: '#/components/schemas/ProductId'}
       example: prd_019403f08a1c7b2e9c44000000000001
     SkuId:
@@ -1127,6 +1133,10 @@ components:
       schema: {type: string}
 
   headers:
+    NoStore:
+      description: 不可快取，瀏覽器與 CDN 都不可保存。一定包含 `no-store`，可以另有其他指令
+      schema: {type: string}
+      example: no-store
     CorrelationId:
       description: 本次請求的追蹤 ID
       schema: {type: string, pattern: '^[A-Za-z0-9._-]{1,128}$'}
@@ -1197,6 +1207,16 @@ components:
           schema: {$ref: '#/components/schemas/Problem'}
           examples:
             SERVICE_UNAVAILABLE: {$ref: '#/components/examples/SERVICE_UNAVAILABLE'}
+    SearchUnavailable:
+      description: 查詢庫存失敗，整個搜尋不回結果；或附上 Token 時沒有金鑰可驗證
+      headers:
+        X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+      content:
+        application/problem+json:
+          schema: {$ref: '#/components/schemas/Problem'}
+          examples:
+            INVENTORY_UNAVAILABLE: {$ref: '#/components/examples/INVENTORY_UNAVAILABLE'}
+            SERVICE_UNAVAILABLE: {$ref: '#/components/examples/SERVICE_UNAVAILABLE'}
 
   schemas:
     ProductId:
@@ -1249,19 +1269,17 @@ components:
       type: string
       maxLength: 2048
       description: |
-        外部圖片網址。後端只檢查字串，不連線。全部符合才接受，否則回 `400`：
+        外部圖片網址。後端只檢查字串，不連線。中文網域先轉成 punycode，再檢查下列各點，保存與回傳的也是轉換後的網址。全部符合才接受，否則回 `400`：
 
-        1. 最多 2,048 字元，沒有控制字元、空白或反斜線。
+        1. **轉換後**最多 2,048 字元，沒有控制字元、空白或反斜線。
         2. 協定是 `https`，沒有帳號密碼，沒有指定埠或為 443。
         3. 主機只含英數、連字號與句點，至少兩段，每段 1 至 63 字元，最後一段以英文字母開頭，結尾不可有句點。因此所有 IP 寫法都不接受。
         4. 主機不是 `localhost`，也不以 `.localhost`、`.local`、`.internal` 結尾。
 
-        中文網域會先轉成 punycode，保存與回傳轉換後的網址。〔提案 P6〕
-
         畫面顯示時必須加 `referrerpolicy="no-referrer"`，並處理破圖。
     Image:
       type: object
-      description: 欄位名稱為〔提案 P6〕
+      description: 商品圖片
       required: [url, primary]
       properties:
         url: {$ref: '#/components/schemas/ImageUrl'}
@@ -1309,7 +1327,7 @@ components:
     CategoryNameInput:
       type: string
       pattern: '^\s*\S(?:[\s\S]{0,98}\S)?\s*$'
-      description: 分類名稱，去除前後空白後 1 至 100 字〔提案 P14〕
+      description: 分類名稱，去除前後空白後 1 至 100 字
     Reason:
       type: string
       minLength: 5
@@ -1321,7 +1339,7 @@ components:
       type: [string, 'null']
       minLength: 5
       pattern: '^\s*\S[\s\S]{3,498}\S\s*$'
-      description: 選填的操作原因；有填時規則與必填的 `reason` 相同〔提案 P2〕
+      description: 選填的操作原因；有填時規則與必填的 `reason` 相同
 
     ProductHit:
       type: object
@@ -1405,11 +1423,11 @@ components:
         brand: {$ref: '#/components/schemas/Brand'}
         primaryImageUrl: {type: [string, 'null'], maxLength: 2048}
         skuCount: {type: integer, minimum: 0, maximum: 100, description: SKU 總數，含停售的}
-        minPriceMinor: {type: [integer, 'null'], format: int64, description: 可售 SKU 的最低價；沒有可售 SKU 時為 `null`〔提案 P5〕}
-        maxPriceMinor: {type: [integer, 'null'], format: int64, description: 可售 SKU 的最高價；沒有可售 SKU 時為 `null`〔提案 P5〕}
+        minPriceMinor: {type: [integer, 'null'], format: int64, description: 可售 SKU 的最低價；沒有可售 SKU 時為 `null`}
+        maxPriceMinor: {type: [integer, 'null'], format: int64, description: 可售 SKU 的最高價；沒有可售 SKU 時為 `null`}
         currency: {type: [string, 'null'], enum: [TWD, null], description: 沒有可售 SKU 時為 `null`}
         version: {$ref: '#/components/schemas/Version'}
-        createdAt: {type: string, format: date-time, description: 清單的排序依據〔提案 P5〕}
+        createdAt: {type: string, format: date-time, description: 清單的排序依據}
     AdminProductPage:
       type: object
       required: [items, nextCursor, hasMore]
@@ -1576,7 +1594,7 @@ components:
           properties:
             errors:
               type: array
-              description: 選填，`400` 與三種 `SKU_*` 的 `409` 時指出有問題的欄位
+              description: 選填，`400` 與三種 `SKU_*` 的 `409` 時指出有問題的欄位；無法確定時省略，用戶端不能假設一定有
               items: {$ref: '#/components/schemas/FieldError'}
             currentVersion:
               type: integer
@@ -2216,6 +2234,16 @@ components:
         title: Service Unavailable
         status: 503
         detail: Token verification keys are currently unavailable
+        code: SERVICE_UNAVAILABLE
+        correlationId: req_9f2a4c1d8b3e4a70
+        details: {}
+    INVENTORY_UNAVAILABLE:
+      summary: 查詢庫存失敗
+      value:
+        type: https://mercato.dev/problems/service-unavailable
+        title: Service Unavailable
+        status: 503
+        detail: Stock information is currently unavailable
         code: SERVICE_UNAVAILABLE
         correlationId: req_9f2a4c1d8b3e4a70
         details: {}
