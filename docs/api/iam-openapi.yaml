@@ -1217,7 +1217,7 @@ components:
       type: string
       maxLength: 128
       description: |
-        權限點。P0 共 21 個，日後會隨功能增加，用戶端必須能接受不認得的值。
+        權限點。P0 共 24 個，日後會隨功能增加，用戶端必須能接受不認得的值。
 
         | 權限點 | `SUPER_ADMIN` | `OPS_ADMIN` | `BUYER` | 保留 |
         | --- | :---: | :---: | :---: | :---: |
@@ -1231,7 +1231,10 @@ components:
         | `audit:log:read` | ✓ | | | |
         | `outbox:event:read` | ✓ | ✓ | | |
         | `outbox:event:replay` | ✓ | | | |
+        | `catalog:product:read` | ✓ | ✓ | | |
         | `catalog:product:write` | ✓ | ✓ | | |
+        | `catalog:product:publish` | ✓ | ✓ | | |
+        | `catalog:category:write` | ✓ | ✓ | | |
         | `inventory:stock:adjust` | ✓ | ✓ | | |
         | `order:read` | ✓ | ✓ | | |
         | `order:ship` | ✓ | ✓ | | |

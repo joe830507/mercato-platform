@@ -673,7 +673,8 @@ P0 使用 Keycloak 頁面加後端 API，不做自製 SPA。Keycloak theme 只�
 | `audit:log:read` | ✓ | | |
 | `outbox:event:read` | ✓ | ✓ | |
 | `outbox:event:replay` | ✓ | | |
-| `catalog:product:write` | ✓ | ✓ | |
+| `catalog:product:read`、`catalog:product:write`、`catalog:product:publish` | ✓ | ✓ | |
+| `catalog:category:write` | ✓ | ✓ | |
 | `inventory:stock:adjust` | ✓ | ✓ | |
 | `order:read`、`order:ship`、`order:cancel` | ✓ | ✓ | |
 | `iam:self:read`、`iam:self:revoke_sessions` | ✓ | ✓ | ✓ |
