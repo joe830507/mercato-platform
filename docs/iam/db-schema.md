@@ -2,7 +2,8 @@
 
 > **狀態**：已通過審查。Tech Lead 已對第一版提出裁定，本版已依裁定修改並通過複審。
 > **依據**：[IAM 系統設計](../design/iam.md)（以下簡稱「設計」）、[ADR-0008](../adr/ADR-0008-identity-and-authorization-boundary.md)、[ADR-0009](../adr/ADR-0009-immediate-revocation-and-keycloak-sync.md)、[ADR-0010](../adr/ADR-0010-login-event-auditing.md)、[IAM PRD & SRS](prd-srs.md)、[`mercato.md`](../mercato.md)。內容不一致時以設計與 ADR 為準，裁定紀錄見[第七節](#七審查裁定)。
-> **範圍**：PostgreSQL 16 的 `mercato_iam` Schema。本文不是 migration，欄位與約束由後續的 V3 起實作。
+> **範圍**：PostgreSQL 18.7 的 `mercato_iam` Schema。本文不是 migration，欄位與約束由後續的 V3 起實作。
+> **版本更新**：本機 Compose 與 Testcontainers 已升級至 PostgreSQL 18.7。下列 16.15 實測紀錄保留原測試版本。
 
 ## 一、閱讀方式
 

@@ -2,7 +2,8 @@
 
 > **狀態**：已通過 Tech Lead 審查。
 > **依據**：[Catalog & Search 系統設計](../design/catalog-search.md)（以下簡稱「設計」）、[ADR-0011](../adr/ADR-0011-product-aggregate-boundary.md)、[ADR-0004](../adr/ADR-0004-transactional-outbox-and-event-publisher-abstraction.md)、[Catalog PRD & SRS](prd-srs.md)、[`mercato.md`](../mercato.md)。內容不一致時以設計與 ADR 為準。
-> **範圍**：PostgreSQL 16 的 `mercato_catalog` 與 `mercato_search`，只含 P0a。本文不是 migration，欄位與約束由後續的 V3 起實作。`mercato_outbox`、`mercato_iam`、庫存的表不在此重述。
+> **範圍**：PostgreSQL 18.7 的 `mercato_catalog` 與 `mercato_search`，只含 P0a。本文不是 migration，欄位與約束由後續的 V3 起實作。`mercato_outbox`、`mercato_iam`、庫存的表不在此重述。
+> **版本更新**：本機 Compose 與 Testcontainers 已升級至 PostgreSQL 18.7。下列 16.15 實測紀錄保留原測試版本。
 
 ## 一、閱讀方式
 

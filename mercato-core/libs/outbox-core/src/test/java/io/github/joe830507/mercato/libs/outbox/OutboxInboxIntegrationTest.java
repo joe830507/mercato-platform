@@ -52,7 +52,7 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 import tools.jackson.databind.ObjectMapper;
 
 /**
- * Comprehensive PostgreSQL 16 Testcontainers integration suite for P0a Item 2
+ * Comprehensive PostgreSQL 18.7 Testcontainers integration suite for P0a Item 2
  * (Transactional Outbox, Idempotent Inbox, partition_key ordering, multi-instance SKIP LOCKED,
  * Scenario 9 crash recovery, exact retry/backoff/FAILED alerting, and manual replay).
  */

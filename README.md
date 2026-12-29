@@ -26,7 +26,7 @@ mercato-platform/
 │   ├── app/                   # Spring Boot application entrypoint & multi-schema Flyway
 │   └── arch-tests/            # ArchUnit + Spring Modulith boundary verification
 └── mercato-infra/
-    └── local/                 # P0a Docker Compose stack (PostgreSQL 16, Redis 7, Keycloak, Grafana LGTM)
+    └── local/                 # P0a Docker Compose stack (PostgreSQL 18.7, Redis 7, Keycloak, Grafana LGTM)
 ```
 
 ## Prerequisites
@@ -38,6 +38,8 @@ mercato-platform/
 ## Quick Start
 
 ### 1. Start local P0a infrastructure (one command)
+
+PostgreSQL 18 starts with an empty volume. The old PostgreSQL 16 volume is preserved and data is not migrated automatically. See the [local upgrade notes](mercato-infra/local/README.md#postgresql-18-upgrade) before starting.
 
 ```bash
 docker compose -f mercato-infra/local/compose.yaml up -d
