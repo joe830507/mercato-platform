@@ -1,6 +1,6 @@
 # IAM 維運與告警基線
 
-適用於值班 SRE、IAM 後端與資安應變人員。以 #24 合併提交 `4d901184` 的本機部署為現況，以下告警與處置流程供 P0 建置、演練及驗收。需求門檻以 [IAM PRD / SRS](prd-srs.md) 為準。
+適用於值班 SRE、IAM 後端與資安應變人員。以 #24 合併提交 `4d901184` 的本機部署為現況，以下告警與處置流程供 P0 建置、演練及驗收。需求對應見 [IAM PRD / SRS](prd-srs.md)；升級、入口限流與撤銷同步採用 [PR #28 第十一節 Dennis 交棒規格](https://github.com/joe830507/mercato-platform/blob/01d2e4b/docs/design/iam.md)。
 
 ## 部署關係與實作邊界
 
@@ -26,7 +26,7 @@ flowchart LR
 
 | 元件 | 主線可核對的行為 | P0 相依工作 |
 | --- | --- | --- |
-| Keycloak | 本機 Compose 指定 26.1，匯入兩份 Realm；買家可註冊、員工關閉註冊。啟用健康檢查，停用 Keycloak metrics。 | 依 [PR #28 的 D18](https://github.com/joe830507/mercato-platform/pull/28)，規劃先升級至 26.8.4，再實作同步與事件拉取。補買家 Email 驗證、員工強制 TOTP、雙 Realm 鎖定策略與認證事件轉接；依賴邊緣可信來源辨識及 Redis 做 IP 限流。見 [Realm 匯入檔](../../mercato-infra/local/keycloak)。 |
+| Keycloak | 本機 Compose 指定 26.1，匯入兩份 Realm；買家可註冊、員工關閉註冊。啟用健康檢查，停用 Keycloak metrics。 | 依 [PR #28 的 D18](https://github.com/joe830507/mercato-platform/pull/28)，規劃先升級至 26.8.4，再實作同步與事件拉取。兩個 Realm 的 `accessTokenLifespan` 設為 270 秒；驗證信專用的 `actionTokenGeneratedByUserLifespan.verify-email` 設為 86400 秒，共用的 `actionTokenGeneratedByUserLifespan` 維持 300 秒，讓重設密碼信仍於 5 分鐘後到期。補買家 Email 驗證、員工強制 TOTP、雙 Realm 鎖定策略與認證事件轉接；依賴邊緣可信來源辨識及 Redis 做 IP 限流。見 [Realm 匯入檔](../../mercato-infra/local/keycloak)。 |
 | PostgreSQL／應用 | Flyway V2 建立 `users_profile`（ACTIVE、SUSPENDED）與 `audit_logs`；trigger 阻擋應用角色 UPDATE、DELETE、TRUNCATE。既有員工角色為 ADMIN／OPERATOR。 | 資料驅動 RBAC、員工 DISABLED、每請求狀態查核、撤銷補償與首位 SUPER_ADMIN 初始化流程均須驗收。見 [IAM migration](../../mercato-core/modules/iam/src/main/resources/db/migration/iam/V2__create_iam_tables.sql)。 |
 | 日誌與監控 | 本機 Compose 提供 LGTM；應用宣告 OTLP HTTP traces、metrics、logs 端點。 | 端點設定本身不能證明日誌送達。[#21](https://github.com/joe830507/mercato-platform/pull/21) 的 ERROR 日誌外送與三條通用規則在此基點尚未合併。IAM 仍須交付認證來源、計數器、過濾器、規則及通知路由，逐項驗證送達。見 [Compose](../../mercato-infra/local/compose.yaml) 與 [應用設定](../../mercato-core/app/src/main/resources/application.yml)。 |
 
@@ -39,16 +39,17 @@ flowchart LR
 
 ## 登入入口防護（D1，待建置）
 
-入口層依可信來源 IP 計數，只有送出登入表單的 POST 會占用登入額度，無論登入成功或失敗。起始額度為單一 IP 每 5 分鐘 20 次，第 21 次回 429。開啟登入頁面與換發 Token 均不計入。共用辦公室 NAT 會讓多位員工共用額度，上線前應以尖峰多人登入驗證誤限流比例，再依觀測調校。Keycloak 另按帳號連續密碼錯誤 5 次鎖定 15 分鐘。
+入口層依可信來源 IP 計數，登入（含驗證碼）、註冊與忘記密碼的表單送出共用同一額度，成功與失敗均計一次。起始額度為單一 IP 每 5 分鐘 20 次，第 21 次回 429。開頁、靜態檔、換發 Token 及點選重寄驗證信連結均不計入；重寄驗證信只受每帳號 60 秒冷卻限制。驗收時以同一 IP 混合送出三類表單，穿插上述排除項目，確認第 21 次表單送出才觸發入口限流。共用辦公室 NAT 會讓多位員工共用額度，上線前應以尖峰多人登入驗證誤限流比例，再依觀測調校。Keycloak 另按帳號連續密碼錯誤 5 次鎖定 15 分鐘。
 
 ## 告警與演練（IAM-NFR-005）
 
-下表數字沿用 SRS 基線；另訂條件均註明「待驗證建議值」。監控 counter 在滑動窗口取增量並處理程序重啟。Warning 通知 IAM 值班佇列；Critical 立即呼叫 SRE 與 IAM 值班，涉及疑似入侵、異常授權或外洩時同步通知資安。以下驗證使用隔離環境與合成事件。
+下表沿用 SRS 基線並納入 PR #28 的撤銷同步告警；另訂條件均註明「待驗證建議值」。監控 counter 在滑動窗口取增量並處理程序重啟。Warning 通知 IAM 值班佇列；Critical 立即呼叫 SRE 與 IAM 值班，涉及疑似入侵、異常授權或外洩時同步通知資安。以下驗證使用隔離環境與合成事件。
 
 | 告警／訊號來源 | 窗口、條件與嚴重度 | 驗證與解除條件 |
 | --- | --- | --- |
-| 暴力破解。Realm 登入事件與可信邊緣失敗分桶；`mercato_iam_login_failed_total`、`mercato_iam_account_locked_total` | 5 分鐘同一 IP 失敗 ≥20 次（Warning）；或全系統鎖定 ≥5 次（Critical）。此規則計算失敗或鎖定事件，入口登入額度另計送出登入表單的 POST 次數。 | 注入 19／20 次失敗、4／5 次鎖定，確認門檻兩側與跨 Realm 總數；檢查帳號第六次登入被拒、IP 限流回 429，成功登入或鎖定屆滿重設。窗口恢復後核對解除通知。 |
+| 暴力破解。Realm 登入事件與可信邊緣失敗分桶；`mercato_iam_login_failed_total`、`mercato_iam_account_locked_total` | 5 分鐘同一 IP 失敗 ≥20 次（Warning）；或全系統鎖定 ≥5 次（Critical）。此規則計算失敗或鎖定事件，入口限流另按 D1 合計三類表單送出次數。 | 注入 19／20 次失敗、4／5 次鎖定，確認門檻兩側與跨 Realm 總數；檢查帳號第六次登入被拒、IP 限流回 429，成功登入或鎖定屆滿重設。窗口恢復後核對解除通知。 |
 | 大量停權／異常角色異動。由成功提交的異動事件去重，計入 `mercato_iam_account_status_changed_total`、`mercato_iam_role_changed_total` | 10 分鐘停權／停用 ≥10 筆即 Critical；同一窗口未核准的角色異動 ≥5 筆亦為 Critical（角色異動數量為待驗證建議值）。 | 重播 9／10 筆、角色異動 4／5 筆，比對變更單；交易回滾與事件重送不得增加計數。查明操作者權限及影響範圍，窗口恢復再結案。 |
+| 撤銷同步積壓（規劃）。以目前時間減去最舊待同步工作的建立時間，重試保留原建立時間。 | 年齡 >120 秒發 Warning，>300 秒升為 Critical。5 分鐘僅為告警門檻。 | 合成工作年齡為 120、121、300、301 秒時，依序驗證無告警、Warning、Warning、Critical；清空積壓後驗證解除通知。 |
 | 審計寫入失敗。應用 `mercato_audit_write_failed_total` 與安全 ERROR 事件碼 | 5 分鐘增量 >0 即 Critical。 | 模擬一次寫入失敗，確認業務回滾、無成功審計，並收到通知；修復後驗證新交易可留痕。 |
 | 審計敏感資料。寫入前守衛 `mercato_iam_sensitive_field_blocked_total` 與安全 WARN／ERROR；另對審計庫及輸出端於受限環境做掃描 | 攔截增量 >0 即 Critical；評估週期 1 分鐘為待驗證建議值。已落地或外送的命中容忍度為零，發現一筆即啟動外洩應變。 | 以無效合成標記覆蓋巢狀欄位、reason 與錯誤路徑。確認攔截有通知，DB、應用日誌、Loki、trace、通知皆無標記；掃描器僅回報類別與筆數。確認外洩時停止受影響外送、限制讀取、保全證據並由資安安排憑證撤換與影響評估，再驗證修正。 |
 | JWKS 不可用。驗證器 `mercato_iam_jwks_unavailable_total` | 1 分鐘增量 >0 即 Critical。 | 模擬無可用金鑰且無法取得 JWKS，確認受保護請求回 503；恢復後以合成請求確認簽章及雙 Realm 隔離。 |
@@ -72,8 +73,8 @@ flowchart LR
 ### 誤鎖與緊急停權（IAM-FR-003／006／007，目標流程）
 
 1. 先辨識 Realm、時間及影響範圍，在受限介面核對 Keycloak 暫鎖、邊緣 IP 限流、IAM 業務狀態與 MFA 狀態。入口限流先核對 5 分鐘額度與 NAT 共用情形；帳號暫鎖由值班核實本人，優先等待 15 分鐘；必要時由有權 SUPER_ADMIN 依流程解除暫鎖並留痕，核對恢復登入與計數重設。業務停權另須授權及原因才能復用。
-2. 緊急停權先核對目標與權限點，填非空且無敏感值的 reason。最後一位 ACTIVE SUPER_ADMIN 的停用／降權應回 409。確認買家 SUSPENDED／員工 DISABLED 與成功審計同交易，再同步撤銷 Keycloak Session／Refresh Token。
-3. 用隔離測試身分驗證既有 Access Token 立即被拒（403）、不能刷新，買家進行中訂單維持原狀。首次同步撤銷失敗時維持 DB 阻擋，立即啟動補償重試。依 IAM-FR-007，從首次失敗起 5 分鐘內須完成撤銷；屆時仍未完成即發 Critical 告警給 SRE 與 IAM 值班，持續重試至確認 Session 已撤銷且無法刷新。演練時分別模擬期限內恢復與逾時，核對計時、通知及結案結果。現況缺少完整狀態與撤銷流程；未驗收環境遇案應交 IAM 負責人確認可用控制，不能以直接改表代替。
+2. 緊急停權先核對目標與權限點，填非空且無敏感值的 reason。最後一位 ACTIVE SUPER_ADMIN 的停用／降權應回 409。確認買家 SUSPENDED／員工 DISABLED、成功審計與待同步的撤銷工作在同一資料庫交易寫入。交易提交後，由工作停用 Keycloak 帳號並登出全部 Session。
+3. 以隔離身分驗證停權一經提交，既有 Access Token 即回 403，進行中訂單維持原狀。模擬交易回滾時應無撤銷工作；模擬 Keycloak 不可用時應保留工作並持續重試，相鄰重試最長間隔 30 秒。值班依最舊待同步工作的年齡處理積壓告警；即使已升級 Critical 仍持續重試。恢復後確認帳號已停用、全部 Session 已撤銷且無法刷新，再核對工作結清與告警解除。現況缺少完整狀態與撤銷流程；未驗收環境遇案應交 IAM 負責人確認可用控制，不能以直接改表代替。
 
 ### 健康檢查與回滾
 
