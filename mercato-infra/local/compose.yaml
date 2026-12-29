@@ -43,15 +43,18 @@ services:
       retries: 12
 
   keycloak:
-    image: quay.io/keycloak/keycloak:26.1
+    image: quay.io/keycloak/keycloak:26.8.4
     container_name: mercato-keycloak
     command: ["start-dev", "--import-realm"]
     environment:
       KC_BOOTSTRAP_ADMIN_USERNAME: ${KEYCLOAK_ADMIN:-admin}
       KC_BOOTSTRAP_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:-admin-local-dev-only}
       KC_HEALTH_ENABLED: "true"
-      KC_METRICS_ENABLED: "false"
+      KC_METRICS_ENABLED: "true"
+      KC_EVENT_METRICS_USER_ENABLED: "true"
+      KC_HOSTNAME: http://localhost:${KEYCLOAK_PORT:-8180}
     volumes:
+      - mercato-keycloak-data:/opt/keycloak/data
       - ./keycloak:/opt/keycloak/data/import:ro
     ports:
       - "127.0.0.1:${KEYCLOAK_PORT:-8180}:8080"
@@ -62,6 +65,18 @@ services:
       timeout: 5s
       retries: 18
       start_period: 20s
+
+  mailpit:
+    image: axllent/mailpit:v1.33.1
+    ports:
+      - "127.0.0.1:${MAILPIT_PORT:-8025}:8025"
+
+  iam-prometheus:
+    image: prom/prometheus:v3.15.0
+    volumes:
+      - ./monitoring:/etc/prometheus:ro
+    ports:
+      - "127.0.0.1:${IAM_PROMETHEUS_PORT:-9090}:9090"
 
   otel-lgtm:
     image: grafana/otel-lgtm:0.44.0
@@ -80,3 +95,4 @@ services:
 volumes:
   mercato-postgres-data:
   mercato-redis-data:
+  mercato-keycloak-data:

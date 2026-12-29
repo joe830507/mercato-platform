@@ -5,7 +5,7 @@ One-command local Docker Compose stack for P0a development.
 Included services (per `docs/mercato.md` Section 5):
 - **PostgreSQL 16** (`postgres:16-alpine`) — primary database (schema-per-module)
 - **Redis 7** (`redis:7-alpine`) — rate limiting & short sold-out cache
-- **Keycloak 26** (`quay.io/keycloak/keycloak:26.1`, `start-dev`) — identity provider (realm setup in Item 4)
+- **Keycloak 26.8.4** (`start-dev`), Mailpit and Prometheus for local IAM
 - **Grafana LGTM** (`grafana/otel-lgtm:0.44.0`) — OpenTelemetry Collector + Grafana / Tempo / Loki / Mimir
 
 > OpenSearch (P0b) and Kafka/Redpanda (P2) are intentionally excluded from P0a. All host ports are bound to `127.0.0.1` (localhost-only).
@@ -19,11 +19,17 @@ Copy `.env.example` to `.env` if you want to override defaults.
 | PostgreSQL | `5432` | DB/User `mercato`, Password `mercato-local-dev-only` |
 | Redis | `6379` | No auth (local dev only) |
 | Keycloak HTTP | `8180` | Admin `admin` / `admin-local-dev-only` |
-| Keycloak Management | `9000` | `/health/ready`, `/health/live` |
+| Keycloak Management | `9000` | `/health/ready`, `/health/live`, `/metrics` |
+| Mailpit | `8025` | Local inbox, SMTP only inside Compose |
+| IAM Prometheus | `9090` | Local targets and alerts |
 | Grafana UI | `3000` | `admin` / `admin` (LGTM default) |
 | OTLP gRPC / HTTP | `4317` / `4318` | OpenTelemetry ingestion |
 
 ## Commands
+
+**Existing 26.1 installation?** Before any Compose recreate or down, follow
+[the migration procedure](IAM.md). The old container holds the only copy of its H2 data.
+Fresh installations import both realms once. See [IAM checks and service accounts](IAM.md).
 
 Run from repository root:
 
@@ -40,8 +46,6 @@ docker compose -f mercato-infra/local/compose.yaml ps
 # Stop and remove containers
 docker compose -f mercato-infra/local/compose.yaml down
 
-# Stop and also wipe persisted local volumes
-docker compose -f mercato-infra/local/compose.yaml down -v
 ```
 
 ## Health Verification

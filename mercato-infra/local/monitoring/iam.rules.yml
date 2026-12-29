@@ -1,0 +1,20 @@
+groups:
+  - name: iam
+    rules:
+      - alert: KeycloakMetricsUnavailable
+        expr: up{job="keycloak"} == 0 or absent(up{job="keycloak"})
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: Keycloak metrics unavailable for one minute
+      - alert: MercatoAccountLockouts
+        expr: |
+          sum(increase(keycloak_user_events_total{
+            job="keycloak",realm=~"mercato-buyer|mercato-staff",
+            event="user_disabled_by_temporary_lockout"
+          }[5m])) >= 5
+        labels:
+          severity: critical
+        annotations:
+          summary: At least five temporary account lockouts in five minutes

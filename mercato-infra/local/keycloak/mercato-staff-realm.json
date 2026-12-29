@@ -6,7 +6,7 @@
   "loginWithEmailAllowed": true,
   "duplicateEmailsAllowed": false,
   "sslRequired": "external",
-  "accessTokenLifespan": 300,
+  "accessTokenLifespan": 270,
   "roles": {
     "realm": [
       {
@@ -27,7 +27,7 @@
       "protocol": "openid-connect",
       "publicClient": true,
       "standardFlowEnabled": true,
-      "directAccessGrantsEnabled": true,
+      "directAccessGrantsEnabled": false,
       "redirectUris": [
         "http://localhost:5173/*",
         "http://127.0.0.1:5173/*"
@@ -49,6 +49,40 @@
           }
         }
       ]
+    },
+    {
+      "clientId": "mercato-iam-sync",
+      "publicClient": false,
+      "protocol": "openid-connect",
+      "standardFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": true,
+      "fullScopeAllowed": false,
+      "defaultClientScopes": [
+        "roles",
+        "kc-admin-api"
+      ]
+    },
+    {
+      "clientId": "mercato-audit-reader",
+      "publicClient": false,
+      "protocol": "openid-connect",
+      "standardFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": true,
+      "fullScopeAllowed": false,
+      "defaultClientScopes": [
+        "roles",
+        "kc-admin-api"
+      ]
+    },
+    {
+      "clientId": "admin-cli",
+      "enabled": false,
+      "publicClient": true,
+      "standardFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "protocol": "openid-connect"
     }
   ],
   "users": [
@@ -87,6 +121,290 @@
       "realmRoles": [
         "OPERATOR"
       ]
+    },
+    {
+      "username": "service-account-mercato-iam-sync",
+      "enabled": true,
+      "serviceAccountClientId": "mercato-iam-sync",
+      "clientRoles": {
+        "realm-management": [
+          "manage-users"
+        ]
+      }
+    },
+    {
+      "username": "service-account-mercato-audit-reader",
+      "enabled": true,
+      "serviceAccountClientId": "mercato-audit-reader",
+      "clientRoles": {
+        "realm-management": [
+          "view-events"
+        ]
+      }
     }
-  ]
+  ],
+  "actionTokenGeneratedByUserLifespan": 300,
+  "attributes": {
+    "actionTokenGeneratedByUserLifespan.verify-email": "86400",
+    "adminEventsExpiration": "604800"
+  },
+  "bruteForceProtected": true,
+  "permanentLockout": false,
+  "failureFactor": 5,
+  "waitIncrementSeconds": 901,
+  "maxFailureWaitSeconds": 901,
+  "maxDeltaTimeSeconds": 900,
+  "quickLoginCheckMilliSeconds": 0,
+  "eventsEnabled": true,
+  "eventsExpiration": 604800,
+  "enabledEventTypes": [
+    "REGISTER",
+    "LOGIN",
+    "LOGIN_ERROR",
+    "USER_DISABLED_BY_TEMPORARY_LOCKOUT",
+    "LOGOUT",
+    "UPDATE_CREDENTIAL",
+    "REMOVE_CREDENTIAL",
+    "SEND_RESET_PASSWORD",
+    "VERIFY_EMAIL",
+    "SEND_VERIFY_EMAIL"
+  ],
+  "adminEventsEnabled": true,
+  "adminEventsDetailsEnabled": false,
+  "smtpServer": {
+    "host": "mailpit",
+    "port": "1025",
+    "from": "iam@example.invalid",
+    "auth": "false",
+    "starttls": "false",
+    "ssl": "false"
+  },
+  "verifyEmail": false,
+  "registrationEmailAsUsername": false,
+  "resetPasswordAllowed": false,
+  "requiredActions": [
+    {
+      "alias": "TERMS_AND_CONDITIONS",
+      "name": "Terms and Conditions",
+      "providerId": "TERMS_AND_CONDITIONS",
+      "enabled": false,
+      "defaultAction": false,
+      "priority": 20,
+      "config": {}
+    },
+    {
+      "alias": "UPDATE_PROFILE",
+      "name": "Update Profile",
+      "providerId": "UPDATE_PROFILE",
+      "enabled": true,
+      "defaultAction": false,
+      "priority": 40,
+      "config": {}
+    },
+    {
+      "alias": "VERIFY_EMAIL",
+      "name": "Verify Email",
+      "providerId": "VERIFY_EMAIL",
+      "enabled": true,
+      "defaultAction": false,
+      "priority": 50,
+      "config": {
+        "emailResendCooldownSeconds": "60"
+      }
+    },
+    {
+      "alias": "CONFIGURE_TOTP",
+      "name": "Configure OTP",
+      "providerId": "CONFIGURE_TOTP",
+      "enabled": true,
+      "defaultAction": false,
+      "priority": 54,
+      "config": {}
+    },
+    {
+      "alias": "UPDATE_PASSWORD",
+      "name": "Update Password",
+      "providerId": "UPDATE_PASSWORD",
+      "enabled": true,
+      "defaultAction": false,
+      "priority": 57,
+      "config": {}
+    },
+    {
+      "alias": "delete_account",
+      "name": "Delete Account",
+      "providerId": "delete_account",
+      "enabled": false,
+      "defaultAction": false,
+      "priority": 60,
+      "config": {}
+    },
+    {
+      "alias": "UPDATE_EMAIL",
+      "name": "Update Email",
+      "providerId": "UPDATE_EMAIL",
+      "enabled": false,
+      "defaultAction": false,
+      "priority": 70,
+      "config": {}
+    },
+    {
+      "alias": "webauthn-register",
+      "name": "Webauthn Register",
+      "providerId": "webauthn-register",
+      "enabled": true,
+      "defaultAction": false,
+      "priority": 80,
+      "config": {}
+    },
+    {
+      "alias": "webauthn-register-passwordless",
+      "name": "Webauthn Register Passwordless",
+      "providerId": "webauthn-register-passwordless",
+      "enabled": true,
+      "defaultAction": false,
+      "priority": 90,
+      "config": {}
+    },
+    {
+      "alias": "VERIFY_PROFILE",
+      "name": "Verify Profile",
+      "providerId": "VERIFY_PROFILE",
+      "enabled": true,
+      "defaultAction": false,
+      "priority": 100,
+      "config": {}
+    },
+    {
+      "alias": "delete_credential",
+      "name": "Delete Credential",
+      "providerId": "delete_credential",
+      "enabled": true,
+      "defaultAction": false,
+      "priority": 110,
+      "config": {}
+    },
+    {
+      "alias": "idp_link",
+      "name": "Linking Identity Provider",
+      "providerId": "idp_link",
+      "enabled": true,
+      "defaultAction": false,
+      "priority": 120,
+      "config": {}
+    },
+    {
+      "alias": "CONFIGURE_RECOVERY_AUTHN_CODES",
+      "name": "Recovery Authentication Codes",
+      "providerId": "CONFIGURE_RECOVERY_AUTHN_CODES",
+      "enabled": true,
+      "defaultAction": false,
+      "priority": 130,
+      "config": {}
+    },
+    {
+      "alias": "update_user_locale",
+      "name": "Update User Locale",
+      "providerId": "update_user_locale",
+      "enabled": true,
+      "defaultAction": false,
+      "priority": 1000,
+      "config": {}
+    }
+  ],
+  "resetCredentialsFlow": "Mercato reset",
+  "authenticationFlows": [
+    {
+      "alias": "Mercato reset",
+      "providerId": "basic-flow",
+      "builtIn": false,
+      "topLevel": true,
+      "authenticationExecutions": [
+        {
+          "priority": 10,
+          "requirement": "REQUIRED",
+          "authenticatorFlow": false,
+          "authenticator": "reset-credentials-choose-user"
+        },
+        {
+          "priority": 20,
+          "requirement": "REQUIRED",
+          "authenticatorFlow": false,
+          "authenticator": "reset-credential-email",
+          "authenticatorConfig": "reset email cooldown"
+        },
+        {
+          "priority": 30,
+          "requirement": "REQUIRED",
+          "authenticatorFlow": false,
+          "authenticator": "reset-password"
+        }
+      ]
+    },
+    {
+      "alias": "Staff browser",
+      "providerId": "basic-flow",
+      "builtIn": false,
+      "topLevel": true,
+      "authenticationExecutions": [
+        {
+          "priority": 10,
+          "requirement": "ALTERNATIVE",
+          "authenticatorFlow": false,
+          "authenticator": "auth-cookie"
+        },
+        {
+          "priority": 20,
+          "requirement": "ALTERNATIVE",
+          "authenticatorFlow": true,
+          "flowAlias": "staff forms"
+        }
+      ]
+    },
+    {
+      "alias": "staff forms",
+      "providerId": "basic-flow",
+      "builtIn": false,
+      "topLevel": false,
+      "authenticationExecutions": [
+        {
+          "priority": 10,
+          "requirement": "REQUIRED",
+          "authenticatorFlow": false,
+          "authenticator": "auth-username-password-form"
+        },
+        {
+          "priority": 20,
+          "requirement": "REQUIRED",
+          "authenticatorFlow": false,
+          "authenticator": "auth-otp-form"
+        }
+      ]
+    }
+  ],
+  "authenticatorConfig": [
+    {
+      "alias": "reset email cooldown",
+      "config": {
+        "emailResendCooldownSeconds": "60"
+      }
+    }
+  ],
+  "browserFlow": "Staff browser",
+  "clientScopeMappings": {
+    "realm-management": [
+      {
+        "client": "mercato-iam-sync",
+        "roles": [
+          "manage-users"
+        ]
+      },
+      {
+        "client": "mercato-audit-reader",
+        "roles": [
+          "view-events"
+        ]
+      }
+    ]
+  }
 }
