@@ -4,74 +4,9 @@ import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it, vi } from 'vitest';
 
-import { FakeCurrentStaffProvider } from '../../test/FakeCurrentStaffProvider';
-import { fakeStaff } from '../../test/fakeStaff';
-import { renderApp } from '../../test/renderApp';
 import { server } from '../../test/server';
-import type { AccountDetail, AccountSummary } from './api';
 import { maskEmail } from './format';
-
-const LIST = '*/api/v1/admin/iam/accounts';
-const DETAIL = '*/api/v1/admin/iam/accounts/:accountId';
-
-function summary(overrides: Partial<AccountSummary> = {}): AccountSummary {
-  return {
-    accountId: 'acc-1',
-    realmType: 'STAFF',
-    status: 'ACTIVE',
-    displayName: '王小明',
-    email: 'alice@example.com',
-    createdAt: '2026-12-29T03:00:00Z',
-    updatedAt: '2026-12-29T03:00:00Z',
-    ...overrides,
-  };
-}
-
-function detail(overrides: Partial<AccountDetail> = {}): AccountDetail {
-  return {
-    ...summary(),
-    roleAssignments: [
-      {
-        assignmentId: '019403f0-8a1c-7b2e-9c44-000000000010',
-        roleId: '019403f0-8a1c-7b2e-9c44-000000000002',
-        roleCode: 'OPS_ADMIN',
-        scopeType: 'PLATFORM',
-        scopeId: null,
-        createdAt: '2026-12-29T03:00:00Z',
-      },
-    ],
-    version: 1,
-    keycloakSync: 'SYNCED',
-    ...overrides,
-  };
-}
-
-function page(items: AccountSummary[], nextCursor: string | null = null) {
-  return HttpResponse.json({ items, nextCursor, hasMore: nextCursor !== null });
-}
-
-function problem(status: number, code: string) {
-  return HttpResponse.json(
-    {
-      type: 'about:blank',
-      title: 'error',
-      status,
-      detail: '不應顯示的 detail',
-      code,
-      correlationId: 'req_test',
-      details: {},
-    },
-    { status, headers: { 'Content-Type': 'application/problem+json' } },
-  );
-}
-
-function open(path: string) {
-  renderApp(path, (children) => (
-    <FakeCurrentStaffProvider staff={fakeStaff({ accountId: 'acc-self' })}>
-      {children}
-    </FakeCurrentStaffProvider>
-  ));
-}
+import { DETAIL, detail, LIST, open, page, problem, summary } from './testing';
 
 /** 記錄清單請求的查詢參數。 */
 function captureList(respond: (query: URLSearchParams) => Response) {
@@ -123,7 +58,8 @@ async function expectKeptWhileRetrying(url: string, kept: string, recovered: () 
   expect(screen.getByText(kept)).toBeInTheDocument();
 
   await user.click(screen.getByRole('button', { name: '重試' }));
-  const busy = within(screen.getByRole('alert')).getByRole('button', { name: '處理中…' });
+  const failure = screen.getByRole('group', { name: /^無法載入/ });
+  const busy = within(failure).getByRole('button', { name: '處理中…' });
   expect(busy).toBeDisabled();
   await user.click(busy);
   expect(screen.getByText(kept)).toBeInTheDocument();
@@ -306,7 +242,7 @@ describe('UI-A01 帳號清單', () => {
     server.use(http.get(LIST, () => HttpResponse.error()));
     const user = userEvent.setup();
     open('/accounts');
-    expect(await screen.findByText('連線中斷，請稍後再試。')).toBeInTheDocument();
+    expect(await screen.findByText('連線中斷，無法確認是否完成。')).toBeInTheDocument();
 
     server.use(http.get(LIST, () => page([summary()])));
     await user.click(screen.getByRole('button', { name: '重試' }));
