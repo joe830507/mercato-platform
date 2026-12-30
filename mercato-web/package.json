@@ -1,0 +1,29 @@
+{
+  "name": "mercato-web",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@12.31.0",
+  "engines": {
+    "node": ">=24.15.0 <25",
+    "pnpm": "12.31.0"
+  },
+  "scripts": {
+    "dev": "pnpm --filter @mercato/admin dev",
+    "dev:fake": "pnpm --filter @mercato/admin dev:fake",
+    "generate:api": "pnpm --filter @mercato/api-client generate",
+    "check:api": "pnpm --filter @mercato/api-client check:generated",
+    "lint": "eslint . --max-warnings 0",
+    "typecheck": "pnpm -r typecheck",
+    "test": "pnpm -r test",
+    "build": "pnpm -r build"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "eslint": "^10.17.0",
+    "eslint-plugin-react-hooks": "^7.1.1",
+    "eslint-plugin-react-refresh": "^0.5.8",
+    "globals": "^17.15.1",
+    "typescript": "~5.9.3",
+    "typescript-eslint": "^8.79.0"
+  }
+}

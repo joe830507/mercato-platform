@@ -1,0 +1,21 @@
+{
+  "name": "@mercato/api-client",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "generate": "openapi-typescript ../../../docs/api/iam-openapi.yaml -o src/generated/iam.ts",
+    "check:generated": "openapi-typescript ../../../docs/api/iam-openapi.yaml -o src/generated/iam.ts --check",
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "openapi-fetch": "^0.17.0"
+  },
+  "devDependencies": {
+    "openapi-typescript": "^7.13.0",
+    "typescript": "~5.9.3"
+  }
+}
