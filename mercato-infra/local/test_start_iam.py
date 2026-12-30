@@ -13,6 +13,7 @@ class LocalIamTest(unittest.TestCase):
         for change in (
             patch("sys.stdout", self.output), patch("sys.stderr", self.output),
             patch.dict(os.environ, {"JAVA_HOME": os.getcwd(), "KEYCLOAK_ADMIN_PASSWORD": "private-admin",
+                                    "MERCATO_DB_PASSWORD": "private-db",
                                     "SPRING_APPLICATION_JSON": "private-config", "JAVA_TOOL_OPTIONS": "private-jvm"},
                        clear=True),
             patch.object(launcher.Path, "is_file", return_value=True),
@@ -35,10 +36,12 @@ class LocalIamTest(unittest.TestCase):
         first, second = run.call_args_list
         for call in (first, second):
             self.assertNotIn("private-", str(call.args))
-            self.assertEqual(call.kwargs["stdout"], subprocess.DEVNULL)
-            self.assertEqual(call.kwargs["stderr"], subprocess.DEVNULL)
+            self.assertIsNone(call.kwargs.get("stdout"))
+            self.assertIsNone(call.kwargs.get("stderr"))
+            self.assertFalse(call.kwargs.get("capture_output"))
             self.assertTrue(call.kwargs["check"])
-            self.assertFalse(set(call.kwargs["env"]) & set(os.environ))
+            self.assertEqual(set(call.kwargs["env"]) & set(os.environ), {"MERCATO_DB_PASSWORD"})
+            self.assertEqual(call.kwargs["env"]["MERCATO_DB_PASSWORD"], "private-db")
         env = first.kwargs["env"]
         self.assertEqual(env["MERCATO_STAFF_IMPORT_ENABLED"], "true")
         self.assertEqual(set(env) & credentials.return_value.keys(), {"MERCATO_STAFF_IAM_SYNC_SECRET"})
@@ -49,9 +52,34 @@ class LocalIamTest(unittest.TestCase):
             self.assertEqual(env[f"MERCATO_IAM_{feature}_ENABLED"], "true")
         self.assertTrue(credentials.return_value.items() <= env.items())
         run.reset_mock()
-        run.side_effect = RuntimeError("private-diagnostic")
+        run.side_effect = subprocess.CalledProcessError(1, "private-diagnostic")
         self.assertEqual(launcher.run(), 1)
         run.assert_called_once()
+        self.assertIn("Failed during staff import", self.output.getvalue())
+
+    def test_prerequisite_hints(self):
+        with patch.dict(os.environ, {"JAVA_HOME": ""}):
+            self.assertEqual(launcher.run(), 1)
+            self.assertIn("JAVA_HOME", self.output.getvalue())
+        with patch.object(launcher.Path, "is_file", side_effect=[True, False]):
+            self.assertEqual(launcher.run(), 1)
+            self.assertIn("./mvnw -DskipTests package", self.output.getvalue())
+
+    @patch("start_iam.subprocess.run")
+    @patch("start_iam.http.client.HTTPConnection")
+    def test_keycloak_hints(self, connection, run):
+        client = connection.return_value
+        client.request.side_effect = ConnectionRefusedError("private-details")
+        self.assertEqual(launcher.run(), 1)
+        self.assertIn("Cannot reach local Keycloak", self.output.getvalue())
+        client.request.side_effect = None
+        client.getresponse.return_value.status = 401
+        self.assertEqual(launcher.run(), 1)
+        self.assertIn("administrator login failed", self.output.getvalue())
+        with patch("start_iam.request", side_effect=[{"access_token": "private-token"}, []]):
+            self.assertEqual(launcher.run(), 1)
+            self.assertIn("Missing client mercato-iam-sync in mercato-staff", self.output.getvalue())
+        run.assert_not_called()
 
     @patch("start_iam.subprocess.run")
     @patch("start_iam.http.client.HTTPConnection")
@@ -62,9 +90,12 @@ class LocalIamTest(unittest.TestCase):
                            ("SPRING_DATA_REDIS_HOST", "example.invalid")):
             with patch.dict(os.environ, {key: value}):
                 self.assertEqual(launcher.run(), 1)
+                self.assertIn(key, self.output.getvalue().splitlines()[-1])
+                self.assertNotIn(value, self.output.getvalue())
         connection.assert_not_called()
         connection.return_value.getresponse.return_value.status = 307
         self.assertEqual(launcher.run(), 1)
         connection.assert_called_once_with("127.0.0.1", 8180, timeout=10)
         connection.return_value.request.assert_called_once()
+        self.assertIn("redirect refused", self.output.getvalue())
         run.assert_not_called()

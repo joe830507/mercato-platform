@@ -10,17 +10,39 @@ Mailpit can follow action links. Use synthetic addresses only.
 Use only a trusted workstation with disposable local data. For a 26.1 installation,
 read the upgrade section first. For existing 26.8.4 realms check PKCE below,
 service accounts, event settings and the staff profile before starting.
-Have the local Compose postgres, redis and keycloak services healthy
-(`docker compose ps`, or `docker compose up -d --wait postgres redis keycloak`
-for a fresh setup). Use the default database name and set JAVA_HOME to an
-absolute JDK 25 path. Build once and after backend changes from mercato-core
-with `./mvnw -DskipTests package` (Windows PowerShell `.\mvnw.cmd -DskipTests package`).
+Start with Docker running, Compose v2 with `--wait`, Python 3.9+ and JAVA_HOME
+set to an absolute JDK 25 path. Use the default database name. The Maven wrapper
+needs network access for its first download. These steps work independently of
+the frontend.
 
-From mercato-infra/local run on Windows, macOS or Linux with Python 3.9+:
+1. From the repository root start the three required services and check that
+   each reports healthy. A fresh Keycloak imports both realm templates.
 
-```sh
-python -I start_iam.py
-```
+   ```sh
+   cd mercato-infra/local
+   docker compose up -d --wait postgres redis keycloak
+   docker compose ps
+   ```
+
+2. Build the executable application once and after backend changes. In PowerShell
+   use `.\mvnw.cmd -DskipTests package` for the second command.
+
+   ```sh
+   cd ../../mercato-core
+   ./mvnw -DskipTests package
+   ```
+
+3. Start the import and backend in the same terminal. Use `python3` if that
+   is the name of your Python 3 interpreter.
+
+   ```sh
+   cd ../mercato-infra/local
+   python -I start_iam.py
+   ```
+
+4. Wait for the staff import summary and application startup. Open
+   http://127.0.0.1:8080/actuator/health in a browser and check for HTTP 200
+   with `"status":"UP"`. Keep the terminal open. Stop with Ctrl+C.
 
 The launcher takes no arguments. It uses the local Compose defaults. If changed,
 provide KEYCLOAK_PORT, POSTGRES_PORT, REDIS_PORT, SERVER_PORT (default 8080),
@@ -37,12 +59,33 @@ Only the staff sync secret goes to the non-web import with outbox relay off.
 Existing accounts are left alone. A failed lookup or import stops the launch.
 On success the foreground backend receives all four secrets via its environment,
 uses database authorization and enables the admin API, sync and event pull.
-Check http://127.0.0.1:8080/actuator/health for readiness. Stop with Ctrl+C.
-Child stdout and stderr are discarded, including import difference warnings.
-Use the manual import below for reconciliation. Standard local OTLP destinations
+Both Java processes inherit terminal stdout and stderr. Review any import
+difference warnings before reconciling accounts (see manual import below).
+Keep terminal logs private. Standard local OTLP destinations
 remain on localhost. Protect process environments from other users and debuggers.
 This command does not manage containers or volumes. Run launcher tests with
 `python -B -m unittest test_start_iam`.
+
+### First admin sign-in after F1 and Auth integration
+
+The frontend dependencies, install and start commands, entry URL and implemented
+screens are pending F1 and Auth integration. The localhost URLs in the PKCE
+table are registered callbacks. They do not start a login. The following is
+the expected flow from [UI-S01](../../docs/iam/ui-spec.md), pending browser
+verification with the frontend.
+
+1. With the backend healthy, start the admin frontend and open the entry point
+   supplied by that integration. It should take you to the Keycloak staff login.
+2. On a fresh local realm use `admin-local-dev` (SUPER_ADMIN) or
+   `operator-local-dev` (OPS_ADMIN). Find the matching user's password under
+   `credentials` in [the staff template](keycloak/mercato-staff-realm.json).
+   Existing realms retain their current credentials.
+3. On first sign-in, scan the setup QR code with an authenticator and submit
+   the current TOTP to finish enrollment. Keep the QR code and setup key private.
+   Subsequent fresh logins require the current code after the password.
+4. After successful TOTP, expect a return to the signed-in admin home when
+   the UI is integrated. Until then the local OIDC check below can verify
+   successful code exchange without an admin home or displaying tokens.
 
 ## Require S256 on both public clients
 
