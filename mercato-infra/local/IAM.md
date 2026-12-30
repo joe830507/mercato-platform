@@ -230,10 +230,53 @@ SELECT realm_type, stream, pulled_until, last_success_at, lease_until FROM merca
 | mercato_iam_login_failed_total, mercato_iam_account_locked_total | Per realm, about 30 seconds late |
 | LOGIN_FAILED | One log line per failed login with its IP address. Failures without an existing account appear only here |
 
-The application sends these metrics over OTLP, so the alerts belong to the collector's rules. The local
-Prometheus below only scrapes Keycloak.
+To turn off the event pull, set its switch to false. Turned on again within seven days it catches up without a gap.
 
-To turn it off, set the switch to false. Turned on again within seven days it catches up without a gap.
+## Local Grafana alerts
+
+The host application pushes cumulative OTLP metrics every 15 seconds to
+`http://localhost:4318/v1/metrics` (override `MERCATO_OTLP_METRICS_ENDPOINT` when changing the port).
+The LGTM collector forwards these to **its own** Prometheus. In Grafana on port 3000 select
+Explore → Prometheus (UID `prometheus`) or Alerting → Alert rules → Mercato IAM.
+The separate host port 9090 belongs to `iam-prometheus`. It scrapes Keycloak only and owns the
+existing lockout and scrape alerts. Do not add the application lockout counter to that total.
+
+Check `mercato_iam_started_seconds{job="mercato-core"}` for one series per live process.
+The resource `service.instance.id` becomes `instance`, a new UUID on every JVM launch.
+Keep clocks synchronized and the default service name. Run one environment per local stack.
+The gauge value is the IAM monitor start time in Unix seconds. Its `sync` and `pull` tags
+reflect the independent Spring switches above (both default false). No Compose profile is required.
+After two minutes without any heartbeat expect a Warning, including when running only infrastructure.
+With a heartbeat, each enabled instance must export its sync age and/or four realm × stream
+series for **each** of pull lag, gaps and settings within the last two minutes. Missing series
+raise a Warning. Disabled workers need no samples. A missing replica cannot be inferred from
+the remaining heartbeats alone. Check deployment replica counts separately.
+
+[Provisioned rules](grafana/iam.yaml) run every minute. Sync age above 120 seconds warns and
+above 300 is Critical. Pull lag above 600 seconds warns and above 86400 is Critical
+(Henry's proposed escalation, pending validation). Only the highest applicable level fires.
+Gap, settings mismatch, sensitive-field removal and audit-write failure each fire Critical on
+any increase in five minutes. Ten successful suspensions/disables in ten minutes are Critical.
+See [window and crash semantics](../../docs/iam/operations-baseline.md#iam-otlp).
+
+Only local SMTP `mailpit:1025` is configured. Open Mailpit on port 8025 and look for FIRING
+and RESOLVED messages to `iam@example.invalid`. No production recipient is configured.
+The owner must approve and test the production route before deployment.
+
+From `mercato-infra/local`, with Python 3 and Docker Compose v2:
+
+```sh
+docker compose config --quiet
+python3 grafana/test_rules.py
+python3 grafana/rehearse.py
+```
+
+The first script runs promtool against the provisioned PromQL. The second uses a unique
+Compose project, random loopback ports and only fresh LGTM and Mailpit containers. It sends
+representative OTLP JSON every 15 seconds for about six minutes. A 301-second backlog and
+a first sample of one blocked field must each produce exactly one FIRING and one RESOLVED
+message, including after a second idle instance joins. The script removes its own project on exit.
+This tests metrics transport and local delivery, not real IAM transactions or on-call paging.
 
 ## Browser and monitoring checks
 

@@ -1,6 +1,6 @@
 # IAM 維運與告警基線
 
-適用於值班 SRE、IAM 後端與資安應變人員。以 #24 合併提交 `4d901184` 的本機部署為現況，以下告警與處置流程供 P0 建置、演練及驗收。需求對應見 [IAM PRD / SRS](prd-srs.md)；升級、入口限流與撤銷同步採用 [PR #28 第十一節 Dennis 交棒規格](https://github.com/joe830507/mercato-platform/blob/01d2e4b/docs/design/iam.md)。
+適用於值班 SRE、IAM 後端與資安應變人員。原始基線為 #24 合併提交 `4d901184`，下表保留當時的部署差距。現行本機告警以 [IAM OTLP](#iam-otlp) 為準。需求見 [IAM PRD / SRS](prd-srs.md) 與[系統設計](../design/iam.md)。
 
 ## 部署關係與實作邊界
 
@@ -18,9 +18,11 @@ flowchart LR
     E["邊緣／Redis 限流"] -.-> F
     A -.->|狀態異動、審計防洩漏| F
     F -.->|安全計數與事件碼| O["OTel Collector"]
-    A -->|OTLP 端點設定| O
-    O --> L["LGTM：Loki 日誌、Mimir 指標、Tempo 追蹤"]
-    L -.-> G["Grafana 告警規則"]
+    A -->|OTLP HTTP 每 15 秒| O
+    O --> L["LGTM 內建 Prometheus"]
+    L --> G["Grafana 告警規則"]
+    KC -->|管理埠 9000| P["獨立 iam-prometheus"]
+    G --> M["本機 Mailpit"]
     G -.-> N["值班與資安通知"]
 ```
 
@@ -40,6 +42,27 @@ flowchart LR
 ## 登入入口防護（D1，待建置）
 
 入口層依可信來源 IP 計數，登入（含驗證碼）、註冊與忘記密碼的表單送出共用同一額度，成功與失敗均計一次。起始額度為單一 IP 每 5 分鐘 20 次，第 21 次回 429。開頁、靜態檔、換發 Token 及點選重寄驗證信連結均不計入；重寄驗證信只受每帳號 60 秒冷卻限制。驗收時以同一 IP 混合送出三類表單，穿插上述排除項目，確認第 21 次表單送出才觸發入口限流。共用辦公室 NAT 會讓多位員工共用額度，上線前應以尖峰多人登入驗證誤限流比例，再依觀測調校。Keycloak 另按帳號連續密碼錯誤 5 次鎖定 15 分鐘。
+
+## IAM OTLP
+
+本機使用 [Grafana 管理的 12 條規則](../../mercato-infra/local/grafana/iam.yaml)，每分鐘評估一次。Collector 僅轉送，Grafana 查詢 LGTM 內建 Prometheus。各環境使用獨立資料庫。通知限 Mailpit 的 `iam@example.invalid`，依規則與 realm、stream 分組，解除時寄信，持續異常每 4 小時提醒。正式接點及下節的分級路由由 owner 於部署前決定並驗證。
+
+| 訊號 | 判斷及值班處理 |
+| --- | --- |
+| `mercato_iam_keycloak_sync_oldest_pending_seconds` | 取各實例最近兩分鐘內的最新值再取最大。以未完成工作的最早 `pending_since` 計算，>120 且 ≤300 秒 Warning，>300 秒 Critical。查工作表、租約、Keycloak 可用性與權限，勿重設等待起點。 |
+| `mercato_iam_event_pull_lag_seconds` | 同樣取最大，按 realm、stream 分組。自上次完整成功或尚未成功時自啟動起算，>600 且 ≤86400 秒 Warning，>86400 秒 Critical（Henry 建議值，待驗證）。查游標、讀取權限與排程，兩級互斥。 |
+| `mercato_iam_event_pull_gap_total`、`mercato_iam_event_settings_mismatch_total` | 分別按 realm、stream 看 5 分鐘增量，>0 各發 Critical。缺口須查七日保存期限與每日補漏，設定需比對兩個 Realm 的事件類型、保存期限與管理事件開關。 |
+| `mercato_iam_sensitive_field_blocked_total`、`mercato_audit_write_failed_total` | 分別看全站 5 分鐘增量，>0 各發 Critical。前者計移除欄位數，後者查審計寫入失敗及交易結果。 |
+| `mercato_iam_account_status_changed_total` | 只合計已提交的 `ACCOUNT_SUSPEND` 和 `ACCOUNT_DISABLE`，依既定 10 分鐘 ≥10 筆 Critical。每程序、每動作用末值減窗口起點前兩分鐘內最近值，缺基準時用窗內最小值，新程序以零為基準，避免外推把 9 筆放大成 10 筆。 |
+| `mercato_iam_started_seconds` | 兩分鐘無應用心跳 Warning。依每程序的 sync、pull 布林標籤判定預期訊號，啟用卻缺同步年齡或拉取三種指標任一缺四組 realm × stream 中的一組，分別 Warning。預設皆關，停用不報缺流。查 OTLP 匯出、Collector、時鐘及部署實例數。 |
+
+**計數與限制。** Micrometer 在註冊時建立 counter，第一次匯出可能已大於零。每個 JVM 啟動都以新的 `service.instance.id` 區分累計序列。五分鐘規則先逐序列判斷，程序在窗口內啟動時採窗口最大值，否則用 `increase` 處理可見的 reset，再跨實例合計。兩條分支用集合聯集擇一，告警身分不含 instance。舊實例的正值不會因新實例加入重算。匯出長時間中斷且缺少基準可能漏報，部署不得重用程序 ID。門檻按取樣判斷，另計匯出與評估延遲。
+
+若程序在匯出前當機，敏感欄位攔截與每日補漏的告警線索可能只剩 `AUDIT_SENSITIVE_FIELD_BLOCKED`、`AUDIT_EVENT_MISSED` 的本機 ERROR，沒有持久計數補償或日誌送達保證。設定仍不符會在下次拉取重計。逾保存期的 `AUDIT_EVENT_GAP` 可由未推進的游標重計，若缺口紀錄與游標已提交則不會自動重播，須核對持久審計紀錄。兩類缺口共用一個 counter。
+
+**範圍。** 全站鎖定由獨立 Prometheus 的 `MercatoAccountLockouts` 負責，勿與回補計數相加。現有認證失敗計數無法區分 JWKS 不可用，未實作該規則。單一 IP 及未核准角色異動不在本次範圍。若日後引入 #21 的審計寫入告警，先移除重疊規則並驗證路由。
+
+[隔離驗收步驟](../../mercato-infra/local/IAM.md#local-grafana-alerts)涵蓋實際 PromQL 的門檻、重啟、跨程序及缺流，並以合成 OTLP 驗證 Grafana 到 Mailpit 的觸發與解除。正式上線仍需驗證真實業務事件與值班接點。
 
 ## 告警與演練（IAM-NFR-005）
 

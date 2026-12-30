@@ -1,0 +1,501 @@
+apiVersion: 1
+contactPoints:
+  - orgId: 1
+    name: iam-mailpit
+    receivers:
+      - uid: iam-mailpit
+        type: email
+        disableResolveMessage: false
+        settings:
+          addresses: iam@example.invalid
+groups:
+  - orgId: 1
+    name: IAM
+    folder: Mercato IAM
+    interval: 1m
+    rules:
+      - uid: iam-sync-warning
+        title: IAM sync warning
+        condition: B
+        for: 0s
+        noDataState: OK
+        execErrState: Error
+        labels: {severity: warning}
+        annotations:
+          summary: "sync age above 120 seconds"
+        notification_settings:
+          receiver: iam-mailpit
+          group_by: [grafana_folder, alertname, realm, stream]
+          group_wait: 5s
+          group_interval: 30s
+          repeat_interval: 4h
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            relativeTimeRange: {from: 600, to: 0}
+            model:
+              refId: A
+              instant: true
+              range: false
+              expr: |
+                (max (last_over_time(mercato_iam_keycloak_sync_oldest_pending_seconds{job="mercato-core",instance!=""}[2m])) > bool 120)
+                * (max (last_over_time(mercato_iam_keycloak_sync_oldest_pending_seconds{job="mercato-core",instance!=""}[2m])) <= bool 300)
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: {type: gt, params: [0]}
+                  operator: {type: and}
+                  reducer: {type: last}
+                  query: {params: [B]}
+                  type: query
+      - uid: iam-sync-critical
+        title: IAM sync critical
+        condition: B
+        for: 0s
+        noDataState: OK
+        execErrState: Error
+        labels: {severity: critical}
+        annotations:
+          summary: "sync age above 300 seconds"
+        notification_settings:
+          receiver: iam-mailpit
+          group_by: [grafana_folder, alertname, realm, stream]
+          group_wait: 5s
+          group_interval: 30s
+          repeat_interval: 4h
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            relativeTimeRange: {from: 600, to: 0}
+            model:
+              refId: A
+              instant: true
+              range: false
+              expr: |
+                max (last_over_time(mercato_iam_keycloak_sync_oldest_pending_seconds{job="mercato-core",instance!=""}[2m])) > bool 300
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: {type: gt, params: [0]}
+                  operator: {type: and}
+                  reducer: {type: last}
+                  query: {params: [B]}
+                  type: query
+      - uid: iam-pull-warning
+        title: IAM pull warning
+        condition: B
+        for: 0s
+        noDataState: OK
+        execErrState: Error
+        labels: {severity: warning}
+        annotations:
+          summary: "pull age above 600 seconds"
+        notification_settings:
+          receiver: iam-mailpit
+          group_by: [grafana_folder, alertname, realm, stream]
+          group_wait: 5s
+          group_interval: 30s
+          repeat_interval: 4h
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            relativeTimeRange: {from: 600, to: 0}
+            model:
+              refId: A
+              instant: true
+              range: false
+              expr: |
+                (max by (realm, stream) (last_over_time(mercato_iam_event_pull_lag_seconds{job="mercato-core",instance!=""}[2m])) > bool 600)
+                * (max by (realm, stream) (last_over_time(mercato_iam_event_pull_lag_seconds{job="mercato-core",instance!=""}[2m])) <= bool 86400)
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: {type: gt, params: [0]}
+                  operator: {type: and}
+                  reducer: {type: last}
+                  query: {params: [B]}
+                  type: query
+      - uid: iam-pull-critical
+        title: IAM pull critical
+        condition: B
+        for: 0s
+        noDataState: OK
+        execErrState: Error
+        labels: {severity: critical}
+        annotations:
+          summary: "pull age above 86400 seconds"
+        notification_settings:
+          receiver: iam-mailpit
+          group_by: [grafana_folder, alertname, realm, stream]
+          group_wait: 5s
+          group_interval: 30s
+          repeat_interval: 4h
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            relativeTimeRange: {from: 600, to: 0}
+            model:
+              refId: A
+              instant: true
+              range: false
+              expr: |
+                max by (realm, stream) (last_over_time(mercato_iam_event_pull_lag_seconds{job="mercato-core",instance!=""}[2m])) > bool 86400
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: {type: gt, params: [0]}
+                  operator: {type: and}
+                  reducer: {type: last}
+                  query: {params: [B]}
+                  type: query
+      - uid: iam-event-gap
+        title: IAM event gap
+        condition: B
+        for: 0s
+        noDataState: OK
+        execErrState: Error
+        labels: {severity: critical}
+        annotations:
+          summary: "Keycloak events expired or recovered by reconciliation"
+        notification_settings:
+          receiver: iam-mailpit
+          group_by: [grafana_folder, alertname, realm, stream]
+          group_wait: 5s
+          group_interval: 30s
+          repeat_interval: 4h
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            relativeTimeRange: {from: 600, to: 0}
+            model:
+              refId: A
+              instant: true
+              range: false
+              expr: |
+                sum by (realm, stream) (
+                  (max_over_time(mercato_iam_event_pull_gap_total{job="mercato-core",instance!=""}[5m])
+                    and on(instance) (last_over_time(mercato_iam_started_seconds{job="mercato-core",instance!=""}[5m]) > time() - 300))
+                  or increase(mercato_iam_event_pull_gap_total{job="mercato-core",instance!=""}[5m])
+                )
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: {type: gt, params: [0]}
+                  operator: {type: and}
+                  reducer: {type: last}
+                  query: {params: [B]}
+                  type: query
+      - uid: iam-settings
+        title: IAM settings
+        condition: B
+        for: 0s
+        noDataState: OK
+        execErrState: Error
+        labels: {severity: critical}
+        annotations:
+          summary: "Keycloak event settings mismatch"
+        notification_settings:
+          receiver: iam-mailpit
+          group_by: [grafana_folder, alertname, realm, stream]
+          group_wait: 5s
+          group_interval: 30s
+          repeat_interval: 4h
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            relativeTimeRange: {from: 600, to: 0}
+            model:
+              refId: A
+              instant: true
+              range: false
+              expr: |
+                sum by (realm, stream) (
+                  (max_over_time(mercato_iam_event_settings_mismatch_total{job="mercato-core",instance!=""}[5m])
+                    and on(instance) (last_over_time(mercato_iam_started_seconds{job="mercato-core",instance!=""}[5m]) > time() - 300))
+                  or increase(mercato_iam_event_settings_mismatch_total{job="mercato-core",instance!=""}[5m])
+                )
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: {type: gt, params: [0]}
+                  operator: {type: and}
+                  reducer: {type: last}
+                  query: {params: [B]}
+                  type: query
+      - uid: iam-sensitive
+        title: IAM sensitive
+        condition: B
+        for: 0s
+        noDataState: OK
+        execErrState: Error
+        labels: {severity: critical}
+        annotations:
+          summary: "Sensitive audit fields removed"
+        notification_settings:
+          receiver: iam-mailpit
+          group_by: [grafana_folder, alertname, realm, stream]
+          group_wait: 5s
+          group_interval: 30s
+          repeat_interval: 4h
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            relativeTimeRange: {from: 600, to: 0}
+            model:
+              refId: A
+              instant: true
+              range: false
+              expr: |
+                sum (
+                  (max_over_time(mercato_iam_sensitive_field_blocked_total{job="mercato-core",instance!=""}[5m])
+                    and on(instance) (last_over_time(mercato_iam_started_seconds{job="mercato-core",instance!=""}[5m]) > time() - 300))
+                  or increase(mercato_iam_sensitive_field_blocked_total{job="mercato-core",instance!=""}[5m])
+                )
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: {type: gt, params: [0]}
+                  operator: {type: and}
+                  reducer: {type: last}
+                  query: {params: [B]}
+                  type: query
+      - uid: iam-audit-write
+        title: IAM audit write
+        condition: B
+        for: 0s
+        noDataState: OK
+        execErrState: Error
+        labels: {severity: critical}
+        annotations:
+          summary: "Audit write failed"
+        notification_settings:
+          receiver: iam-mailpit
+          group_by: [grafana_folder, alertname, realm, stream]
+          group_wait: 5s
+          group_interval: 30s
+          repeat_interval: 4h
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            relativeTimeRange: {from: 600, to: 0}
+            model:
+              refId: A
+              instant: true
+              range: false
+              expr: |
+                sum (
+                  (max_over_time(mercato_audit_write_failed_total{job="mercato-core",instance!=""}[5m])
+                    and on(instance) (last_over_time(mercato_iam_started_seconds{job="mercato-core",instance!=""}[5m]) > time() - 300))
+                  or increase(mercato_audit_write_failed_total{job="mercato-core",instance!=""}[5m])
+                )
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: {type: gt, params: [0]}
+                  operator: {type: and}
+                  reducer: {type: last}
+                  query: {params: [B]}
+                  type: query
+      - uid: iam-suspensions
+        title: IAM suspensions
+        condition: B
+        for: 0s
+        noDataState: OK
+        execErrState: Error
+        labels: {severity: critical}
+        annotations:
+          summary: "At least ten suspensions or disables in ten minutes"
+        notification_settings:
+          receiver: iam-mailpit
+          group_by: [grafana_folder, alertname, realm, stream]
+          group_wait: 5s
+          group_interval: 30s
+          repeat_interval: 4h
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            relativeTimeRange: {from: 600, to: 0}
+            model:
+              refId: A
+              instant: true
+              range: false
+              expr: |
+                sum(
+                  last_over_time(mercato_iam_account_status_changed_total{job="mercato-core",instance!="",action=~"ACCOUNT_SUSPEND|ACCOUNT_DISABLE"}[10m])
+                  -
+                  (
+                    (0 * last_over_time(mercato_iam_account_status_changed_total{job="mercato-core",instance!="",action=~"ACCOUNT_SUSPEND|ACCOUNT_DISABLE"}[10m])
+                      and on(instance) (last_over_time(mercato_iam_started_seconds{job="mercato-core",instance!=""}[10m]) > time() - 600))
+                    or last_over_time(mercato_iam_account_status_changed_total{job="mercato-core",instance!="",action=~"ACCOUNT_SUSPEND|ACCOUNT_DISABLE"}[2m] offset 10m)
+                    or min_over_time(mercato_iam_account_status_changed_total{job="mercato-core",instance!="",action=~"ACCOUNT_SUSPEND|ACCOUNT_DISABLE"}[10m])
+                  )
+                ) >= bool 10
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: {type: gt, params: [0]}
+                  operator: {type: and}
+                  reducer: {type: last}
+                  query: {params: [B]}
+                  type: query
+      - uid: iam-metrics-missing
+        title: IAM metrics missing
+        condition: B
+        for: 0s
+        noDataState: OK
+        execErrState: Error
+        labels: {severity: warning}
+        annotations:
+          summary: "No application heartbeat in two minutes"
+        notification_settings:
+          receiver: iam-mailpit
+          group_by: [grafana_folder, alertname, realm, stream]
+          group_wait: 5s
+          group_interval: 30s
+          repeat_interval: 4h
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            relativeTimeRange: {from: 600, to: 0}
+            model:
+              refId: A
+              instant: true
+              range: false
+              expr: |
+                sum(absent_over_time(mercato_iam_started_seconds{job="mercato-core",instance!=""}[2m])) or vector(0)
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: {type: gt, params: [0]}
+                  operator: {type: and}
+                  reducer: {type: last}
+                  query: {params: [B]}
+                  type: query
+      - uid: iam-sync-missing
+        title: IAM sync missing
+        condition: B
+        for: 0s
+        noDataState: OK
+        execErrState: Error
+        labels: {severity: warning}
+        annotations:
+          summary: "Missing metrics for enabled sync"
+        notification_settings:
+          receiver: iam-mailpit
+          group_by: [grafana_folder, alertname, realm, stream]
+          group_wait: 5s
+          group_interval: 30s
+          repeat_interval: 4h
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            relativeTimeRange: {from: 600, to: 0}
+            model:
+              refId: A
+              instant: true
+              range: false
+              expr: |
+                count(
+                  present_over_time(mercato_iam_started_seconds{job="mercato-core",instance!="",sync="true"}[2m])
+                  unless on(instance) (
+                  (count by(instance) (present_over_time(mercato_iam_keycloak_sync_oldest_pending_seconds{job="mercato-core",instance!=""}[2m])) == 1)
+                  )
+                ) or vector(0)
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: {type: gt, params: [0]}
+                  operator: {type: and}
+                  reducer: {type: last}
+                  query: {params: [B]}
+                  type: query
+      - uid: iam-pull-missing
+        title: IAM pull missing
+        condition: B
+        for: 0s
+        noDataState: OK
+        execErrState: Error
+        labels: {severity: warning}
+        annotations:
+          summary: "Missing metrics for enabled pull"
+        notification_settings:
+          receiver: iam-mailpit
+          group_by: [grafana_folder, alertname, realm, stream]
+          group_wait: 5s
+          group_interval: 30s
+          repeat_interval: 4h
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            relativeTimeRange: {from: 600, to: 0}
+            model:
+              refId: A
+              instant: true
+              range: false
+              expr: |
+                count(
+                  present_over_time(mercato_iam_started_seconds{job="mercato-core",instance!="",pull="true"}[2m])
+                  unless on(instance) (
+                  (count by(instance) (present_over_time(mercato_iam_event_pull_lag_seconds{job="mercato-core",instance!="",realm=~"mercato-buyer|mercato-staff",stream=~"USER|ADMIN"}[2m])) == 4)
+                  and
+                  (count by(instance) (present_over_time(mercato_iam_event_pull_gap_total{job="mercato-core",instance!="",realm=~"mercato-buyer|mercato-staff",stream=~"USER|ADMIN"}[2m])) == 4)
+                  and
+                  (count by(instance) (present_over_time(mercato_iam_event_settings_mismatch_total{job="mercato-core",instance!="",realm=~"mercato-buyer|mercato-staff",stream=~"USER|ADMIN"}[2m])) == 4)
+                  )
+                ) or vector(0)
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: {type: gt, params: [0]}
+                  operator: {type: and}
+                  reducer: {type: last}
+                  query: {params: [B]}
+                  type: query
