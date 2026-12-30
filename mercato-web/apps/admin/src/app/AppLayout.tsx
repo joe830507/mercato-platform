@@ -1,8 +1,13 @@
-import { Alert, AppShell, Button, Group, NavLink, Skeleton, Stack, Text } from '@mantine/core';
+import { AppShell, Button, Group, NavLink, Skeleton, Stack, Text } from '@mantine/core';
 import { Link, Outlet, useLocation } from 'react-router';
 
-import { useCurrentStaff } from '../auth/currentStaff';
+import { useAuth } from '../auth/authContext';
+import { useCurrentStaff, type CurrentStaff } from '../auth/currentStaff';
+import { ApiErrorAlert } from '../shared/ApiErrorAlert';
+import { ApiError } from '../shared/apiError';
+import { ErrorPage } from '../shared/ErrorPage';
 import { pages } from './pages';
+import { UserMenu } from './UserMenu';
 
 export function AppLayout() {
   const current = useCurrentStaff();
@@ -16,7 +21,10 @@ export function AppLayout() {
             mercato 後台
           </Text>
           {current.status === 'ready' && (
-            <Text size="sm">{current.staff.displayName ?? '（未設定姓名）'}</Text>
+            <UserMenu
+              name={current.staff.displayName ?? '（未設定姓名）'}
+              canRevoke={current.can('iam:self:revoke_sessions')}
+            />
           )}
         </Group>
       </AppShell.Header>
@@ -38,16 +46,32 @@ export function AppLayout() {
       </AppShell.Navbar>
       <AppShell.Main>
         {current.status === 'loading' && <Skeleton height={160} aria-label="載入中" />}
-        {current.status === 'error' && (
-          <Alert color="red">
-            <Stack align="flex-start">
-              <Text>無法載入你的權限。</Text>
-              <Button onClick={current.retry}>重試</Button>
-            </Stack>
-          </Alert>
-        )}
+        {current.status === 'error' && <LoadFailure current={current} />}
         {current.status === 'ready' && <Outlet />}
       </AppShell.Main>
     </AppShell>
+  );
+}
+
+function LoadFailure({ current }: { current: Extract<CurrentStaff, { status: 'error' }> }) {
+  const { logout } = useAuth();
+  const logoutButton = (
+    <Button variant="default" onClick={() => void logout()}>
+      登出
+    </Button>
+  );
+
+  if (current.error instanceof ApiError && current.error.code === 'FORBIDDEN') {
+    return <ErrorPage title="你的帳號尚未取得後台權限，請聯絡管理員。">{logoutButton}</ErrorPage>;
+  }
+  return (
+    <Stack align="flex-start">
+      <Text>無法載入你的權限。</Text>
+      {current.error !== undefined && <ApiErrorAlert error={current.error} />}
+      <Group>
+        <Button onClick={current.retry}>重試</Button>
+        {logoutButton}
+      </Group>
+    </Stack>
   );
 }

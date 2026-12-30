@@ -8,6 +8,7 @@ import { fakeStaff } from '../test/fakeStaff';
 import { renderApp } from '../test/renderApp';
 import { server } from '../test/server';
 import { ApiCurrentStaffProvider } from './ApiCurrentStaffProvider';
+import { useCurrentStaff } from './currentStaff';
 
 function open() {
   let queryClient: QueryClient | undefined;
@@ -74,5 +75,52 @@ describe('ApiCurrentStaffProvider', () => {
     expect(heading).toBeInTheDocument();
     expect(screen.queryByText('無法載入你的權限。')).not.toBeInTheDocument();
     expect(screen.getByRole('link', { name: '角色權限' })).toBeInTheDocument();
+  });
+
+  it('refetch() 重讀 /admin/me 並更新權限', async () => {
+    server.use(
+      http.get('*/api/v1/admin/me', () => HttpResponse.json(fakeStaff()), { once: true }),
+      http.get('*/api/v1/admin/me', () =>
+        HttpResponse.json(fakeStaff({ permissions: ['iam:role:read'] })),
+      ),
+    );
+    function Refetch() {
+      const current = useCurrentStaff();
+      return current.status === 'ready' && <button onClick={current.refetch}>重讀權限</button>;
+    }
+    renderApp('/accounts', (children) => (
+      <ApiCurrentStaffProvider>
+        <Refetch />
+        {children}
+      </ApiCurrentStaffProvider>
+    ));
+
+    await userEvent.click(await screen.findByRole('button', { name: '重讀權限' }));
+
+    expect(await screen.findByText('你沒有權限檢視這個頁面。')).toBeInTheDocument();
+  });
+
+  it('重讀收到 403 FORBIDDEN 時不沿用舊權限，之後斷線也一樣', async () => {
+    server.use(
+      http.get('*/api/v1/admin/me', () => HttpResponse.json(fakeStaff()), { once: true }),
+      http.get('*/api/v1/admin/me', () => HttpResponse.json({ code: 'FORBIDDEN' }, { status: 403 }), {
+        once: true,
+      }),
+      http.get('*/api/v1/admin/me', () => HttpResponse.error()),
+    );
+    const { queryClient } = open();
+    await screen.findByRole('heading', { name: '帳號管理' });
+    const reread = () =>
+      act(async () => {
+        await queryClient().refetchQueries({ queryKey: ['admin', 'me'] });
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      await reread();
+      expect(screen.getByText('你的帳號尚未取得後台權限，請聯絡管理員。')).toBeInTheDocument();
+      expect(screen.queryByRole('heading', { name: '帳號管理' })).not.toBeInTheDocument();
+      expect(screen.queryByRole('link', { name: '角色權限' })).not.toBeInTheDocument();
+    }
   });
 });

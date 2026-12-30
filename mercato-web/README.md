@@ -7,7 +7,7 @@ mercato 的前端工作區（pnpm workspace）。技術選型與登入、CORS �
 | `apps/admin` | 後台（React + Vite SPA） |
 | `packages/api-client` | 由 [`iam-openapi.yaml`](../docs/api/iam-openapi.yaml) 產生的型別與 `openapi-fetch` client |
 
-**目前狀態**：只有骨架。各頁面是空頁面，**登入流程尚未實作**。
+**目前狀態**：登入、登出、後台框架與權限控制已完成。功能頁面陸續實作中，尚未實作的會顯示「這個頁面尚未實作」。
 
 ## 環境需求
 
@@ -21,13 +21,26 @@ mercato 的前端工作區（pnpm workspace）。技術選型與登入、CORS �
 ```sh
 pnpm install
 pnpm dev:fake   # 使用假身分開發頁面
-pnpm dev        # 呼叫真正的 GET /api/v1/admin/me
+pnpm dev        # 真正登入，需要本機 Keycloak 與後端
 ```
 
 一律開啟 <http://localhost:5173>，不要用 `127.0.0.1`。5173 被占用時會直接失敗，不會換埠。`/api` 代理到 `http://localhost:8080`，前端只用相對路徑 `/api/v1/...`。
 
-- `dev:fake`：`useCurrentStaff()` 由 `src/test/FakeCurrentStaffProvider.tsx` 提供，預設擁有後台畫面的全部權限。它**只替換身分**，其他 API 請求仍送到後端，且沒有 Token，會收到 `401`。正式建置不含假身分。
-- `dev`：登入完成前沒有 Token，畫面會停在「無法載入你的權限。」。
+- `dev:fake`：`useCurrentStaff()` 由 `src/test/FakeCurrentStaffProvider.tsx` 提供，預設擁有後台畫面的全部權限。它**只替換身分**，沒有登入，其他 API 請求仍送到後端且沒有 Token，會收到 `401`；「登出」不會有作用。正式建置不含假身分。
+- `dev`：先依 [`IAM.md`](../mercato-infra/local/IAM.md) 啟動本機 Keycloak 與後端（`start_iam.py` 會開啟管理 API 與 Keycloak 同步；同步關閉時「登出所有裝置」回 `404`）。開啟頁面會導向 Keycloak 員工登入。
+
+Keycloak issuer 預設為 `http://localhost:8180/realms/mercato-staff`。其他環境在建置時以 `VITE_OIDC_AUTHORITY` 指定。
+
+## 登入與共用元件
+
+| 位置 | 內容 |
+| :--- | :--- |
+| `src/auth/session.ts` | 登入、換發、登出；Token 只在記憶體 |
+| `src/auth/authFetch.ts` | 附上 Token；`401` 換發後重試一次；`403` 依 `code` 處理。`useApi()` 拿到的 client 已包含 |
+| `useCurrentStaff().refetch()` | 在背景重讀 `/api/v1/admin/me`（`status` 為 `ready` 時） |
+| `src/shared/apiError.ts`、`ApiErrorAlert.tsx` | `ApiError(response, error)` 與共用錯誤訊息、錯誤編號 |
+| `src/shared/ReasonField.tsx`、`reason.ts` | 「變更原因」欄位與 `reasonSchema` |
+| `src/shared/ErrorPage.tsx` | 整頁訊息 |
 
 ## 檢查
 

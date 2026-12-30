@@ -1,7 +1,7 @@
-import { Alert } from '@mantine/core';
 import type { ReactNode } from 'react';
 
 import { useCurrentStaff } from '../auth/currentStaff';
+import { ErrorPage } from '../shared/ErrorPage';
 
 export function RequirePermission({
   permissions,
@@ -16,7 +16,7 @@ export function RequirePermission({
     return null;
   }
   if (!current.can(...permissions)) {
-    return <Alert color="red">你沒有權限檢視這個頁面。</Alert>;
+    return <ErrorPage title="你沒有權限檢視這個頁面。" />;
   }
   return children;
 }
