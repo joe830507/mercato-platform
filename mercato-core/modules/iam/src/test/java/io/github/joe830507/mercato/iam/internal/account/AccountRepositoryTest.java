@@ -80,6 +80,15 @@ class AccountRepositoryTest {
     }
 
     @Test
+    void lookupLeavesTheNetworkTimeoutOfTheTransactionUnchanged() throws SQLException {
+        connection.setNetworkTimeout(Runnable::run, 60_000);
+
+        assertThat(accounts.findAuthorization("buyer-1", ActorRealm.BUYER)).isPresent();
+
+        assertThat(connection.getNetworkTimeout()).isEqualTo(60_000);
+    }
+
+    @Test
     void platformRoleIsAssignedWithoutASeller() {
         assertThat(accounts.assignRole("buyer-1", ActorRealm.BUYER, "BUYER", null, "SYSTEM")).isTrue();
 
