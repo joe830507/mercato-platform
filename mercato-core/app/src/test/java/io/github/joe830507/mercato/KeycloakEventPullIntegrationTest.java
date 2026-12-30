@@ -7,7 +7,6 @@ import io.github.joe830507.mercato.libs.testsupport.MercatoContainers;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -146,16 +145,19 @@ class KeycloakEventPullIntegrationTest {
     @Test
     void storesFailedLoginsAndLockoutsOfKnownAccountsOnly() throws Exception {
         String userId = KEYCLOAK.createUser(BUYERS, email, true, password());
-        int before = rows();
         assertThat(KEYCLOAK.login(BUYERS, "nobody-" + email, "wrong-password-", "openid").statusCode()).isEqualTo(400);
         for (int i = 0; i < 5; i++) {
             assertThat(KEYCLOAK.login(BUYERS, email, "wrong-password-", "openid").statusCode()).isEqualTo(400);
         }
 
-        await().atMost(PATIENCE).untilAsserted(() -> assertThat(actions(userId))
-                .contains("ACCOUNT_LOCKED SUCCESS")
-                .filteredOn("LOGIN FAILED"::equals).hasSize(5));
-        assertThat(rows() - before).as("creation, five failures and the lockout").isEqualTo(7);
+        // The creation is an admin event, which is pulled apart from the user events, so it may come last.
+        await().atMost(PATIENCE).untilAsserted(() -> assertThat(actions(userId)).containsExactlyInAnyOrder(
+                "KEYCLOAK_ADMIN_CHANGE SUCCESS", "LOGIN FAILED", "LOGIN FAILED", "LOGIN FAILED", "LOGIN FAILED",
+                "LOGIN FAILED", "ACCOUNT_LOCKED SUCCESS"));
+        // The unknown account failed before the others, so its event has been pulled by now.
+        assertThat(jdbc.queryForObject(
+                "SELECT count(*) FROM mercato_iam.audit_logs WHERE metadata->>'error' = 'user_not_found'",
+                Integer.class)).isZero();
         assertThat(jdbc.queryForList("""
                 SELECT DISTINCT metadata->>'error' AS error, metadata->>'actorVerified' AS verified
                 FROM mercato_iam.audit_logs WHERE resource_id = ? AND outcome = 'FAILED'
@@ -238,36 +240,55 @@ class KeycloakEventPullIntegrationTest {
     @Test
     void twoInstancesStoreEveryEventOnce() throws Exception {
         String userId = KEYCLOAK.createUser(BUYERS, email, true, password());
-        jdbc.execute("CREATE TABLE pull_log (instance TEXT, overlapping BOOLEAN)");
+        jdbc.execute("CREATE TABLE barred (instance TEXT)");
+        jdbc.execute("CREATE TABLE pull_log (instance TEXT, buyer_logins BOOLEAN, overlapping BOOLEAN)");
+        // Refuses the lease to a barred instance. Left to their timers, one instance may win for a very long time.
         jdbc.execute("""
                 CREATE FUNCTION log_pull() RETURNS trigger LANGUAGE plpgsql AS $$
                 BEGIN
                     IF NEW.lease_owner IS NOT NULL AND NEW.lease_owner IS DISTINCT FROM OLD.lease_owner THEN
-                        INSERT INTO public.pull_log
-                        VALUES (current_setting('application_name'), OLD.lease_owner IS NOT NULL);
+                        IF EXISTS (SELECT 1 FROM public.barred WHERE instance = current_setting('application_name')) THEN
+                            RETURN NULL;
+                        END IF;
+                        INSERT INTO public.pull_log VALUES (current_setting('application_name'),
+                                OLD.realm_type = 'BUYER' AND OLD.stream = 'USER', OLD.lease_owner IS NOT NULL);
                     END IF;
                     RETURN NEW;
                 END $$
                 """);
         jdbc.execute("""
-                CREATE TRIGGER log_pull AFTER UPDATE ON mercato_iam.keycloak_event_cursors
+                CREATE TRIGGER log_pull BEFORE UPDATE ON mercato_iam.keycloak_event_cursors
                 FOR EACH ROW EXECUTE FUNCTION log_pull()
                 """);
-        List<String> logins = new ArrayList<>();
+        int logins = 0;
         try (ConfigurableApplicationContext second = startSecondInstance()) {
             assertThat(second.isRunning()).isTrue();
-            await().atMost(PATIENCE).until(() -> {
-                logins.add(KEYCLOAK.accessToken(BUYERS, email, PASSWORD));
-                return jdbc.queryForObject("SELECT count(DISTINCT instance) FROM pull_log", Integer.class) == 2
-                        && logins.size() >= 20;
-            });
-            await().atMost(PATIENCE).untilAsserted(() -> assertThat(actions(userId))
-                    .filteredOn("LOGIN SUCCESS"::equals).hasSize(logins.size()));
+            // First each instance pulls alone and reads again what the other has stored, then both compete.
+            for (String barred : List.of("instance-a", "instance-b", "nobody")) {
+                jdbc.update("DELETE FROM barred");
+                jdbc.update("INSERT INTO barred VALUES (?)", barred);
+                // A new lease shows that the barred instance has finished its pull and that the other one is pulling.
+                int before = buyerLoginPulls(barred);
+                await().atMost(PATIENCE).until(() -> buyerLoginPulls(barred) > before);
+                for (int i = 0; i < 5; i++) {
+                    KEYCLOAK.accessToken(BUYERS, email, PASSWORD);
+                    logins++;
+                }
+                int expected = logins;
+                await().atMost(PATIENCE).untilAsserted(() -> assertThat(actions(userId))
+                        .filteredOn("LOGIN SUCCESS"::equals).hasSize(expected));
+            }
         } finally {
             jdbc.execute("DROP TRIGGER log_pull ON mercato_iam.keycloak_event_cursors");
         }
         assertThat(jdbc.queryForObject("SELECT count(*) FROM pull_log WHERE overlapping", Integer.class))
                 .as("leases taken from a running instance").isZero();
+    }
+
+    /** How often an instance other than the given one has leased the cursor of the buyers' user events. */
+    private int buyerLoginPulls(String otherThan) {
+        return jdbc.queryForObject(
+                "SELECT count(*) FROM pull_log WHERE buyer_logins AND instance <> ?", Integer.class, otherThan);
     }
 
     private static ConfigurableApplicationContext startSecondInstance() {
@@ -354,9 +375,5 @@ class KeycloakEventPullIntegrationTest {
     private Object pulledUntil() {
         return jdbc.queryForList(
                 "SELECT pulled_until FROM mercato_iam.keycloak_event_cursors ORDER BY realm_type, stream");
-    }
-
-    private int rows() {
-        return jdbc.queryForObject("SELECT count(*) FROM mercato_iam.audit_logs", Integer.class);
     }
 }
