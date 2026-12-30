@@ -19,6 +19,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
+import java.util.function.Supplier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpHeaders;
@@ -93,12 +94,17 @@ public class DefaultAuditLogWriter implements AuditLogWriter {
                     "AuditLogWriter.recordSuccess must be invoked within an active database transaction"
             );
         }
+        return countingFailures(entry, AuditOutcome.SUCCESS, () -> persist(entry, AuditOutcome.SUCCESS));
+    }
+
+    private <T> T countingFailures(AuditLogEntry entry, AuditOutcome outcome, Supplier<T> write) {
         try {
-            return persist(entry, AuditOutcome.SUCCESS);
+            return write.get();
         } catch (RuntimeException ex) {
             auditWriteFailedCounter.increment();
             log.error(
-                    "AUDIT_WRITE_FAILURE: failed to persist SUCCESS audit log (action={}, resourceId={}, correlation_id={})",
+                    "AUDIT_WRITE_FAILURE: failed to persist {} audit log (action={}, resourceId={}, correlation_id={})",
+                    outcome,
                     entry != null ? LogSanitizer.sanitize(entry.action()) : "null",
                     entry != null ? LogSanitizer.sanitize(entry.resourceId()) : "null",
                     entry != null ? LogSanitizer.sanitize(entry.correlationId()) : "unknown",
@@ -117,10 +123,35 @@ public class DefaultAuditLogWriter implements AuditLogWriter {
     @Override
     @Transactional(propagation = Propagation.REQUIRES_NEW)
     public AuditLogRecord recordFailed(AuditLogEntry entry) {
-        return persist(entry, AuditOutcome.FAILED);
+        return countingFailures(entry, AuditOutcome.FAILED, () -> persist(entry, AuditOutcome.FAILED));
+    }
+
+    /**
+     * Appends an event pulled from Keycloak inside the caller's transaction, which covers a whole page of events.
+     *
+     * @return {@code false} if the event is already stored
+     */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public boolean recordKeycloakEvent(AuditLogEntry entry, AuditOutcome outcome) {
+        return countingFailures(entry, outcome, () -> {
+            AuditLogRecord auditLog = toRecord(entry, outcome);
+            boolean added = repository.insertIfNew(auditLog, cleanSourceEventKey(entry.sourceEventKey()));
+            if (added) {
+                saveClientInfo(entry, auditLog);
+            }
+            return added;
+        });
     }
 
     private AuditLogRecord persist(AuditLogEntry entry, AuditOutcome outcome) {
+        AuditLogRecord auditLog = toRecord(entry, outcome);
+        repository.insert(auditLog, cleanSourceEventKey(entry.sourceEventKey()));
+        saveClientInfo(entry, auditLog);
+        return auditLog;
+    }
+
+    /** Removes sensitive data and cuts every value to what its column can hold. */
+    private AuditLogRecord toRecord(AuditLogEntry entry, AuditOutcome outcome) {
         Objects.requireNonNull(entry, "entry must not be null");
         // PostgreSQL keeps microseconds, so truncate here to return exactly what is stored.
         Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
@@ -160,9 +191,6 @@ public class DefaultAuditLogWriter implements AuditLogWriter {
                     LogSanitizer.sanitize(auditLog.correlationId())
             );
         }
-
-        repository.insert(auditLog, cleanSourceEventKey(entry.sourceEventKey()));
-        saveClientInfo(entry, auditLog);
         return auditLog;
     }
 

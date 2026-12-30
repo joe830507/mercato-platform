@@ -8,6 +8,9 @@ import java.net.http.HttpRequest.BodyPublishers;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.time.Instant;
+import java.util.Base64;
+import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -23,7 +26,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 /**
- * Changes users of one realm through the Keycloak Admin API. Tokens and Admin calls must use the same host name as
+ * Changes users and reads events of one realm through the Keycloak Admin API. Tokens and Admin calls must use the same host name as
  * the issuer, or Keycloak rejects the token's audience.
  */
 class KeycloakAdminClient {
@@ -40,6 +43,8 @@ class KeycloakAdminClient {
     private final String usersUri;
     private final String userSearchUri;
     private final String bruteForceUri;
+    private final String eventsUri;
+    private final String adminEventsUri;
     private final String tokenRequest;
 
     KeycloakAdminClient(ObjectMapper json, String issuerUri, String clientId, String clientSecret) {
@@ -53,6 +58,8 @@ class KeycloakAdminClient {
         this.usersUri = adminUri + "/users/";
         this.userSearchUri = adminUri + "/users?briefRepresentation=true&exact=true&email=";
         this.bruteForceUri = adminUri + "/attack-detection/brute-force/users/";
+        this.eventsUri = adminUri + "/events";
+        this.adminEventsUri = adminUri + "/admin-events";
         this.tokenRequest = "grant_type=client_credentials&client_id=" + encode(clientId)
                 + "&client_secret=" + encode(clientSecret);
     }
@@ -69,6 +76,25 @@ class KeycloakAdminClient {
     /** Gets a token for a few calls about users whose id is not known yet. The deadline works as above. */
     Users openUsers(long deadlineNanos) {
         return new Users(fetchToken(deadlineNanos), deadlineNanos);
+    }
+
+    /** Gets a token for a few calls that read events. The deadline works as above. */
+    Events openEvents(long deadlineNanos) {
+        return new Events(fetchToken(deadlineNanos), deadlineNanos);
+    }
+
+    /** The user id under which Keycloak records what this client does. */
+    String ownUserId(long deadlineNanos) {
+        String[] token = fetchToken(deadlineNanos).split("\\.");
+        try {
+            String id = json.readTree(Base64.getUrlDecoder().decode(token[1])).path("sub").asString("");
+            if (!id.isEmpty()) {
+                return id;
+            }
+        } catch (JacksonException | IllegalArgumentException | ArrayIndexOutOfBoundsException ex) {
+            // Falls through: the exception may quote the token.
+        }
+        throw new KeycloakSyncException("INVALID_RESPONSE token-subject", true);
     }
 
     private String fetchToken(long deadlineNanos) {
@@ -132,6 +158,44 @@ class KeycloakAdminClient {
 
         private String userCollectionUri() {
             return usersUri.substring(0, usersUri.length() - 1);
+        }
+    }
+
+    /** Reads what Keycloak has recorded. */
+    final class Events {
+
+        private final String token;
+        private final long deadlineNanos;
+
+        private Events(String token, long deadlineNanos) {
+            this.token = token;
+            this.deadlineNanos = deadlineNanos;
+        }
+
+        JsonNode settings() {
+            return read("read-event-settings",
+                    send("read-event-settings", adminRequest(eventsUri + "/config", token).GET(), deadlineNanos));
+        }
+
+        /** Oldest first. Both times are included and count in milliseconds. */
+        List<JsonNode> userEvents(Collection<String> types, Instant from, Instant to, int max) {
+            return page("read-events", eventsUri + "?type=" + String.join("&type=", types) + "&", from, to, max);
+        }
+
+        /** Oldest first. Both times are included and count in milliseconds. */
+        List<JsonNode> adminEvents(Instant from, Instant to, int max) {
+            return page("read-admin-events", adminEventsUri + "?", from, to, max);
+        }
+
+        private List<JsonNode> page(String step, String uri, Instant from, Instant to, int max) {
+            JsonNode events = read(step, send(step, adminRequest(uri + "direction=asc&dateFrom=" + from.toEpochMilli()
+                    + "&dateTo=" + to.toEpochMilli() + "&max=" + max, token).GET(),
+                    deadlineNanos));
+            // Taking anything else for "no events" would move the cursor past events that were never read.
+            if (!events.isArray() || events.valueStream().anyMatch(event -> !event.path("time").isIntegralNumber())) {
+                throw new KeycloakSyncException("INVALID_RESPONSE " + step, false);
+            }
+            return events.valueStream().toList();
         }
     }
 

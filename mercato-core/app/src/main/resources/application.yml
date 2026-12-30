@@ -67,6 +67,15 @@ mercato:
       buyer-client-secret: ${MERCATO_BUYER_IAM_SYNC_SECRET:}
       # Also needed without the sync: creating staff adds the user to Keycloak first
       staff-client-secret: ${MERCATO_STAFF_IAM_SYNC_SECRET:}
+    event-pull:
+      # Copies login and admin events from Keycloak to the audit logs (mercato-infra/local/IAM.md). Turn it on only
+      # once every running instance can read audit logs with outcome FAILED; those rows can never be deleted.
+      # Also needs both client secrets of sync, to tell our own changes in Keycloak from those of a person.
+      enabled: ${MERCATO_IAM_EVENT_PULL_ENABLED:false}
+      client-id: mercato-audit-reader
+      buyer-client-secret: ${MERCATO_BUYER_AUDIT_READER_SECRET:}
+      staff-client-secret: ${MERCATO_STAFF_AUDIT_READER_SECRET:}
+      poll-interval: 30s
   sample-data:
     # Demo products for local use; never enable in production
     enabled: ${MERCATO_SAMPLE_DATA_ENABLED:false}

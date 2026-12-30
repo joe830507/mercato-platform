@@ -185,6 +185,56 @@ Failed tasks are retried forever, at most 30 seconds apart. HTTP_401 or HTTP_403
 to the client's secret, scope or role, HTTP_404 to a user missing in Keycloak. Watch
 mercato_iam_keycloak_sync_oldest_pending_seconds and mercato_iam_keycloak_sync_failed_total.
 
+## Login event audit
+
+Every 30 seconds, copies what Keycloak recorded about logins, password and MFA changes, and admin changes
+into mercato_iam.audit_logs (docs/adr/ADR-0010-login-event-auditing.md). It is off by default.
+
+**Upgrade every running instance first.** This is the first feature that stores audit logs with outcome
+FAILED. Older versions cannot read them, so audit queries fail there, and the rows can never be deleted.
+Going back to such a version is not possible afterwards.
+
+Then set MERCATO_IAM_EVENT_PULL_ENABLED=true with all four secrets of the table above:
+MERCATO_BUYER_AUDIT_READER_SECRET, MERCATO_STAFF_AUDIT_READER_SECRET, MERCATO_BUYER_IAM_SYNC_SECRET and
+MERCATO_STAFF_IAM_SYNC_SECRET. The sync secrets only tell our own changes from those of a person; the sync itself
+may stay off. The application refuses to start without them. Any authorization source works, but import staff first:
+the role is stored as of the moment of the pull, and staff without an account are recorded as NONE for good.
+
+The first pull goes back seven days. Its old login failures and lockouts count at once in the metrics below.
+
+The realm templates already contain the settings this needs. **A realm imported before they did must be changed
+by hand**, because a restart never updates it. In the Admin Console, for each of the two realms:
+
+1. Realm settings → Events → User events settings: turn on Save events, set Expiration to 7 days and add the
+   types Register, Login, Login error, User disabled by temporary lockout, Logout, Update credential,
+   Remove credential and Send reset password.
+2. Realm settings → Events → Admin events settings: turn on Save events, set Expiration to 7 days and leave
+   Include representation off.
+3. If the client mercato-audit-reader is missing, create it like in the template: confidential, service account
+   only, Full scope allowed off, default scopes roles and kc-admin-api, and in both its service account roles and
+   its dedicated scope only view-events of realm-management. Do the same for mercato-iam-sync with manage-users.
+4. Run check-iam-clients.py.
+
+The settings are checked before every pull, except the expiration of admin events, which the event settings API
+does not return. Check that one by hand. Progress and problems:
+
+```sql
+SELECT realm_type, stream, pulled_until, last_success_at, lease_until FROM mercato_iam.keycloak_event_cursors;
+```
+
+| Metric or log | Meaning |
+| --- | --- |
+| mercato_iam_event_pull_lag_seconds | Time since the last complete pull. Alert above 600. The log has KEYCLOAK_EVENT_PULL_FAILURE; HTTP_401 or HTTP_403 points to a secret, scope or role |
+| mercato_iam_event_pull_gap_total | Any increase is critical. AUDIT_EVENT_GAP: pulls stopped for over seven days and events are lost, also recorded in the audit logs. AUDIT_EVENT_MISSED: the daily check found and added events |
+| mercato_iam_event_settings_mismatch_total | Any increase: KEYCLOAK_EVENT_SETTINGS_MISMATCH names the settings to fix |
+| mercato_iam_login_failed_total, mercato_iam_account_locked_total | Per realm, about 30 seconds late |
+| LOGIN_FAILED | One log line per failed login with its IP address. Failures without an existing account appear only here |
+
+The application sends these metrics over OTLP, so the alerts belong to the collector's rules. The local
+Prometheus below only scrapes Keycloak.
+
+To turn it off, set the switch to false. Turned on again within seven days it catches up without a gap.
+
 ## Browser and monitoring checks
 
 1. Check /health/ready on port 9000 and both realms' /.well-known/openid-configuration.

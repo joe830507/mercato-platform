@@ -32,7 +32,8 @@ public interface AuditLogWriter {
     AuditLogRecord recordDenied(AuditLogEntry entry);
 
     /**
-     * Appends a {@link AuditOutcome#FAILED} audit row in an independent transaction.
+     * Appends a {@link AuditOutcome#FAILED} audit row in an independent transaction. Counts a failed write, so
+     * callers need not.
      *
      * <p>Do not call this until every running instance can read {@code FAILED}: older versions fail on
      * such rows, and the rows can never be deleted.
