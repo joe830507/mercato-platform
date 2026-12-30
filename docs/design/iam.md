@@ -583,11 +583,22 @@ P0 使用 Keycloak 頁面加後端 API，不做自製 SPA。Keycloak theme 只�
 | `actor_ip`、`user_agent` | 沒有 | 放在 `audit_client_info`，理由見下 |
 | `traceparent` | `trace_id` | 沿用；`trace_id` 已足夠查追蹤 |
 | 發生時間 | `created_at` 是寫入時間 | 拉取的事件另填 `occurred_at` |
-| 敏感資料守衛 | 只移除 NUL 並裁切長度 | 改為欄位白名單；鍵名命中 `password`、`token`、`secret`、`cookie`、`authorization` 就剔除，遞增 `mercato_iam_sensitive_field_blocked_total` 並寫 `ERROR` |
+| 敏感資料守衛 | 只移除 NUL 並裁切長度 | 改為欄位白名單，並剔除敏感鍵名、遮蔽文字中的憑證，規則見下方「敏感資料」 |
 | 後台被拒都要記錄 | 目前所有 403 都寫，含買家路徑 | `/api/v1/admin/**` 的 `403`、`404`、`409` 都寫審計；買家路徑寫日誌與指標，避免被停權的 Token 灌爆審計表 |
 
 * **`before_state`、`after_state` 白名單**：`status`、`roleCode`、`scopeType`、`scopeId`、`permissionCodes`、`version`。不放 Email、姓名。登入、登出等沒有異動資料的事件，兩欄都為空。`reason` 由人輸入，API 文件要註明不可填個資，P1 的畫面也要提示。
-* **IP 與 User-Agent 分表**：`audit_logs` 永遠不能刪改，個資一旦寫入就無法到期清除。分表後審計主體保持不可變，過期只刪個資。該表的 trigger 擋 `UPDATE`、`TRUNCATE`，以及 `purge_after` 之前的 `DELETE`。`purge_after` 為寫入後 180 天，由每日排程清除。
+* **敏感資料**：審計寫入後無法刪改，所以在寫入前處理。每命中一處就遞增 `mercato_iam_sensitive_field_blocked_total`，並寫一筆只含欄位名的 `ERROR`；其餘內容照常寫入。
+
+  | 位置 | 規則 |
+  | ----- | ----- |
+  | 鍵名（各層都檢查） | 轉小寫並去掉符號後，含 `password`、`token`、`secret`、`cookie`、`authorization`、`totp`、`otpcode`、`recoverycode`、`cardnumber`、`cvv`、`cvc` 就剔除該欄 |
+  | `reason` | 遮蔽 JWT、`Bearer` 或 `Basic` 後面的內容、「敏感鍵名=值」與「敏感鍵名：值」（半形與全形都算），以及通過 Luhn 檢查的 13 至 19 位卡號（可用空格或連字號分隔） |
+  | `resource_id`、`metadata` 與前後狀態的文字值 | 只遮蔽 JWT 與 `Bearer` 後面的內容，不查卡號，避免誤傷各種編號 |
+
+  * 遮蔽處改為 `[REDACTED]`，並且先遮蔽再裁切長度，否則被切斷的憑證會認不出來。
+  * **限制**：一般文句中的密碼或復原碼（例如「密碼是 abc123」）無法可靠辨識，只能靠畫面與 API 說明提醒不要填寫。反過來，`Basic` 後面若只是一般英文單字，也會被遮蔽。
+* **控制字元**：所有文字欄位都移除。`reason` 的換行與 Tab 先改成空白；`metadata` 只移除 NUL。
+* **IP 與 User-Agent 分表**：`audit_logs` 永遠不能刪改，個資一旦寫入就無法到期清除。分表後審計主體保持不可變，過期只刪個資。該表的 trigger 擋 `UPDATE`、`TRUNCATE`，以及 `purge_after` 之前的 `DELETE`。`purge_after` 為寫入後 180 天，由每日排程清除。清除使用自己的執行緒並分批刪除，每批一個短交易，不影響 Outbox 發送。
 * **操作者**（mercato 自己的操作）：`actor_role` 填主要角色代碼，有 `SUPER_ADMIN` 就填它，否則取字母順序第一個；全部角色放 `metadata.actorRoles`。系統操作三個 `actor_*` 欄位都填 `SYSTEM`。舊紀錄的 `ADMIN`、`OPERATOR` 保持原樣。
 * **`action` 名稱**：沿用 `OUTBOX_EVENT_REPLAY` 的寫法。業務檢查被拒時使用同一個名稱，以 `outcome` 區分；沒有權限點、還沒進入操作就被擋下的，維持現有的 `HTTP_ACCESS_DENIED`。
 
@@ -625,7 +636,7 @@ P0 使用 Keycloak 頁面加後端 API，不做自製 SPA。Keycloak theme 只�
 * 不收 `UPDATE_PASSWORD`、`UPDATE_TOTP`、`REMOVE_TOTP`：已標記為棄用，會與新事件重複。
 * `details.username` 是使用者輸入的原文，可能是 Email，甚至是誤填的密碼，一律丟棄。
 * **首次設定密碼與之後改密碼，單看事件無法區分**。實測註冊、忘記密碼與改密碼都送出內容相同的 `UPDATE_CREDENTIAL`，因此一律記為 `PASSWORD_CHANGED`。
-  * 該帳號已有 `REGISTER`、之前沒有 `PASSWORD_CHANGED` 時，加上 `metadata.initialPassword=true`。
+  * 該帳號已有 `REGISTER`、之前沒有 `PASSWORD_CHANGED` 時，加上 `metadata.initialCredential=true`。名稱不用 `initialPassword`，否則會命中敏感鍵名而被剔除。
   * 這是推定值。事件漏拉、較晚到達，或管理員先代設密碼時都可能標錯；開始拉取前就註冊的帳號也不會標示。只供查閱，不可用來觸發任何動作。
 
 **欄位來源**。`audit_logs` 的下列欄位都是 `NOT NULL`，Keycloak 事件依此填寫：
@@ -778,7 +789,7 @@ P0 使用 Keycloak 頁面加後端 API，不做自製 SPA。Keycloak theme 只�
 | ----- | ----- | ----- |
 | `ActorContext`（既有） | `currentActor()`、`requireBuyer()`、`requireStaff()`、`assertBuyerOwnership(ownerId)` 維持；新增 `requirePermission(code)` 與 `requirePermission(code, sellerId)` | 全部模組 |
 | `AuthenticatedActor`（既有） | 新增 `accountId()`（等於 `subjectId()`）與 `permissions()`；`roles()`、`isAdmin()`、`isOperator()` 過渡後移除 | 全部模組 |
-| `AuditLogWriter`（既有） | 新增 `recordFailed(...)`，獨立交易；`AuditLogEntry` 增加選填的 IP 與 User-Agent | 後台寫入 |
+| `AuditLogWriter`（既有） | 新增 `recordFailed(...)`，獨立交易；`AuditLogEntry` 增加選填的 IP 與 User-Agent，沒填時由目前的 HTTP 請求取得；另增加來源（預設 `MERCATO`）、去重鍵與發生時間，後兩者只有 `KEYCLOAK` 事件要填，而且必填 | 後台寫入 |
 | `AccountDeactivationCheck`（P1） | `iam` 定義、`ordering` 實作：輸入 `accountId`，回傳是否有未完成訂單與訂單編號 | `ordering` |
 
 * 權限檢查用 `@PreAuthorize("hasAuthority('order:ship')")` 或 `requirePermission`，不可用 `hasRole`。

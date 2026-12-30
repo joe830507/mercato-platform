@@ -592,6 +592,11 @@ class IamSecurityAndAuditIntegrationTest {
             public AuditLogRecord recordDenied(AuditLogEntry entry) {
                 throw new IllegalStateException("Simulated audit DB failure");
             }
+
+            @Override
+            public AuditLogRecord recordFailed(AuditLogEntry entry) {
+                throw new IllegalStateException("Simulated audit DB failure");
+            }
         };
 
         double before = meterRegistry.counter(MercatoAccessDeniedHandler.AUDIT_WRITE_FAILED_METRIC).count();
@@ -970,11 +975,8 @@ class IamSecurityAndAuditIntegrationTest {
     void recordSuccessFailureIncrementsMetricAndRollsBackOuterReplayTransaction() {
         UUID failedEventId = insertOutboxEvent(OutboxStatus.FAILED);
         AuditLogRepository failingRepo = Mockito.mock(AuditLogRepository.class);
-        Mockito.when(failingRepo.insert(
-                Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any(),
-                Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any(),
-                Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any()
-        )).thenThrow(new DataAccessResourceFailureException("Simulated audit DB outage"));
+        Mockito.doThrow(new DataAccessResourceFailureException("Simulated audit DB outage"))
+                .when(failingRepo).insert(Mockito.any(), Mockito.any());
 
         DefaultAuditLogWriter failingAuditWriter = new DefaultAuditLogWriter(failingRepo, objectMapper, clock, meterRegistry);
         AdminOutboxReplayService failingReplayService = new AdminOutboxReplayService(outboxReplayService, failingAuditWriter);

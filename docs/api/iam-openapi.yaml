@@ -57,7 +57,7 @@ info:
 
     ## 操作原因 `reason`
 
-    標為必填的 `reason` 會先去除前後空白，再檢查是否為 5 至 500 個 Unicode 字元（code point）。不符回 `400 INVALID_REQUEST`，不會截斷後接受。內容會永久保存在審計，**不可填入個資、密碼或 Token**。
+    標為必填的 `reason` 會先去除前後空白，再檢查是否為 5 至 500 個 Unicode 字元（code point）。不符回 `400 INVALID_REQUEST`，不會截斷後接受。內容會永久保存在審計，**不可填入個資、密碼、Token、驗證碼、復原碼或卡號**。系統只能遮蔽有固定格式的憑證與卡號（改為 `[REDACTED]`），認不出一般文句中的密碼。
 
     ## 分頁
 
@@ -1254,7 +1254,7 @@ components:
       pattern: '^\s*\S[\s\S]{3,498}\S\s*$'
       description: |
         操作原因。去除前後空白後須為 5 至 500 個 Unicode 字元，不符回 `400 INVALID_REQUEST`，不會截斷。
-        長度上限寫在 `pattern` 而不是 `maxLength`，因為前後空白不計入。會永久保存，不可填入個資、密碼或 Token。
+        長度上限寫在 `pattern` 而不是 `maxLength`，因為前後空白不計入。會永久保存，不可填入個資、密碼、Token、驗證碼、復原碼或卡號；系統認不出一般文句中的密碼。
     ReasonRequest:
       type: object
       required: [reason]

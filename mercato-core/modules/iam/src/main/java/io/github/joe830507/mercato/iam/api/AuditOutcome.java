@@ -5,5 +5,8 @@ package io.github.joe830507.mercato.iam.api;
  */
 public enum AuditOutcome {
     SUCCESS,
-    DENIED
+    /** The caller was refused. */
+    DENIED,
+    /** The action was allowed but did not succeed, such as a failed login. */
+    FAILED
 }

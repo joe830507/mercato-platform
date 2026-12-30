@@ -33,6 +33,11 @@ mercato:
     # Partition claim lease duration (computed from injected Clock)
     lease-duration: 30s
   iam:
+    audit:
+      # Deletes client IP addresses and User-Agents of audit logs once their 180 days are over
+      client-info-purge-enabled: ${MERCATO_AUDIT_CLIENT_INFO_PURGE_ENABLED:true}
+      # Wait after startup before the first run; later runs are one day apart
+      client-info-purge-initial-delay: 1m
     staff-import:
       # One-off command that copies existing staff from Keycloak, then exits (mercato-infra/local/IAM.md)
       enabled: ${MERCATO_STAFF_IMPORT_ENABLED:false}
@@ -61,7 +66,6 @@ mercato:
       issuer-uri: ${MERCATO_STAFF_ISSUER_URI:http://localhost:8180/realms/mercato-staff}
       jwk-set-uri: ${MERCATO_STAFF_JWK_SET_URI:}
       expected-audience: ${MERCATO_STAFF_AUDIENCE:mercato-staff}
-
 
 logging:
   level:

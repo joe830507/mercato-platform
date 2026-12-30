@@ -3,6 +3,7 @@ package io.github.joe830507.mercato.iam.internal.outbox;
 import io.github.joe830507.mercato.iam.api.AuditLogEntry;
 import io.github.joe830507.mercato.iam.api.AuditLogWriter;
 import io.github.joe830507.mercato.iam.api.AuthenticatedActor;
+import io.github.joe830507.mercato.iam.internal.audit.AuditTextSanitizer;
 import io.github.joe830507.mercato.iam.internal.security.LogSanitizer;
 import io.github.joe830507.mercato.libs.outbox.OutboxEvent;
 import io.github.joe830507.mercato.libs.outbox.OutboxReplayService;
@@ -44,7 +45,8 @@ public class AdminOutboxReplayService {
         Objects.requireNonNull(actor, "actor must not be null");
 
         String safeActorId = LogSanitizer.sanitize(actor.subjectId());
-        String safeReason = LogSanitizer.sanitize(reason);
+        // The audit log writer redacts on its own; this copy is for the application log.
+        String safeReason = AuditTextSanitizer.sanitizeReason(reason).text();
         OutboxEvent replayed = outboxReplayService.replay(eventId, safeActorId, safeReason);
 
         AuditLogEntry auditEntry = AuditLogEntry.builder()
@@ -53,11 +55,7 @@ public class AdminOutboxReplayService {
                 .resourceType(RESOURCE_TYPE_OUTBOX_EVENT)
                 .resourceId(eventId.toString())
                 .beforeState(Map.of("status", OutboxStatus.FAILED.name()))
-                .afterState(Map.of(
-                        "status", replayed.status().name(),
-                        "retryCount", replayed.retryCount(),
-                        "nextRetryAt", replayed.nextRetryAt().toString()
-                ))
+                .afterState(Map.of("status", replayed.status().name()))
                 .reason(reason)
                 .metadata(Map.of(
                         "topic", replayed.topic(),

@@ -1,190 +1,165 @@
 package io.github.joe830507.mercato.iam.internal.audit;
 
+import static io.github.joe830507.mercato.iam.internal.jooq.Tables.AUDIT_CLIENT_INFO;
+import static io.github.joe830507.mercato.iam.internal.jooq.Tables.AUDIT_LOGS;
+import static org.jooq.impl.DSL.coalesce;
+import static org.jooq.impl.DSL.currentInstant;
+import static org.jooq.impl.DSL.noCondition;
+import static org.jooq.impl.DSL.row;
+import static org.jooq.impl.DSL.select;
+
 import io.github.joe830507.mercato.iam.api.AuditLogRecord;
 import io.github.joe830507.mercato.iam.api.AuditOutcome;
-import java.sql.Types;
+import io.github.joe830507.mercato.iam.api.AuditSource;
+import io.github.joe830507.mercato.iam.internal.jooq.tables.records.AuditLogsRecord;
 import java.time.Instant;
-import java.time.OffsetDateTime;
-import java.time.ZoneOffset;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
-import org.springframework.jdbc.core.RowMapper;
-import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
-import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
+import org.jooq.Condition;
+import org.jooq.DSLContext;
+import org.jooq.Field;
+import org.jooq.JSONB;
+import org.jooq.Select;
 import org.springframework.stereotype.Repository;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 
 /**
- * Append-only repository for {@code mercato_iam.audit_logs}.
- * Intentionally exposes only INSERT and read-only SELECT operations.
+ * Repository for {@code mercato_iam.audit_logs}, which only allows INSERT and SELECT, and for the
+ * client details in {@code mercato_iam.audit_client_info}, which are deleted once expired.
  */
 @Repository
 public class AuditLogRepository {
 
-    private static final String INSERT_SQL = """
-            INSERT INTO mercato_iam.audit_logs (
-                audit_id,
-                actor_id,
-                actor_role,
-                actor_realm,
-                action,
-                resource_type,
-                resource_id,
-                outcome,
-                before_state,
-                after_state,
-                reason,
-                metadata,
-                correlation_id,
-                trace_id,
-                created_at
-            ) VALUES (
-                :auditId,
-                :actorId,
-                :actorRole,
-                :actorRealm,
-                :action,
-                :resourceType,
-                :resourceId,
-                :outcome,
-                CAST(:beforeState AS jsonb),
-                CAST(:afterState AS jsonb),
-                :reason,
-                CAST(:metadata AS jsonb),
-                :correlationId,
-                :traceId,
-                :createdAt
-            )
-            """;
+    /** Must stay the same expression as in {@code idx_audit_logs_event_time}, or the index is not used. */
+    private static final Field<Instant> EVENT_TIME = coalesce(AUDIT_LOGS.OCCURRED_AT, AUDIT_LOGS.CREATED_AT);
 
-    private static final RowMapper<AuditLogRecord> ROW_MAPPER = (rs, rowNum) -> new AuditLogRecord(
-            rs.getObject("audit_id", UUID.class),
-            rs.getString("actor_id"),
-            rs.getString("actor_role"),
-            rs.getString("actor_realm"),
-            rs.getString("action"),
-            rs.getString("resource_type"),
-            rs.getString("resource_id"),
-            AuditOutcome.valueOf(rs.getString("outcome")),
-            rs.getString("before_state"),
-            rs.getString("after_state"),
-            rs.getString("reason"),
-            rs.getString("metadata"),
-            rs.getString("correlation_id"),
-            rs.getString("trace_id"),
-            rs.getObject("created_at", OffsetDateTime.class).toInstant()
-    );
+    private static final TypeReference<LinkedHashMap<String, Object>> JSON_OBJECT = new TypeReference<>() {
+    };
 
-    private final NamedParameterJdbcTemplate jdbcTemplate;
+    private final DSLContext dsl;
+    private final ObjectMapper objectMapper;
 
-    public AuditLogRepository(NamedParameterJdbcTemplate jdbcTemplate) {
-        this.jdbcTemplate = Objects.requireNonNull(jdbcTemplate, "jdbcTemplate must not be null");
+    public AuditLogRepository(DSLContext dsl, ObjectMapper objectMapper) {
+        this.dsl = Objects.requireNonNull(dsl, "dsl must not be null");
+        this.objectMapper = Objects.requireNonNull(objectMapper, "objectMapper must not be null");
     }
 
-    public AuditLogRecord insert(
-            UUID auditId,
-            String actorId,
-            String actorRole,
-            String actorRealm,
-            String action,
-            String resourceType,
-            String resourceId,
-            AuditOutcome outcome,
-            String beforeStateJson,
-            String afterStateJson,
-            String reason,
-            String metadataJson,
-            String correlationId,
-            String traceId,
-            Instant createdAt
-    ) {
-        MapSqlParameterSource params = new MapSqlParameterSource()
-                .addValue("auditId", auditId)
-                .addValue("actorId", actorId)
-                .addValue("actorRole", actorRole)
-                .addValue("actorRealm", actorRealm)
-                .addValue("action", action)
-                .addValue("resourceType", resourceType)
-                .addValue("resourceId", resourceId)
-                .addValue("outcome", outcome.name())
-                .addValue("beforeState", beforeStateJson, Types.VARCHAR)
-                .addValue("afterState", afterStateJson, Types.VARCHAR)
-                .addValue("reason", reason, Types.VARCHAR)
-                .addValue("metadata", metadataJson, Types.VARCHAR)
-                .addValue("correlationId", correlationId)
-                .addValue("traceId", traceId, Types.VARCHAR)
-                .addValue("createdAt", OffsetDateTime.ofInstant(createdAt, ZoneOffset.UTC));
+    public void insert(AuditLogRecord auditLog, String sourceEventKey) {
+        dsl.insertInto(AUDIT_LOGS)
+                .set(AUDIT_LOGS.AUDIT_ID, auditLog.auditId())
+                .set(AUDIT_LOGS.ACTOR_ID, auditLog.actorId())
+                .set(AUDIT_LOGS.ACTOR_ROLE, auditLog.actorRole())
+                .set(AUDIT_LOGS.ACTOR_REALM, auditLog.actorRealm())
+                .set(AUDIT_LOGS.ACTION, auditLog.action())
+                .set(AUDIT_LOGS.RESOURCE_TYPE, auditLog.resourceType())
+                .set(AUDIT_LOGS.RESOURCE_ID, auditLog.resourceId())
+                .set(AUDIT_LOGS.OUTCOME, auditLog.outcome().name())
+                .set(AUDIT_LOGS.BEFORE_STATE, toJsonb(auditLog.beforeState()))
+                .set(AUDIT_LOGS.AFTER_STATE, toJsonb(auditLog.afterState()))
+                .set(AUDIT_LOGS.REASON, auditLog.reason())
+                .set(AUDIT_LOGS.METADATA, toJsonb(auditLog.metadata()))
+                .set(AUDIT_LOGS.CORRELATION_ID, auditLog.correlationId())
+                .set(AUDIT_LOGS.TRACE_ID, auditLog.traceId())
+                .set(AUDIT_LOGS.SOURCE, auditLog.source().name())
+                .set(AUDIT_LOGS.SOURCE_EVENT_KEY, sourceEventKey)
+                .set(AUDIT_LOGS.OCCURRED_AT, auditLog.occurredAt())
+                .set(AUDIT_LOGS.CREATED_AT, auditLog.createdAt())
+                .execute();
+    }
 
-        jdbcTemplate.update(INSERT_SQL, params);
+    public void insertClientInfo(UUID auditId, String ipAddress, String userAgent, Instant purgeAfter) {
+        dsl.insertInto(AUDIT_CLIENT_INFO)
+                .set(AUDIT_CLIENT_INFO.AUDIT_ID, auditId)
+                .set(AUDIT_CLIENT_INFO.IP_ADDRESS, ipAddress)
+                .set(AUDIT_CLIENT_INFO.USER_AGENT, userAgent)
+                .set(AUDIT_CLIENT_INFO.PURGE_AFTER, purgeAfter)
+                .execute();
+    }
 
+    /**
+     * Deletes up to {@code limit} expired client details and returns how many. Uses database time, like the
+     * trigger that rejects early deletes. Rows that another instance is deleting are skipped.
+     */
+    public int deleteExpiredClientInfo(int limit) {
+        return dsl.deleteFrom(AUDIT_CLIENT_INFO)
+                .where(AUDIT_CLIENT_INFO.AUDIT_ID.in(select(AUDIT_CLIENT_INFO.AUDIT_ID)
+                        .from(AUDIT_CLIENT_INFO)
+                        .where(AUDIT_CLIENT_INFO.PURGE_AFTER.le(currentInstant()))
+                        .orderBy(AUDIT_CLIENT_INFO.PURGE_AFTER)
+                        .limit(limit)
+                        .forUpdate()
+                        .skipLocked()))
+                .execute();
+    }
+
+    /**
+     * Returns matching rows from newest to oldest event time.
+     */
+    public List<AuditLogRecord> find(AuditLogQuery query, int limit) {
+        return pageQuery(query, limit).fetch(this::toAuditLogRecord);
+    }
+
+    Select<AuditLogsRecord> pageQuery(AuditLogQuery query, int limit) {
+        Condition condition = noCondition();
+        if (query.actorId() != null) {
+            condition = condition.and(AUDIT_LOGS.ACTOR_ID.eq(query.actorId()));
+        }
+        if (query.resourceType() != null) {
+            condition = condition.and(AUDIT_LOGS.RESOURCE_TYPE.eq(query.resourceType()));
+        }
+        if (query.resourceId() != null) {
+            condition = condition.and(AUDIT_LOGS.RESOURCE_ID.eq(query.resourceId()));
+        }
+        if (query.outcome() != null) {
+            condition = condition.and(AUDIT_LOGS.OUTCOME.eq(query.outcome().name()));
+        }
+        if (query.from() != null) {
+            condition = condition.and(EVENT_TIME.ge(query.from()));
+        }
+        if (query.to() != null) {
+            condition = condition.and(EVENT_TIME.lt(query.to()));
+        }
+        if (query.after() != null) {
+            condition = condition.and(row(EVENT_TIME, AUDIT_LOGS.AUDIT_ID)
+                    .lt(query.after().eventTime(), query.after().auditId()));
+        }
+        return dsl.selectFrom(AUDIT_LOGS)
+                .where(condition)
+                .orderBy(EVENT_TIME.desc(), AUDIT_LOGS.AUDIT_ID.desc())
+                .limit(limit);
+    }
+
+    private AuditLogRecord toAuditLogRecord(AuditLogsRecord row) {
         return new AuditLogRecord(
-                auditId,
-                actorId,
-                actorRole,
-                actorRealm,
-                action,
-                resourceType,
-                resourceId,
-                outcome,
-                beforeStateJson,
-                afterStateJson,
-                reason,
-                metadataJson,
-                correlationId,
-                traceId,
-                createdAt
+                row.getAuditId(),
+                row.getActorId(),
+                row.getActorRole(),
+                row.getActorRealm(),
+                row.getAction(),
+                row.getResourceType(),
+                row.getResourceId(),
+                AuditOutcome.valueOf(row.getOutcome()),
+                fromJsonb(row.getBeforeState()),
+                fromJsonb(row.getAfterState()),
+                row.getReason(),
+                fromJsonb(row.getMetadata()),
+                row.getCorrelationId(),
+                row.getTraceId(),
+                AuditSource.valueOf(row.getSource()),
+                row.getOccurredAt(),
+                row.getCreatedAt()
         );
     }
 
-    public List<AuditLogRecord> findRecent(
-            String actorId,
-            String resourceType,
-            String resourceId,
-            AuditOutcome outcome,
-            int limit
-    ) {
-        StringBuilder sql = new StringBuilder("""
-                SELECT
-                    audit_id,
-                    actor_id,
-                    actor_role,
-                    actor_realm,
-                    action,
-                    resource_type,
-                    resource_id,
-                    outcome,
-                    before_state::text AS before_state,
-                    after_state::text AS after_state,
-                    reason,
-                    metadata::text AS metadata,
-                    correlation_id,
-                    trace_id,
-                    created_at
-                FROM mercato_iam.audit_logs
-                WHERE 1 = 1
-                """);
+    private JSONB toJsonb(Map<String, Object> value) {
+        return value == null ? null : JSONB.valueOf(objectMapper.writeValueAsString(value));
+    }
 
-        MapSqlParameterSource params = new MapSqlParameterSource();
-        if (actorId != null && !actorId.isBlank()) {
-            sql.append(" AND actor_id = :actorId");
-            params.addValue("actorId", actorId);
-        }
-        if (resourceType != null && !resourceType.isBlank()) {
-            sql.append(" AND resource_type = :resourceType");
-            params.addValue("resourceType", resourceType);
-        }
-        if (resourceId != null && !resourceId.isBlank()) {
-            sql.append(" AND resource_id = :resourceId");
-            params.addValue("resourceId", resourceId);
-        }
-        if (outcome != null) {
-            sql.append(" AND outcome = :outcome");
-            params.addValue("outcome", outcome.name());
-        }
-
-        sql.append(" ORDER BY created_at DESC, audit_id DESC LIMIT :limit");
-        params.addValue("limit", Math.min(Math.max(limit, 1), 200));
-
-        return jdbcTemplate.query(sql.toString(), params, ROW_MAPPER);
+    private Map<String, Object> fromJsonb(JSONB value) {
+        return value == null ? null : objectMapper.readValue(value.data(), JSON_OBJECT);
     }
 }

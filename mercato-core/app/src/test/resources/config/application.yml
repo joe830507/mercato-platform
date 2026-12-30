@@ -1,0 +1,7 @@
+# Defaults for every test in this module; the main application.yml still applies.
+mercato:
+  iam:
+    audit:
+      # Spring caches the contexts of finished test classes, whose database is already stopped. A purge there
+      # would log errors in the middle of another test.
+      client-info-purge-initial-delay: 1d

@@ -1,10 +1,15 @@
 package io.github.joe830507.mercato.iam.api;
 
 import java.time.Instant;
+import java.util.Map;
 import java.util.UUID;
 
 /**
- * Immutable persisted audit log row returned from {@link AuditLogWriter} and read-only queries.
+ * Persisted audit log row returned from {@link AuditLogWriter} and the audit log API.
+ * The client IP address and User-Agent are left out on purpose, because the API must not expose them.
+ *
+ * @param occurredAt when the event happened; only set for events pulled from Keycloak
+ * @param createdAt  when the row was written
  */
 public record AuditLogRecord(
         UUID auditId,
@@ -15,12 +20,14 @@ public record AuditLogRecord(
         String resourceType,
         String resourceId,
         AuditOutcome outcome,
-        String beforeStateJson,
-        String afterStateJson,
+        Map<String, Object> beforeState,
+        Map<String, Object> afterState,
         String reason,
-        String metadataJson,
+        Map<String, Object> metadata,
         String correlationId,
         String traceId,
+        AuditSource source,
+        Instant occurredAt,
         Instant createdAt
 ) {
 }

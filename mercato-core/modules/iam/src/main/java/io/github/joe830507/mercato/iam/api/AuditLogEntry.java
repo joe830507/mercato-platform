@@ -1,5 +1,6 @@
 package io.github.joe830507.mercato.iam.api;
 
+import java.time.Instant;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -8,6 +9,12 @@ import java.util.Map;
 /**
  * Input payload for appending an immutable audit log entry.
  * Callers must never place bearer tokens, secrets, or sensitive PII in {@code reason} or {@code metadata}.
+ *
+ * @param source         where the action happened; {@link AuditSource#MERCATO} when null
+ * @param sourceEventKey deduplication key of a Keycloak event; null for {@link AuditSource#MERCATO}
+ * @param occurredAt     when a Keycloak event happened; null for {@link AuditSource#MERCATO}
+ * @param ipAddress      client IP address; when null, a Mercato entry takes it from the current HTTP request
+ * @param userAgent      client User-Agent; when null, a Mercato entry takes it from the current HTTP request
  */
 public record AuditLogEntry(
         String actorId,
@@ -21,7 +28,12 @@ public record AuditLogEntry(
         String reason,
         Map<String, Object> metadata,
         String correlationId,
-        String traceId
+        String traceId,
+        AuditSource source,
+        String sourceEventKey,
+        Instant occurredAt,
+        String ipAddress,
+        String userAgent
 ) {
 
     public AuditLogEntry {
@@ -35,6 +47,12 @@ public record AuditLogEntry(
         beforeState = immutableCopy(beforeState);
         afterState = immutableCopy(afterState);
         metadata = immutableCopy(metadata);
+        source = source == null ? AuditSource.MERCATO : source;
+        boolean fromKeycloak = source == AuditSource.KEYCLOAK;
+        if (fromKeycloak != (sourceEventKey != null) || fromKeycloak != (occurredAt != null)) {
+            throw new IllegalArgumentException(
+                    "sourceEventKey and occurredAt are required for KEYCLOAK entries and not allowed otherwise");
+        }
     }
 
     public static Builder builder() {
@@ -68,6 +86,11 @@ public record AuditLogEntry(
         private Map<String, Object> metadata;
         private String correlationId;
         private String traceId;
+        private AuditSource source;
+        private String sourceEventKey;
+        private Instant occurredAt;
+        private String ipAddress;
+        private String userAgent;
 
         private Builder() {
         }
@@ -155,6 +178,26 @@ public record AuditLogEntry(
             return this;
         }
 
+        /**
+         * Marks the entry as an event pulled from Keycloak.
+         */
+        public Builder keycloakEvent(String sourceEventKey, Instant occurredAt) {
+            this.source = AuditSource.KEYCLOAK;
+            this.sourceEventKey = sourceEventKey;
+            this.occurredAt = occurredAt;
+            return this;
+        }
+
+        public Builder ipAddress(String ipAddress) {
+            this.ipAddress = ipAddress;
+            return this;
+        }
+
+        public Builder userAgent(String userAgent) {
+            this.userAgent = userAgent;
+            return this;
+        }
+
         public AuditLogEntry build() {
             return new AuditLogEntry(
                     actorId,
@@ -168,7 +211,12 @@ public record AuditLogEntry(
                     reason,
                     metadata,
                     correlationId,
-                    traceId
+                    traceId,
+                    source,
+                    sourceEventKey,
+                    occurredAt,
+                    ipAddress,
+                    userAgent
             );
         }
     }
