@@ -24,7 +24,7 @@ class AdminApiConfiguration {
         }
         if (!environment.getProperty("mercato.iam.sync.enabled", Boolean.class, false)) {
             log.warn("The IAM admin API is on but mercato.iam.sync.enabled is off: disabled and suspended accounts are "
-                    + "not synced to Keycloak, and there is no backlog metric to alert on");
+                    + "not synced to Keycloak, new staff get no setup email, lockouts are not lifted, and there is no backlog metric to alert on");
         }
     }
 }

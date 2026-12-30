@@ -48,13 +48,22 @@ class AccountLocks {
      * makes those changes run one after another.
      */
     StaffLock lockForStaffChange(String accountId) {
+        return new StaffLock(lockForStaffCreation(), lockAccount(accountId));
+    }
+
+    /**
+     * Also for changes that can affect the number of active {@code SUPER_ADMIN}, but whose account does not exist
+     * yet. Inserting the account then locks it, so a sync task may follow.
+     *
+     * @return the id of the {@code SUPER_ADMIN} role
+     */
+    UUID lockForStaffCreation() {
         limitLockWaits();
-        UUID superAdminRoleId = dsl.select(ROLES.ROLE_ID)
+        return dsl.select(ROLES.ROLE_ID)
                 .from(ROLES)
                 .where(ROLES.ROLE_CODE.eq(MercatoRole.ADMIN.roleCode()))
                 .forUpdate()
                 .fetchSingle(ROLES.ROLE_ID);
-        return new StaffLock(superAdminRoleId, lockAccount(accountId));
     }
 
     /** Buyers never count as {@code SUPER_ADMIN}, so only their own row is locked. */
@@ -64,10 +73,10 @@ class AccountLocks {
     }
 
     /**
-     * For users, staff included, who end their own sessions. That never changes who is an active
-     * {@code SUPER_ADMIN}, so only their own row is locked.
+     * For requests that only give the sync worker something to do: ending sessions, lifting a lockout, sending the
+     * setup email. They never change who is an active {@code SUPER_ADMIN}, so only the account is locked.
      */
-    Optional<LockedAccount> lockForOwnSessions(String accountId) {
+    Optional<LockedAccount> lockForSyncRequest(String accountId) {
         limitLockWaits();
         return lockAccount(accountId);
     }

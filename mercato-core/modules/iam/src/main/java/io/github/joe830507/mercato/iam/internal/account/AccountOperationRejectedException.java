@@ -9,6 +9,8 @@ public class AccountOperationRejectedException extends RuntimeException {
         NOT_FOUND(HttpStatus.NOT_FOUND, "Not Found", "Account not found"),
         INVALID_STATUS_TRANSITION(HttpStatus.CONFLICT, "Invalid Status Transition",
                 "The type or status of the account does not allow this operation"),
+        ACCOUNT_ALREADY_EXISTS(HttpStatus.CONFLICT, "Account Already Exists",
+                "A staff account with this email already exists"),
         LAST_SUPER_ADMIN(HttpStatus.CONFLICT, "Last Super Admin",
                 "At least one active SUPER_ADMIN must remain"),
         ACCOUNT_NOT_ACTIVE(HttpStatus.FORBIDDEN, "Account Not Active", "The account is not active"),
@@ -40,7 +42,7 @@ public class AccountOperationRejectedException extends RuntimeException {
     private final Code code;
     private final transient AccountLocks.LockedAccount account;
 
-    /** @param account the target as it was, or {@code null} if it does not exist */
+    /** @param account the target as it was, or {@code null} if it does not exist or was not read */
     AccountOperationRejectedException(Code code, AccountLocks.LockedAccount account) {
         super(code.detail());
         this.code = code;

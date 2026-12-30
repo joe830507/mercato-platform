@@ -50,7 +50,7 @@ public class SessionRevocationService {
     public void revokeAll(AuthenticatedActor actor) {
         try {
             transaction.executeWithoutResult(status -> {
-                locks.lockForOwnSessions(actor.accountId());
+                locks.lockForSyncRequest(actor.accountId());
                 syncRequests.request(actor.accountId(), KeycloakSyncRequests.Action.LOGOUT, clock.instant());
                 auditLogWriter.recordSuccess(AuditLogEntry.builder()
                         .actor(actor)

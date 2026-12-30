@@ -291,7 +291,7 @@ paths:
         * `roles` 內的角色不存在或屬於買家時回 `400 INVALID_REQUEST`。
       security: [{staffBearer: []}]
       x-required-permissions: ['iam:account:create', 'iam:role:manage']
-      x-implementation-status: planned
+      x-implementation-status: existing
       requestBody:
         required: true
         content:
@@ -346,7 +346,7 @@ paths:
         * P0 沒有「待首次設定」狀態，前端可對所有 `ACTIVE` 的員工顯示「重寄設定信」，已完成設定的人不會收到信。
       security: [{staffBearer: []}]
       x-required-permissions: ['iam:account:create']
-      x-implementation-status: planned
+      x-implementation-status: existing
       requestBody: {$ref: '#/components/requestBodies/Reason'}
       responses:
         '202': {$ref: '#/components/responses/Accepted'}
@@ -524,7 +524,7 @@ paths:
         買家與員工都適用；對非 `ACTIVE` 帳號回 `409 INVALID_STATUS_TRANSITION`。
       security: [{staffBearer: []}]
       x-required-permissions: ['iam:account:unlock']
-      x-implementation-status: planned
+      x-implementation-status: existing
       requestBody: {$ref: '#/components/requestBodies/Reason'}
       responses:
         '202': {$ref: '#/components/responses/Accepted'}

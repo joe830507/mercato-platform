@@ -10,16 +10,16 @@ public class MercatoApplication {
 
     public static void main(String[] args) {
         ConfigurableApplicationContext context = SpringApplication.run(MercatoApplication.class, args);
-        // The staff import is a one-off command: it has finished by now, so do not keep serving.
-        if (ranStaffImport(context)) {
+        // One-off commands have finished by now, so do not keep serving.
+        if (ranOneOffCommand(context)) {
             System.exit(SpringApplication.exit(context));
         }
     }
 
     /**
-     * Asks for the bean instead of reading the property again, so this can never disagree with whether the import ran.
+     * Asks for the bean instead of reading the property again, so this can never disagree with whether a command ran.
      */
-    static boolean ranStaffImport(ApplicationContext context) {
-        return context.containsBean("staffImportRunner");
+    static boolean ranOneOffCommand(ApplicationContext context) {
+        return context.containsBean("staffImportRunner") || context.containsBean("bootstrapRunner");
     }
 }

@@ -46,6 +46,11 @@ class AdminApiSwitchIntegrationTest {
             assertThat(TestTokens.get(port, "/api/v1/admin/me", TestTokens.staff(admin)).statusCode()).isEqualTo(200);
             assertThat(TestTokens.get(port, "/api/v1/admin/iam/accounts?realmType=STAFF", TestTokens.staff(admin))
                     .statusCode()).isEqualTo(404);
+            for (String path : List.of("staff-accounts", "accounts/" + admin + "/setup-email",
+                    "accounts/" + admin + "/unlock")) {
+                assertThat(TestTokens.post(port, "/api/v1/admin/iam/" + path, TestTokens.staff(admin),
+                        "{\"reason\": \"integration test\"}").statusCode()).as(path).isEqualTo(404);
+            }
         }
     }
 

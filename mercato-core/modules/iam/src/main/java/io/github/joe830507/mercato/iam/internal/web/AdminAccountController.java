@@ -10,11 +10,13 @@ import io.github.joe830507.mercato.iam.internal.account.AccountListQuery;
 import io.github.joe830507.mercato.iam.internal.account.AccountStatus;
 import io.github.joe830507.mercato.iam.internal.account.AccountSummary;
 import io.github.joe830507.mercato.iam.internal.account.StatusChange;
+import io.github.joe830507.mercato.iam.internal.account.SyncOperation;
 import java.nio.charset.StandardCharsets;
 import java.time.DateTimeException;
 import java.time.Instant;
 import java.util.Base64;
 import java.util.List;
+import org.springframework.http.HttpStatus;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -22,9 +24,13 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
-/** Lets administrators look up accounts, disable and enable staff, and suspend and unsuspend buyers. */
+/**
+ * Lets administrators look up accounts, disable and enable staff, suspend and unsuspend buyers, resend the setup
+ * email and lift lockouts.
+ */
 @RestController
 @RequestMapping("/api/v1/admin/iam/accounts")
 @ConditionalOnAdminApi
@@ -95,6 +101,24 @@ class AdminAccountController {
     @PreAuthorize("hasAuthority('" + Permissions.IAM_ACCOUNT_SUSPEND + "')")
     AccountDetail unsuspend(@PathVariable String accountId, @RequestBody ReasonRequest request) {
         return change(StatusChange.UNSUSPEND, accountId, request);
+    }
+
+    @PostMapping("/{accountId}/setup-email")
+    @ResponseStatus(HttpStatus.ACCEPTED)
+    @PreAuthorize("hasAuthority('" + Permissions.IAM_ACCOUNT_CREATE + "')")
+    void resendSetupEmail(@PathVariable String accountId, @RequestBody ReasonRequest request) {
+        requestSync(SyncOperation.RESEND_SETUP_EMAIL, accountId, request);
+    }
+
+    @PostMapping("/{accountId}/unlock")
+    @ResponseStatus(HttpStatus.ACCEPTED)
+    @PreAuthorize("hasAuthority('" + Permissions.IAM_ACCOUNT_UNLOCK + "')")
+    void unlock(@PathVariable String accountId, @RequestBody ReasonRequest request) {
+        requestSync(SyncOperation.UNLOCK, accountId, request);
+    }
+
+    private void requestSync(SyncOperation operation, String accountId, ReasonRequest request) {
+        accounts.requestSync(operation, accountId, actorContext.requireStaff(), request.validReason());
     }
 
     private AccountDetail change(StatusChange change, String accountId, ReasonRequest request) {
