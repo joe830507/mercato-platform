@@ -132,7 +132,8 @@ class AuthorizationUnresponsiveDatabaseIntegrationTest {
             for (int i = 0; i < dataSource.getMaximumPoolSize(); i++) {
                 Connection connection = dataSource.getConnection();
                 connections.add(connection);
-                assertThat(connection.getNetworkTimeout()).isZero();
+                // The pool's own socketTimeout from application.yml
+                assertThat(connection.getNetworkTimeout()).isEqualTo(60_000);
             }
         } finally {
             for (Connection connection : connections) {

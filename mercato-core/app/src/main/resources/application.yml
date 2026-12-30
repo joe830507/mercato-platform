@@ -20,6 +20,12 @@ spring:
         # Seconds. After a query timeout the driver waits this long for its cancel request, which an unresponsive
         # database never answers. It never limits the queries themselves (default: 10).
         cancelSignalTimeout: 1
+        # Seconds to wait for bytes from the database, so also the longest a single statement may run or wait for a
+        # lock. Then the connection is closed and the caller fails. Authorization sets a shorter limit of its own.
+        # Flyway migrations use their own connections without this limit (ModuleFlywayConfiguration). 0 = no limit.
+        socketTimeout: ${MERCATO_DB_SOCKET_TIMEOUT_SECONDS:60}
+        # Lets the operating system notice a dead peer; how soon depends on its own settings.
+        tcpKeepAlive: true
   flyway:
     # Disabled in favor of per-module Flyway migrations in ModuleFlywayConfiguration
     enabled: false

@@ -3,6 +3,7 @@ package io.github.joe830507.mercato;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.util.List;
+import java.util.Properties;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.regex.Matcher;
@@ -11,6 +12,7 @@ import javax.sql.DataSource;
 import org.flywaydb.core.Flyway;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.flyway.autoconfigure.FlywayMigrationInitializer;
+import org.springframework.boot.jdbc.DataSourceBuilder;
 import org.springframework.boot.sql.init.dependency.DatabaseInitializationDependencyConfigurer;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -18,6 +20,7 @@ import org.springframework.context.annotation.Import;
 import org.springframework.core.io.Resource;
 import org.springframework.core.io.support.PathMatchingResourcePatternResolver;
 import org.springframework.core.io.support.ResourcePatternResolver;
+import org.springframework.jdbc.datasource.SimpleDriverDataSource;
 
 /**
  * Dynamically discovers and executes independent Flyway migrations for each domain module schema
@@ -65,8 +68,25 @@ public class ModuleFlywayConfiguration {
             ResourcePatternResolver resourcePatternResolver
     ) {
         List<String> modules = discoverMigrationModules(resourcePatternResolver);
-        Flyway primaryFlyway = configureModuleFlyway(dataSource, modules.getFirst());
-        return new FlywayMigrationInitializer(primaryFlyway, ignored -> migrateAllModules(dataSource, modules));
+        DataSource migrationDataSource = migrationDataSource(dataSource);
+        Flyway primaryFlyway = configureModuleFlyway(migrationDataSource, modules.getFirst());
+        return new FlywayMigrationInitializer(
+                primaryFlyway, ignored -> migrateAllModules(migrationDataSource, modules));
+    }
+
+    /**
+     * Same database and user as the pool, but plain connections without its driver properties: a migration may
+     * run, or wait for another instance's migration, for longer than the pool's {@code socketTimeout} allows.
+     */
+    private static DataSource migrationDataSource(DataSource pool) {
+        SimpleDriverDataSource dataSource =
+                DataSourceBuilder.derivedFrom(pool).type(SimpleDriverDataSource.class).build();
+        Properties properties = new Properties();
+        properties.setProperty("tcpKeepAlive", "true");
+        // Seconds. Covers only connecting, so that startup fails instead of hanging if nothing answers.
+        properties.setProperty("loginTimeout", "10");
+        dataSource.setConnectionProperties(properties);
+        return dataSource;
     }
 
     public static boolean isValidMigrationFilename(String fileName) {
