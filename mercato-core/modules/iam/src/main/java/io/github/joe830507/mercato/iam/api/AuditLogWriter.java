@@ -16,7 +16,8 @@ package io.github.joe830507.mercato.iam.api;
  * </ul>
  *
  * <p>Only allowlisted fields of the before and after states are stored, and fields named like a
- * credential are dropped everywhere. The rest of the row is still written.
+ * credential are dropped everywhere. Recognizable credentials in {@code reason} and tokens in metadata text
+ * are replaced by {@code [REDACTED]}. The rest of the row is still written.
  */
 public interface AuditLogWriter {
 

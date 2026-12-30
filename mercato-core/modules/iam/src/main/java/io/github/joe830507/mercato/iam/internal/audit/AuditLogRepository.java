@@ -6,6 +6,7 @@ import static org.jooq.impl.DSL.coalesce;
 import static org.jooq.impl.DSL.currentInstant;
 import static org.jooq.impl.DSL.noCondition;
 import static org.jooq.impl.DSL.row;
+import static org.jooq.impl.DSL.select;
 
 import io.github.joe830507.mercato.iam.api.AuditLogRecord;
 import io.github.joe830507.mercato.iam.api.AuditOutcome;
@@ -80,11 +81,18 @@ public class AuditLogRepository {
     }
 
     /**
-     * Deletes expired client details. Uses database time, like the trigger that rejects early deletes.
+     * Deletes up to {@code limit} expired client details and returns how many. Uses database time, like the
+     * trigger that rejects early deletes. Rows that another instance is deleting are skipped.
      */
-    public int deleteExpiredClientInfo() {
+    public int deleteExpiredClientInfo(int limit) {
         return dsl.deleteFrom(AUDIT_CLIENT_INFO)
-                .where(AUDIT_CLIENT_INFO.PURGE_AFTER.le(currentInstant()))
+                .where(AUDIT_CLIENT_INFO.AUDIT_ID.in(select(AUDIT_CLIENT_INFO.AUDIT_ID)
+                        .from(AUDIT_CLIENT_INFO)
+                        .where(AUDIT_CLIENT_INFO.PURGE_AFTER.le(currentInstant()))
+                        .orderBy(AUDIT_CLIENT_INFO.PURGE_AFTER)
+                        .limit(limit)
+                        .forUpdate()
+                        .skipLocked()))
                 .execute();
     }
 

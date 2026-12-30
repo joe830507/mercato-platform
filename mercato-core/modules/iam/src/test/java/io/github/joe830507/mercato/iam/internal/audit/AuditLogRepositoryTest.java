@@ -152,7 +152,7 @@ class AuditLogRepositoryTest {
         repository.insertClientInfo(id(1), "192.0.2.1", "agent", now);
         repository.insertClientInfo(id(2), "2001:db8::1", null, now.plusSeconds(3600));
 
-        assertThat(repository.deleteExpiredClientInfo()).isEqualTo(1);
+        assertThat(repository.deleteExpiredClientInfo(10)).isEqualTo(1);
 
         assertThat(dsl.fetchValues(AUDIT_CLIENT_INFO.AUDIT_ID)).containsExactly(id(2));
         assertThat(ids(all(null))).containsExactly(id(2), id(1));

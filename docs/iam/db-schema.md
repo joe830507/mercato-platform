@@ -448,7 +448,7 @@ P0 種子：
 | ----- | ----- | ----- |
 | `idx_audit_logs_created_at (created_at DESC)` | 現況 | 依寫入時間查詢。審計清單改用下方的新索引 |
 | `idx_audit_logs_actor_created (actor_id, created_at DESC)` | 現況 | 依操作者查詢 |
-| `idx_audit_logs_resource (resource_type, resource_id, created_at DESC)` | 現況 | 依對象查詢；判斷 `metadata.initialPassword` 時查該帳號先前的 `REGISTER`、`PASSWORD_CHANGED` |
+| `idx_audit_logs_resource (resource_type, resource_id, created_at DESC)` | 現況 | 依對象查詢；判斷 `metadata.initialCredential` 時查該帳號先前的 `REGISTER`、`PASSWORD_CHANGED` |
 | `idx_audit_logs_correlation (correlation_id)` | 現況 | 依關聯碼查詢 |
 | `idx_audit_logs_event_time ((COALESCE(occurred_at, created_at)) DESC, audit_id DESC)` | **新增** | 審計清單的時間篩選、排序與游標分頁 |
 | `uq_audit_logs_source_event (source, source_event_key) WHERE source_event_key IS NOT NULL` | **新增** | 唯一，擋下重複的 Keycloak 事件 |
@@ -456,7 +456,8 @@ P0 種子：
 * 既有資料**不能回填**，trigger 會擋 `UPDATE`。`source` 靠預設值補上，`occurred_at` 保持空值，符合新的 CHECK。
 * `source` 有預設值 `MERCATO`，寫入 Keycloak 事件時必須明確填 `KEYCLOAK`，漏填會被 CHECK 擋下。
 * `AUDIT_EVENT_GAP` 由我們的程式產生，但 `source` 一律填 `KEYCLOAK`，`occurred_at` 填缺口起點。
-* 命中敏感鍵名時，剔除該欄後照常寫入，並遞增計數、寫 `ERROR`、發告警，不擋下整筆紀錄。
+* 命中敏感鍵名時剔除該欄；`reason` 與 `metadata` 文字中的憑證改為 `[REDACTED]`。兩者都照常寫入，並遞增計數、寫 `ERROR`、發告警，不擋下整筆紀錄。完整規則與限制見設計第六節。
+* 文字欄位一律移除控制字元，`reason` 的換行與 Tab 改成空白；`metadata` 只移除 NUL。
 * `source_event_key` 的唯一索引有條件，`ON CONFLICT` 必須寫出同樣的條件才能對上：
 
   ```sql
@@ -486,12 +487,12 @@ IP 與 User-Agent 是個資，需要到期清除，而 `audit_logs` 永遠不能
 
 | 索引 | 服務的查詢 |
 | ----- | ----- |
-| `idx_audit_client_info_purge_after (purge_after)` | 每日清除：`DELETE ... WHERE purge_after <= now()` |
+| `idx_audit_client_info_purge_after (purge_after)` | 每日清除：分批刪除 `purge_after <= now()` 的列 |
 | `pk_audit_client_info` | 查審計時以 `audit_id` 帶出 IP |
 
 * 外鍵只限制被參照的 `audit_logs`。刪除這張表的列不會動到審計主體，也不會觸發它的 trigger。
 * 資料庫沒有約束能保證 `purge_after` 剛好是 180 天，要由測試把關。
-* 清除每天執行一次，資料最多留 181 天，這是可接受的誤差。查詢審計時不另外過濾 `purge_after`。
+* 清除每天執行一次，每批最多 1,000 列，各自一個短交易，並略過其他實例正在刪除的列。資料最多留 181 天，這是可接受的誤差。查詢審計時不另外過濾 `purge_after`。
 * trigger 與清除 SQL 都用資料庫時間 `now()`，兩邊的判斷才會一致。測試無法靠假時鐘快轉，改為直接寫入 `purge_after` 已過期的資料。
 * 與審計在同一個交易寫入。
 
@@ -750,7 +751,7 @@ V1、V2 不修改。依設計 [4.4](../design/iam.md#44-由-v2-演進) 的順序
 | Q9 | 註銷與去識別化 | P0 不變。P1 先轉 `DEACTIVATED`，再把 Email 與姓名清成空值，不用含帳號 ID 的假 Email。**原 Email 能否重新註冊仍待 P1 決定** | [3.1](#31-accounts新增) |
 | Q10 | 帳號清單的篩選 | `realmType` 必填，Email 完整比對 | [3.1](#31-accounts新增) |
 | Q11 | 審計清單的時間依據 | 排序、篩選與游標都用 `COALESCE(occurred_at, created_at)`，再比 `audit_id`，並新增運算式索引 | [3.10](#310-audit_logs變更)、[4.3](#43-審計清單分頁) |
-| Q12 | 命中敏感鍵名 | 剔除該欄後照常寫入，並計數、寫 `ERROR`、發告警 | [3.10](#310-audit_logs變更) |
+| Q12 | 命中敏感鍵名 | 剔除該欄後照常寫入，並計數、寫 `ERROR`、發告警；文字中的憑證則遮蔽 | [3.10](#310-audit_logs變更) |
 | Q13 | 沒有同步工作列時的 `keycloakSync` | `SYNCED` | [3.8](#38-keycloak_sync_tasks新增) |
 | Q14 | `reason` 的欄位長度 | 維持 `VARCHAR(512)` | [3.10](#310-audit_logs變更) |
 

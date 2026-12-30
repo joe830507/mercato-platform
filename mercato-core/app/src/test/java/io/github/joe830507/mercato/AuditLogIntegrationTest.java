@@ -336,6 +336,46 @@ class AuditLogIntegrationTest {
     }
 
     @Test
+    void cleansControlCharactersAndRedactsTheReasonBeforeTruncatingIt() {
+        double before = meterRegistry.counter(DefaultAuditLogWriter.SENSITIVE_FIELD_BLOCKED_METRIC).count();
+        AuditLogRecord written = auditLogWriter.recordDenied(entry()
+                .actorId("sub\r\n\u0085x")
+                // Only the start of the token fits into the column, so it must be redacted before truncating.
+                .reason("line1\r\nline2\tend\u0007 " + "x".repeat(480) + " Bearer " + "s3cr3t".repeat(20))
+                .build());
+
+        assertThat(written.actorId()).isEqualTo("subx");
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT reason FROM mercato_iam.audit_logs WHERE audit_id = ?", String.class, written.auditId()))
+                .isEqualTo(written.reason())
+                .startsWith("line1 line2 end x")
+                .contains(" Bearer [")
+                .doesNotContain("s3cr3t")
+                .hasSizeLessThanOrEqualTo(512);
+        assertThat(meterRegistry.counter(DefaultAuditLogWriter.SENSITIVE_FIELD_BLOCKED_METRIC).count())
+                .isEqualTo(before + 1);
+    }
+
+    @Test
+    void purgeJobDeletesEverythingWhenThereIsMoreThanOneBatch() {
+        jdbcTemplate.update("""
+                WITH logs AS (
+                    INSERT INTO mercato_iam.audit_logs (audit_id, actor_id, actor_role, actor_realm, action,
+                        resource_type, resource_id, outcome, correlation_id, created_at)
+                    SELECT gen_random_uuid(), 'a', 'NONE', 'r', 'TEST', 'test', ?, 'SUCCESS', 'c', now()
+                    FROM generate_series(1, 2500)
+                    RETURNING audit_id)
+                INSERT INTO mercato_iam.audit_client_info (audit_id, ip_address, purge_after)
+                SELECT audit_id, '192.0.2.1', now() - interval '1 day' FROM logs
+                """, resourceId);
+        assertThat(countClientInfo()).isEqualTo(2500);
+
+        purgeJob.purgeExpired();
+
+        assertThat(countClientInfo()).isZero();
+    }
+
+    @Test
     void purgeJobDeletesOnlyExpiredClientInfo() {
         auditLogWriter.recordDenied(entry().ipAddress("192.0.2.1").build());
         AuditLogRecord expired = auditLogWriter.recordDenied(entry().build());

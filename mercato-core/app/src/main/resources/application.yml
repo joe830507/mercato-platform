@@ -33,6 +33,8 @@ mercato:
     audit:
       # Deletes client IP addresses and User-Agents of audit logs once their 180 days are over
       client-info-purge-enabled: ${MERCATO_AUDIT_CLIENT_INFO_PURGE_ENABLED:true}
+      # Wait after startup before the first run; later runs are one day apart
+      client-info-purge-initial-delay: 1m
   sample-data:
     # Demo products for local use; never enable in production
     enabled: ${MERCATO_SAMPLE_DATA_ENABLED:false}

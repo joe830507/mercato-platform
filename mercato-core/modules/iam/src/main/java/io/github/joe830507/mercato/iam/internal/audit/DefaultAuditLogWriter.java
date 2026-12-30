@@ -16,6 +16,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
 import org.slf4j.Logger;
@@ -32,7 +33,7 @@ import tools.jackson.databind.ObjectMapper;
 
 /**
  * Default PostgreSQL implementation of {@link AuditLogWriter} with dual transaction semantics
- * and centralized column-length / NUL-byte sanitization matching {@code mercato_iam.audit_logs}.
+ * and centralized column-length / control-character sanitization matching {@code mercato_iam.audit_logs}.
  * The client IP address and User-Agent go to {@code mercato_iam.audit_client_info} in the same
  * transaction, so that they can expire while the audit row stays immutable.
  */
@@ -80,7 +81,7 @@ public class DefaultAuditLogWriter implements AuditLogWriter {
                 .description("Total number of failed audit log writes")
                 .register(meterRegistry);
         this.sensitiveFieldBlockedCounter = Counter.builder(SENSITIVE_FIELD_BLOCKED_METRIC)
-                .description("Total number of fields dropped from audit logs because of a sensitive name")
+                .description("Total number of sensitive fields and values removed from audit logs")
                 .register(meterRegistry);
     }
 
@@ -125,6 +126,8 @@ public class DefaultAuditLogWriter implements AuditLogWriter {
         Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
 
         List<String> blockedFields = new ArrayList<>();
+        AuditTextSanitizer.Result reason = AuditTextSanitizer.sanitizeReason(entry.reason());
+        blockedFields.addAll(Collections.nCopies(reason.redactions(), "reason"));
         AuditLogRecord auditLog = new AuditLogRecord(
                 uuidGenerator.generate(),
                 sanitizeRequired(entry.actorId(), MAX_ACTOR_ID_LENGTH, "unknown"),
@@ -136,7 +139,7 @@ public class DefaultAuditLogWriter implements AuditLogWriter {
                 outcome,
                 fieldFilter.filterState(entry.beforeState(), blockedFields),
                 fieldFilter.filterState(entry.afterState(), blockedFields),
-                sanitizeNullable(entry.reason(), MAX_REASON_LENGTH),
+                truncate(reason.text(), MAX_REASON_LENGTH),
                 fieldFilter.filterMetadata(entry.metadata(), blockedFields),
                 sanitizeRequired(entry.correlationId(), MAX_CORRELATION_ID_LENGTH, "req_unknown"),
                 sanitizeNullable(entry.traceId(), MAX_TRACE_ID_LENGTH),
@@ -148,14 +151,14 @@ public class DefaultAuditLogWriter implements AuditLogWriter {
             sensitiveFieldBlockedCounter.increment(blockedFields.size());
             // Field names only: the values are what must not leak.
             log.error(
-                    "AUDIT_SENSITIVE_FIELD_BLOCKED: dropped fields {} from audit log (action={}, correlation_id={})",
+                    "AUDIT_SENSITIVE_FIELD_BLOCKED: removed sensitive data in fields {} from audit log (action={}, correlation_id={})",
                     blockedFields.stream().map(LogSanitizer::sanitize).toList(),
                     LogSanitizer.sanitize(auditLog.action()),
                     LogSanitizer.sanitize(auditLog.correlationId())
             );
         }
 
-        repository.insert(auditLog, requireSourceEventKeyFits(entry.sourceEventKey()));
+        repository.insert(auditLog, cleanSourceEventKey(entry.sourceEventKey()));
         saveClientInfo(entry, auditLog);
         return auditLog;
     }
@@ -179,12 +182,13 @@ public class DefaultAuditLogWriter implements AuditLogWriter {
     }
 
     /** A cut-off key could match another event, so an oversized one is an error. */
-    private static String requireSourceEventKeyFits(String sourceEventKey) {
-        if (sourceEventKey != null && sourceEventKey.length() > MAX_SOURCE_EVENT_KEY_LENGTH) {
+    private static String cleanSourceEventKey(String sourceEventKey) {
+        String cleaned = sourceEventKey == null ? null : AuditTextSanitizer.stripControlCharacters(sourceEventKey);
+        if (cleaned != null && cleaned.length() > MAX_SOURCE_EVENT_KEY_LENGTH) {
             throw new IllegalArgumentException(
                     "sourceEventKey must not exceed " + MAX_SOURCE_EVENT_KEY_LENGTH + " characters");
         }
-        return sourceEventKey;
+        return cleaned;
     }
 
     /** Drops the IPv6 zone, which only has meaning on this host. A cut-off address would be a wrong one. */
@@ -193,17 +197,13 @@ public class DefaultAuditLogWriter implements AuditLogWriter {
             return null;
         }
         int zone = raw.indexOf('%');
-        String cleaned = stripControlCharacters(zone >= 0 ? raw.substring(0, zone) : raw).strip();
+        String cleaned = AuditTextSanitizer.stripControlCharacters(zone >= 0 ? raw.substring(0, zone) : raw).strip();
         return cleaned.isEmpty() || cleaned.length() > MAX_IP_ADDRESS_LENGTH ? null : cleaned;
     }
 
     private static String sanitizeUserAgent(String raw) {
-        String cleaned = raw == null ? null : sanitizeNullable(stripControlCharacters(raw), MAX_USER_AGENT_LENGTH);
+        String cleaned = sanitizeNullable(raw, MAX_USER_AGENT_LENGTH);
         return cleaned == null || cleaned.isBlank() ? null : cleaned;
-    }
-
-    private static String stripControlCharacters(String raw) {
-        return raw.replaceAll("\\p{Cntrl}", "");
     }
 
     private static String sanitizeRequired(String raw, int maxLength, String fallback) {
@@ -212,17 +212,17 @@ public class DefaultAuditLogWriter implements AuditLogWriter {
     }
 
     private static String sanitizeNullable(String raw, int maxLength) {
-        if (raw == null) {
-            return null;
-        }
-        String cleaned = AuditFieldFilter.stripNul(raw);
-        if (cleaned.length() <= maxLength) {
-            return cleaned;
+        return raw == null ? null : truncate(AuditTextSanitizer.stripControlCharacters(raw), maxLength);
+    }
+
+    private static String truncate(String text, int maxLength) {
+        if (text == null || text.length() <= maxLength) {
+            return text;
         }
         int end = maxLength;
-        if (Character.isHighSurrogate(cleaned.charAt(end - 1))) {
+        if (Character.isHighSurrogate(text.charAt(end - 1))) {
             end--;
         }
-        return cleaned.substring(0, end);
+        return text.substring(0, end);
     }
 }

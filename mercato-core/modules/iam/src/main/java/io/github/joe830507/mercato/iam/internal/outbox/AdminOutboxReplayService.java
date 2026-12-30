@@ -3,6 +3,7 @@ package io.github.joe830507.mercato.iam.internal.outbox;
 import io.github.joe830507.mercato.iam.api.AuditLogEntry;
 import io.github.joe830507.mercato.iam.api.AuditLogWriter;
 import io.github.joe830507.mercato.iam.api.AuthenticatedActor;
+import io.github.joe830507.mercato.iam.internal.audit.AuditTextSanitizer;
 import io.github.joe830507.mercato.iam.internal.security.LogSanitizer;
 import io.github.joe830507.mercato.libs.outbox.OutboxEvent;
 import io.github.joe830507.mercato.libs.outbox.OutboxReplayService;
@@ -44,7 +45,8 @@ public class AdminOutboxReplayService {
         Objects.requireNonNull(actor, "actor must not be null");
 
         String safeActorId = LogSanitizer.sanitize(actor.subjectId());
-        String safeReason = LogSanitizer.sanitize(reason);
+        // The audit log writer redacts on its own; this copy is for the application log.
+        String safeReason = AuditTextSanitizer.sanitizeReason(reason).text();
         OutboxEvent replayed = outboxReplayService.replay(eventId, safeActorId, safeReason);
 
         AuditLogEntry auditEntry = AuditLogEntry.builder()

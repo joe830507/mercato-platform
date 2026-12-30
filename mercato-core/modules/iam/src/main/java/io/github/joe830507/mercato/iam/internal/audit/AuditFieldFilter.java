@@ -2,12 +2,14 @@ package io.github.joe830507.mercato.iam.internal.audit;
 
 import io.github.joe830507.mercato.iam.internal.security.LogSanitizer;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.regex.Pattern;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import tools.jackson.core.type.TypeReference;
@@ -16,8 +18,9 @@ import tools.jackson.databind.ObjectMapper;
 /**
  * Decides which fields of an audit entry may be stored (section 6 of the IAM design).
  *
- * <p>Fields named like a credential are dropped at any depth and reported to the caller. The before and
- * after states also keep only allowlisted top-level fields.
+ * <p>Fields named like a credential are dropped at any depth, and tokens inside text values are redacted.
+ * Both are reported to the caller by field name. The before and after states also keep only allowlisted
+ * top-level fields.
  */
 final class AuditFieldFilter {
 
@@ -25,8 +28,11 @@ final class AuditFieldFilter {
 
     private static final Set<String> STATE_FIELDS =
             Set.of("status", "roleCode", "scopeType", "scopeId", "permissionCodes", "version");
-    private static final List<String> SENSITIVE_NAME_PARTS =
-            List.of("password", "token", "secret", "cookie", "authorization");
+    /** Compared with names in lower case and without punctuation, so {@code card_number} matches too. */
+    static final List<String> SENSITIVE_NAME_PARTS = List.of(
+            "password", "token", "secret", "cookie", "authorization",
+            "totp", "otpcode", "recoverycode", "cardnumber", "cvv", "cvc");
+    private static final Pattern PUNCTUATION = Pattern.compile("[^\\p{L}\\p{N}]");
     private static final TypeReference<LinkedHashMap<String, Object>> JSON_OBJECT = new TypeReference<>() {
     };
 
@@ -66,19 +72,23 @@ final class AuditFieldFilter {
             if (isSensitive(name)) {
                 blockedFields.add(name);
             } else {
-                filtered.put(name, filterValue(value, blockedFields));
+                filtered.put(name, filterValue(name, value, blockedFields));
             }
         });
         return filtered;
     }
 
-    private static Object filterValue(Object value, List<String> blockedFields) {
+    private static Object filterValue(String name, Object value, List<String> blockedFields) {
         return switch (value) {
-            case String text -> stripNul(text);
+            case String text -> {
+                AuditTextSanitizer.Result result = AuditTextSanitizer.redactMetadataText(stripNul(text));
+                blockedFields.addAll(Collections.nCopies(result.redactions(), name));
+                yield result.text();
+            }
             case Map<?, ?> object -> filterObject(object, blockedFields);
             case List<?> array -> {
                 List<Object> filtered = new ArrayList<>(array.size());
-                array.forEach(item -> filtered.add(filterValue(item, blockedFields)));
+                array.forEach(item -> filtered.add(filterValue(name, item, blockedFields)));
                 yield filtered;
             }
             case null, default -> value;
@@ -86,12 +96,12 @@ final class AuditFieldFilter {
     }
 
     private static boolean isSensitive(String name) {
-        String lowerCase = name.toLowerCase(Locale.ROOT);
-        return SENSITIVE_NAME_PARTS.stream().anyMatch(lowerCase::contains);
+        String normalized = PUNCTUATION.matcher(name).replaceAll("").toLowerCase(Locale.ROOT);
+        return SENSITIVE_NAME_PARTS.stream().anyMatch(normalized::contains);
     }
 
     /** PostgreSQL cannot store NUL in text or JSONB. */
-    static String stripNul(String raw) {
+    private static String stripNul(String raw) {
         return raw.replace("\u0000", "");
     }
 }

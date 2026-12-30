@@ -49,12 +49,35 @@ class AuditFieldFilterTest {
     @ParameterizedTest
     @ValueSource(strings = {
             "password", "passwordHash", "PASSWORD", "access_token", "refreshToken", "clientSecret", "Set-Cookie",
-            "Authorization", "pass\u0000word"
+            "Authorization", "pass\u0000word", "pass-word", "TOTP", "otp_code", "recovery.codes", "card number", "CVV", "cvc2"
     })
     void metadataDropsSensitiveNames(String name) {
         assertThat(filter.filterMetadata(Map.of(name, "x", "topic", "orders"), blocked))
                 .isEqualTo(Map.of("topic", "orders"));
         assertThat(blocked).hasSize(1);
+    }
+
+    @Test
+    void metadataKeepsTheInitialCredentialFlag() {
+        assertThat(filter.filterMetadata(Map.of("initialCredential", true), blocked))
+                .isEqualTo(Map.of("initialCredential", true));
+        assertThat(blocked).isEmpty();
+    }
+
+    @Test
+    void metadataTextRedactsTokensButKeepsNumbersAndLineBreaks() {
+        Map<String, Object> metadata = Map.of(
+                "path", "/x/eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2ln/y",
+                "headers", List.of("bearer abc.def", "Basic plan"),
+                "text", "4111111111111111\nnext"
+        );
+
+        assertThat(filter.filterMetadata(metadata, blocked)).isEqualTo(Map.of(
+                "path", "/x/[REDACTED]/y",
+                "headers", List.of("bearer [REDACTED]", "Basic plan"),
+                "text", "4111111111111111\nnext"
+        ));
+        assertThat(blocked).containsExactlyInAnyOrder("path", "headers");
     }
 
     @Test
