@@ -10,8 +10,9 @@ export function ApiProvider({ client, children }: { client?: ApiClient; children
     () =>
       new QueryClient({
         defaultOptions: {
-          queries: { retry: false, refetchOnWindowFocus: false },
-          mutations: { retry: false },
+          // networkMode: 'always'：離線時照常送出並立即失敗。預設會暫停，恢復連線後自動送出寫入。
+          queries: { retry: false, refetchOnWindowFocus: false, networkMode: 'always' },
+          mutations: { retry: false, networkMode: 'always' },
         },
       }),
   );
