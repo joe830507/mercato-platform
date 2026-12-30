@@ -2,6 +2,7 @@ package io.github.joe830507.mercato.iam.api;
 
 import java.util.Collections;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -54,6 +55,7 @@ public record AuditLogEntry(
     }
 
     public static final class Builder {
+        private List<String> actorRoles;
         private String actorId;
         private String actorRole;
         private String actorRealm;
@@ -70,7 +72,12 @@ public record AuditLogEntry(
         private Builder() {
         }
 
+        /**
+         * Also records all of the actor's roles as {@code actorRoles} in the metadata.
+         */
         public Builder actor(AuthenticatedActor actor) {
+            this.actorRoles = actor.roleCodes().stream().sorted().toList();
+            this.metadata = withActorRoles(this.metadata);
             this.actorId = actor.subjectId();
             this.actorRole = actor.primaryRole();
             this.actorRealm = actor.realm().realmName();
@@ -125,8 +132,17 @@ public record AuditLogEntry(
         }
 
         public Builder metadata(Map<String, Object> metadata) {
-            this.metadata = metadata;
+            this.metadata = withActorRoles(metadata);
             return this;
+        }
+
+        private Map<String, Object> withActorRoles(Map<String, Object> metadata) {
+            if (actorRoles == null) {
+                return metadata;
+            }
+            Map<String, Object> result = metadata == null ? new LinkedHashMap<>() : new LinkedHashMap<>(metadata);
+            result.put("actorRoles", actorRoles);
+            return result;
         }
 
         public Builder correlationId(String correlationId) {

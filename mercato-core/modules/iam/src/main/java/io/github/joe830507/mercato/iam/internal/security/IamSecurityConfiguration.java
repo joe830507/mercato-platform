@@ -4,6 +4,7 @@ import io.github.joe830507.mercato.iam.api.ActorRealm;
 import io.github.joe830507.mercato.iam.api.AuditLogWriter;
 import io.github.joe830507.mercato.iam.api.AuthenticatedActor;
 import io.github.joe830507.mercato.iam.api.Permissions;
+import io.github.joe830507.mercato.iam.internal.account.AccountAuthorizationResolver;
 import io.github.joe830507.mercato.libs.outbox.OutboxFailedEventQuery;
 import io.github.joe830507.mercato.libs.outbox.OutboxProperties;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -45,9 +46,13 @@ import org.springframework.security.oauth2.jwt.JwtTimestampValidator;
 import org.springframework.security.oauth2.jwt.NimbusJwtDecoder;
 import org.springframework.security.oauth2.server.resource.web.authentication.BearerTokenAuthenticationFilter;
 import org.springframework.security.web.SecurityFilterChain;
+import org.springframework.security.web.access.intercept.AuthorizationFilter;
 import org.springframework.security.web.access.intercept.RequestAuthorizationContext;
 import org.springframework.security.web.context.SecurityContextHolderFilter;
 import org.springframework.security.web.firewall.RequestRejectedHandler;
+import org.springframework.security.web.servlet.util.matcher.PathPatternRequestMatcher;
+import org.springframework.security.web.util.matcher.OrRequestMatcher;
+import org.springframework.security.web.util.matcher.RequestMatcher;
 import org.springframework.web.filter.OncePerRequestFilter;
 import tools.jackson.databind.ObjectMapper;
 
@@ -60,6 +65,13 @@ import tools.jackson.databind.ObjectMapper;
 @EnableMethodSecurity
 @EnableConfigurationProperties(IamSecurityProperties.class)
 public class IamSecurityConfiguration {
+
+    static final RequestMatcher ADMIN_API = PathPatternRequestMatcher.withDefaults().matcher("/api/v1/admin/**");
+    private static final RequestMatcher BUYER_API = PathPatternRequestMatcher.withDefaults().matcher("/api/v1/**");
+    private static final RequestMatcher PUBLIC_API = new OrRequestMatcher(
+            PathPatternRequestMatcher.withDefaults().matcher(HttpMethod.GET, "/api/v1/products/**"),
+            PathPatternRequestMatcher.withDefaults().matcher(HttpMethod.GET, "/api/v1/search/**")
+    );
 
     @Bean
     @ConditionalOnMissingBean(OutboxFailedEventQuery.class)
@@ -124,9 +136,26 @@ public class IamSecurityConfiguration {
             MercatoJwtAuthenticationConverter jwtAuthenticationConverter,
             MercatoAuthenticationEntryPoint authenticationEntryPoint,
             MercatoAccessDeniedHandler accessDeniedHandler,
+            IamSecurityProperties properties,
+            AccountAuthorizationResolver accountAuthorizationResolver,
+            ObjectMapper objectMapper,
+            MeterRegistry meterRegistry,
             Environment environment
     ) throws Exception {
         boolean localProfileActive = environment.acceptsProfiles(Profiles.of("local"));
+
+        if (properties.getAuthorizationSource() != AuthorizationSource.TOKEN) {
+            // Inside ExceptionTranslationFilter, so AccountNotActiveException becomes a 403.
+            http.addFilterBefore(
+                    new AccountAuthorizationFilter(
+                            properties.getAuthorizationSource(),
+                            accountAuthorizationResolver,
+                            objectMapper,
+                            meterRegistry
+                    ),
+                    AuthorizationFilter.class
+            );
+        }
 
         return http
                 .csrf(AbstractHttpConfigurer::disable)
@@ -138,15 +167,15 @@ public class IamSecurityConfiguration {
                 )
                 .authorizeHttpRequests(auth -> {
                     auth.requestMatchers(HttpMethod.GET, "/actuator/health", "/actuator/health/**").permitAll();
-                    auth.requestMatchers(HttpMethod.GET, "/api/v1/products/**", "/api/v1/search/**").permitAll();
+                    auth.requestMatchers(PUBLIC_API).permitAll();
                     if (localProfileActive) {
                         auth.requestMatchers("/v3/api-docs/**", "/swagger-ui/**", "/swagger-ui.html").permitAll();
                     }
                     auth.requestMatchers(HttpMethod.GET, "/api/v1/admin/outbox/events")
                             .hasAuthority(Permissions.OUTBOX_EVENT_READ);
                     auth.requestMatchers("/api/v1/admin/outbox/**").hasAuthority(Permissions.OUTBOX_EVENT_REPLAY);
-                    auth.requestMatchers("/api/v1/admin/**").access(anyPermissionIn(ActorRealm.STAFF));
-                    auth.requestMatchers("/api/v1/**").access(anyPermissionIn(ActorRealm.BUYER));
+                    auth.requestMatchers(ADMIN_API).access(anyPermissionIn(ActorRealm.STAFF));
+                    auth.requestMatchers(BUYER_API).access(anyPermissionIn(ActorRealm.BUYER));
                     auth.anyRequest().denyAll();
                 })
                 .oauth2ResourceServer(oauth2 -> oauth2
@@ -165,8 +194,24 @@ public class IamSecurityConfiguration {
     }
 
     /**
+     * The realm a request needs, or empty if it needs no account: public and unmapped paths.
+     */
+    static Optional<ActorRealm> requiredRealm(HttpServletRequest request) {
+        if (PUBLIC_API.matches(request)) {
+            return Optional.empty();
+        }
+        if (ADMIN_API.matches(request)) {
+            return Optional.of(ActorRealm.STAFF);
+        }
+        return BUYER_API.matches(request) ? Optional.of(ActorRealm.BUYER) : Optional.empty();
+    }
+
+    /**
      * Keeps each realm on its own paths. No permission can do this, because both realms hold
      * {@code iam:self:read}. The permission an endpoint needs is checked on its controller method.
+     *
+     * <p>{@code permissions()} is {@code PLATFORM}-scoped, so an account with only {@code SELLER}-scoped
+     * permissions is denied here. P0 has no such account; revisit this rule when seller features are built.
      */
     private static AuthorizationManager<RequestAuthorizationContext> anyPermissionIn(ActorRealm realm) {
         return (authentication, context) -> new AuthorizationDecision(

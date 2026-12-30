@@ -145,7 +145,7 @@ paths:
         內容與 `GET /api/v1/me` 相同，供 P1 後台決定顯示哪些功能，也用於停用 `SUPER_ADMIN` 前確認另一位管理員能正常登入。
       security: [{staffBearer: []}]
       x-required-permissions: ['iam:self:read']
-      x-implementation-status: planned
+      x-implementation-status: existing
       responses:
         '200':
           description: 成功

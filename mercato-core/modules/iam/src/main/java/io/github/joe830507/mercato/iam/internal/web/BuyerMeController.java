@@ -1,10 +1,7 @@
 package io.github.joe830507.mercato.iam.internal.web;
 
 import io.github.joe830507.mercato.iam.api.ActorContext;
-import io.github.joe830507.mercato.iam.api.AuthenticatedActor;
-import io.github.joe830507.mercato.iam.api.MercatoRole;
 import io.github.joe830507.mercato.iam.api.Permissions;
-import java.util.List;
 import java.util.Objects;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -27,31 +24,14 @@ public class BuyerMeController {
 
     @GetMapping("/me")
     @PreAuthorize("hasAuthority('" + Permissions.IAM_SELF_READ + "')")
-    public BuyerIdentityResponse me() {
-        AuthenticatedActor actor = actorContext.requireBuyer();
-        return toResponse(actor);
+    public MeResponse me() {
+        return MeResponse.of(actorContext.requireBuyer());
     }
 
     @GetMapping("/buyers/{buyerId}/profile")
     @PreAuthorize("hasAuthority('" + Permissions.IAM_SELF_READ + "')")
-    public BuyerIdentityResponse buyerProfile(@PathVariable String buyerId) {
+    public MeResponse buyerProfile(@PathVariable String buyerId) {
         actorContext.assertBuyerOwnership(buyerId);
-        AuthenticatedActor actor = actorContext.requireBuyer();
-        return toResponse(actor);
-    }
-
-    private BuyerIdentityResponse toResponse(AuthenticatedActor actor) {
-        List<String> roles = actor.roles().stream()
-                .map(MercatoRole::roleName)
-                .sorted()
-                .toList();
-        return new BuyerIdentityResponse(actor.subjectId(), actor.realm().realmName(), roles);
-    }
-
-    public record BuyerIdentityResponse(
-            String subjectId,
-            String realm,
-            List<String> roles
-    ) {
+        return MeResponse.of(actorContext.requireBuyer());
     }
 }

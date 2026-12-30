@@ -5,17 +5,16 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 /**
  * Configuration properties for dual-realm Keycloak JWT validation.
  *
- * <p>Access token TTL is 5 minutes (300s) in Keycloak realm config; user disablement or role
- * revocation takes effect at most at access token expiry.
+ * <p>Access tokens live 270 seconds, accepted for 30 more to allow for clock skew. Disabling an account or
+ * withdrawing a role takes effect on the next request when the authorization source is {@code database},
+ * otherwise once the token expires.
  */
 @ConfigurationProperties(prefix = "mercato.security")
 public class IamSecurityProperties {
 
-    private static final String TOKEN_AUTHORIZATION_SOURCE = "token";
-
     private RealmProperties buyer = new RealmProperties("http://localhost:8180/realms/mercato-buyer", "mercato-buyer");
     private RealmProperties staff = new RealmProperties("http://localhost:8180/realms/mercato-staff", "mercato-staff");
-    private String authorizationSource = TOKEN_AUTHORIZATION_SOURCE;
+    private AuthorizationSource authorizationSource = AuthorizationSource.TOKEN;
     private String roleClaimPath = "realm_access.roles";
 
     public RealmProperties getBuyer() {
@@ -34,21 +33,16 @@ public class IamSecurityProperties {
         this.staff = staff;
     }
 
-    public String getAuthorizationSource() {
+    public AuthorizationSource getAuthorizationSource() {
         return authorizationSource;
     }
 
     /**
-     * Rejects every value but {@code token}, which stops the application from starting. {@code shadow} and
-     * {@code database} belong to later transition steps and must not silently fall back to the token.
+     * Accepts {@code token}, {@code shadow} and {@code database}, spelled exactly like that. Any other value
+     * stops the application from starting, so a typo never silently selects another source.
      */
     public void setAuthorizationSource(String authorizationSource) {
-        if (!TOKEN_AUTHORIZATION_SOURCE.equals(authorizationSource)) {
-            throw new IllegalArgumentException(
-                    "mercato.security.authorization-source supports only 'token', but was '" + authorizationSource + "'"
-            );
-        }
-        this.authorizationSource = authorizationSource;
+        this.authorizationSource = AuthorizationSource.of(authorizationSource);
     }
 
     public String getRoleClaimPath() {

@@ -22,7 +22,7 @@ public interface ActorContext {
     /**
      * Requires the current actor to hold the permission scoped to the given seller; otherwise access is
      * denied (HTTP 403). A {@code PLATFORM}-scoped permission does not count. Tokens carry no
-     * {@code SELLER}-scoped permission, so this always denies while permissions come from the token.
+     * {@code SELLER}-scoped permission, so this always denies unless permissions come from the database.
      */
     AuthenticatedActor requirePermission(String code, String sellerId);
 

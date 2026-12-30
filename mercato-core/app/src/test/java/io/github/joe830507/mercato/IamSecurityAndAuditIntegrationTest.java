@@ -326,7 +326,7 @@ class IamSecurityAndAuditIntegrationTest {
         HttpResponse<String> meResp = get("/api/v1/me", buyerToken, "corr-buyer-me");
         assertThat(meResp.statusCode()).isEqualTo(200);
         JsonNode meJson = objectMapper.readTree(meResp.body());
-        assertThat(meJson.get("subjectId").asText()).isEqualTo("buyer-100");
+        assertThat(meJson.get("accountId").asText()).isEqualTo("buyer-100");
         assertThat(meJson.get("realm").asText()).isEqualTo("mercato-buyer");
 
         HttpResponse<String> ownProfile = get("/api/v1/buyers/buyer-100/profile", buyerToken, "corr-buyer-own");
@@ -394,13 +394,13 @@ class IamSecurityAndAuditIntegrationTest {
         HttpResponse<String> buyerResp = get("/api/v1/me", adminToken, buyerRouteCorr);
         assertThat(buyerResp.statusCode()).isEqualTo(403);
         assertProblemDetail(buyerResp, 403, "FORBIDDEN", buyerRouteCorr);
-        assertDeniedAuditRecorded(buyerRouteCorr, "staff-admin-1", "ADMIN", "mercato-staff", "GET /api/v1/me");
+        assertNoAuditLogForCorrelation(buyerRouteCorr);
 
         String unknownRouteCorr = "corr-default-deny-" + UUID.randomUUID();
         HttpResponse<String> unknownResp = get("/api/unknown/route", adminToken, unknownRouteCorr);
         assertThat(unknownResp.statusCode()).isEqualTo(403);
         assertProblemDetail(unknownResp, 403, "FORBIDDEN", unknownRouteCorr);
-        assertDeniedAuditRecorded(unknownRouteCorr, "staff-admin-1", "ADMIN", "mercato-staff", "GET /api/unknown/route");
+        assertNoAuditLogForCorrelation(unknownRouteCorr);
     }
 
     @Test
@@ -411,7 +411,7 @@ class IamSecurityAndAuditIntegrationTest {
         UUID failed3 = insertOutboxEvent(OutboxStatus.FAILED);
 
         HttpResponse<String> auditListResp = get("/api/v1/admin/audit-logs?size=5", operatorToken, "corr-op-audit-read");
-        assertThat(auditListResp.statusCode()).isEqualTo(200);
+        assertThat(auditListResp.statusCode()).isEqualTo(403);
 
         // Non-FAILED status or missing status or size > 100 or size <= 0 -> 400 INVALID_REQUEST
         String badStatusCorr = "corr-bad-status-" + UUID.randomUUID();
@@ -430,7 +430,8 @@ class IamSecurityAndAuditIntegrationTest {
         assertProblemDetail(badSizeResp, 400, "INVALID_REQUEST", badSizeCorr);
 
         String zeroAuditSizeCorr = "corr-zero-audit-size-" + UUID.randomUUID();
-        HttpResponse<String> zeroAuditSizeResp = get("/api/v1/admin/audit-logs?size=0", operatorToken, zeroAuditSizeCorr);
+        String adminToken = signToken(STAFF_KEY_PAIR, STAFF_ISSUER, STAFF_AUDIENCE, "staff-admin-size", List.of("ADMIN"), clock.instant().plusSeconds(300));
+        HttpResponse<String> zeroAuditSizeResp = get("/api/v1/admin/audit-logs?size=0", adminToken, zeroAuditSizeCorr);
         assertThat(zeroAuditSizeResp.statusCode()).isEqualTo(400);
         assertProblemDetail(zeroAuditSizeResp, 400, "INVALID_REQUEST", zeroAuditSizeCorr);
 
@@ -474,7 +475,7 @@ class IamSecurityAndAuditIntegrationTest {
         );
         assertThat(replayResp.statusCode()).isEqualTo(403);
         assertProblemDetail(replayResp, 403, "FORBIDDEN", denyCorr);
-        assertDeniedAuditRecorded(denyCorr, "staff-op-1", "OPERATOR", "mercato-staff", "POST /api/v1/admin/outbox/" + failed3 + "/replay");
+        assertDeniedAuditRecorded(denyCorr, "staff-op-1", "OPS_ADMIN", "mercato-staff", "POST /api/v1/admin/outbox/" + failed3 + "/replay");
 
         String currentStatus = jdbcTemplate.queryForObject(
                 "SELECT status FROM mercato_outbox.outbox_events WHERE event_id = ?",
@@ -525,7 +526,7 @@ class IamSecurityAndAuditIntegrationTest {
                 corrId
         );
         assertThat(auditRow.get("actor_id")).isEqualTo("staff-admin-replay");
-        assertThat(auditRow.get("actor_role")).isEqualTo("ADMIN");
+        assertThat(auditRow.get("actor_role")).isEqualTo("SUPER_ADMIN");
         assertThat(auditRow.get("actor_realm")).isEqualTo("mercato-staff");
         assertThat(auditRow.get("action")).isEqualTo("OUTBOX_EVENT_REPLAY");
         assertThat(auditRow.get("resource_type")).isEqualTo("outbox_event");
@@ -707,7 +708,7 @@ class IamSecurityAndAuditIntegrationTest {
         HttpResponse<String> admin404 = get("/api/v1/admin/does-not-exist", operatorToken, admin404Corr);
         assertThat(admin404.statusCode()).isEqualTo(404);
         assertProblemDetail(admin404, 404, "NOT_FOUND", admin404Corr);
-        assertDeniedAuditRecorded(admin404Corr, "staff-op-404", "OPERATOR", "mercato-staff", "GET /api/v1/admin/does-not-exist");
+        assertDeniedAuditRecorded(admin404Corr, "staff-op-404", "OPS_ADMIN", "mercato-staff", "GET /api/v1/admin/does-not-exist");
 
         // Wrong HTTP method on admin route -> 405 METHOD_NOT_ALLOWED + Allow header + DENIED audit row
         String adminToken = signToken(STAFF_KEY_PAIR, STAFF_ISSUER, STAFF_AUDIENCE, "staff-admin-405", List.of("ADMIN"), clock.instant().plusSeconds(300));
@@ -722,7 +723,7 @@ class IamSecurityAndAuditIntegrationTest {
         assertThat(admin405.statusCode()).isEqualTo(405);
         assertThat(admin405.headers().firstValue("Allow")).isPresent();
         assertProblemDetail(admin405, 405, "METHOD_NOT_ALLOWED", admin405Corr);
-        assertDeniedAuditRecorded(admin405Corr, "staff-admin-405", "ADMIN", "mercato-staff", "DELETE /api/v1/admin/audit-logs");
+        assertDeniedAuditRecorded(admin405Corr, "staff-admin-405", "SUPER_ADMIN", "mercato-staff", "DELETE /api/v1/admin/audit-logs");
 
         // Unsupported Content-Type -> 415 UNSUPPORTED_MEDIA_TYPE
         String admin415Corr = "corr-admin-415-" + UUID.randomUUID();
