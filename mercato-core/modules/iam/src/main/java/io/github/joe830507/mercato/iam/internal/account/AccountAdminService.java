@@ -21,6 +21,7 @@ import java.util.Optional;
 import java.util.UUID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.dao.PessimisticLockingFailureException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -83,6 +84,7 @@ public class AccountAdminService {
      *
      * @param reason already validated
      * @throws AccountOperationRejectedException after recording the denial in its own transaction
+     * @throws AccountLockTimeoutException       if a lock was not free in time; nothing is audited
      */
     public AccountDetail changeStatus(StatusChange change, String accountId, AuthenticatedActor actor, String reason) {
         Outcome outcome;
@@ -92,6 +94,12 @@ public class AccountAdminService {
             // The transaction is over, so this never holds the locks or a second connection.
             recordDeniedSafely(change, accountId, actor, reason, ex);
             throw ex;
+        } catch (PessimisticLockingFailureException ex) {
+            log.warn("{} gave up waiting for a lock (account={}, correlation_id={})",
+                    change.auditAction,
+                    LogSanitizer.sanitize(accountId),
+                    LogSanitizer.sanitize(actor.correlationId()));
+            throw new AccountLockTimeoutException(ex);
         }
         if (outcome.changed()) {
             changedCounters.get(change).increment();

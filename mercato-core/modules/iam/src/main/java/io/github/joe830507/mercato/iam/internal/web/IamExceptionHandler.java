@@ -5,6 +5,7 @@ import io.github.joe830507.mercato.iam.api.AuditLogEntry;
 import io.github.joe830507.mercato.iam.api.AuditLogWriter;
 import io.github.joe830507.mercato.iam.api.AuthenticatedActor;
 import io.github.joe830507.mercato.iam.api.ResourceNotFoundException;
+import io.github.joe830507.mercato.iam.internal.account.AccountLockTimeoutException;
 import io.github.joe830507.mercato.iam.internal.account.AccountOperationRejectedException;
 import io.github.joe830507.mercato.iam.internal.security.CorrelationIdFilter;
 import io.github.joe830507.mercato.iam.internal.security.LogSanitizer;
@@ -198,6 +199,23 @@ public class IamExceptionHandler {
                 CorrelationIdFilter.resolve(request)
         );
         return ResponseEntity.status(code.status())
+                .contentType(MediaType.APPLICATION_PROBLEM_JSON)
+                .body(problem);
+    }
+
+    @ExceptionHandler(AccountLockTimeoutException.class)
+    public ResponseEntity<ProblemDetail> handleAccountLockTimeout(
+            AccountLockTimeoutException ex,
+            HttpServletRequest request
+    ) {
+        ProblemDetail problem = ProblemDetails.of(
+                HttpStatus.SERVICE_UNAVAILABLE,
+                "SERVICE_UNAVAILABLE",
+                "Service Unavailable",
+                "Another change is still in progress. Nothing was changed; try again",
+                CorrelationIdFilter.resolve(request)
+        );
+        return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
                 .contentType(MediaType.APPLICATION_PROBLEM_JSON)
                 .body(problem);
     }

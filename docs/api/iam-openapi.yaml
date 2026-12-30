@@ -46,7 +46,7 @@ info:
     | 409 | `RESERVED_PERMISSION` | 角色內容含保留權限 |
     | 409 | `EVENT_NOT_FAILED` | 重送的事件不是 `FAILED` |
     | 500 | `INTERNAL_ERROR` | 未預期的錯誤，不透露內部細節 |
-    | 503 | `SERVICE_UNAVAILABLE` | 沒有金鑰可驗證 Token、授權查詢的資料庫故障，或開帳時 Keycloak 無法使用 |
+    | 503 | `SERVICE_UNAVAILABLE` | 沒有金鑰可驗證 Token、授權查詢的資料庫故障、帳號狀態操作等鎖超過 3 秒（未做任何變更，可重試），或開帳時 Keycloak 無法使用 |
 
     ### `400` 與 `409` 的分界
 
@@ -1174,7 +1174,7 @@ components:
           examples:
             INTERNAL_ERROR: {$ref: '#/components/examples/INTERNAL_ERROR'}
     ServiceUnavailable:
-      description: 沒有金鑰可驗證 Token、授權查詢的資料庫故障，或開帳時 Keycloak 無法使用；一律不放行
+      description: 沒有金鑰可驗證 Token、授權查詢的資料庫故障、帳號狀態操作等鎖超過 3 秒（未做任何變更，可重試），或開帳時 Keycloak 無法使用；一律不放行
       headers:
         X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
       content:

@@ -367,6 +367,47 @@ class AccountAdministrationIntegrationTest {
         }
     }
 
+    /** Covers both ways into {@code AccountLocks}, and a wait that only happens after its locks are held. */
+    @ParameterizedTest
+    @CsvSource({
+            "STAFF, disable, roles,               role_code,  ACCOUNT_DISABLE",
+            "STAFF, disable, accounts,            account_id, ACCOUNT_DISABLE",
+            "BUYER, suspend, accounts,            account_id, ACCOUNT_SUSPEND",
+            "BUYER, suspend, keycloak_sync_tasks, account_id, ACCOUNT_SUSPEND"
+    })
+    void aLockThatIsNotReleasedEndsIn503AndChangesNothing(
+            String realm, String operation, String table, String column, String action) throws Exception {
+        String account = create(realm, "ACTIVE");
+        jdbc.update("""
+                INSERT INTO mercato_iam.keycloak_sync_tasks
+                    (account_id, requested_version, synced_version, logout_requested, unlock_requested,
+                     setup_email_requested, attempt_count, next_attempt_at, updated_at)
+                VALUES (?, 1, 1, FALSE, FALSE, FALSE, 0, now(), now())
+                """, account);
+        Map<String, Object> task = task(account);
+        String key = table.equals("roles") ? "SUPER_ADMIN" : account;
+
+        try (Connection connection = dataSource.getConnection(); Statement statement = connection.createStatement()) {
+            connection.setAutoCommit(false);
+            statement.execute("SELECT 1 FROM mercato_iam." + table + " WHERE " + column + " = '" + key + "' FOR UPDATE");
+            long start = System.nanoTime();
+            HttpResponse<String> response = post(account, operation, REASON);
+            Duration waited = Duration.ofNanos(System.nanoTime() - start);
+            connection.rollback();
+
+            assertProblem(response, 503, "SERVICE_UNAVAILABLE");
+            assertThat(waited).isBetween(Duration.ofMillis(2900), Duration.ofSeconds(6));
+        }
+        assertThat(jdbc.queryForMap("SELECT status, version FROM mercato_iam.accounts WHERE account_id = ?", account))
+                .isEqualTo(Map.of("status", "ACTIVE", "version", 1L));
+        assertThat(audit(action, account)).as("neither SUCCESS nor DENIED").isEmpty();
+        assertThat(task(account)).isEqualTo(task);
+
+        assertThat(ok(post(account, operation, REASON)).get("version").asLong()).isEqualTo(2);
+        assertThat(audit(action, account)).containsExactly("SUCCESS:");
+        assertThat(task(account)).containsEntry("requested_version", 2L);
+    }
+
     @Test
     void concurrentIdenticalRequestsChangeTheStatusOnce() throws Exception {
         String buyer = create("BUYER", "ACTIVE", "BUYER");

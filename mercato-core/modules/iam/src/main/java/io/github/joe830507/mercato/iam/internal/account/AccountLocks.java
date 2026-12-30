@@ -19,10 +19,15 @@ import org.springframework.transaction.annotation.Transactional;
  *
  * <p>Whatever a change depends on must be read after the lock is held, in a separate statement. PostgreSQL would
  * otherwise show the data as it was before the wait.
+ *
+ * <p>From here until the transaction ends, no statement waits longer than {@value #LOCK_TIMEOUT} for a lock. Callers
+ * turn the resulting {@code PessimisticLockingFailureException} into {@link AccountLockTimeoutException}.
  */
 @Component
 @Transactional(propagation = Propagation.MANDATORY)
 class AccountLocks {
+
+    static final String LOCK_TIMEOUT = "3s";
 
     /** An account as read under its lock. */
     record LockedAccount(String accountId, ActorRealm realm, AccountStatus status, long version) {
@@ -43,6 +48,7 @@ class AccountLocks {
      * makes those changes run one after another.
      */
     StaffLock lockForStaffChange(String accountId) {
+        limitLockWaits();
         UUID superAdminRoleId = dsl.select(ROLES.ROLE_ID)
                 .from(ROLES)
                 .where(ROLES.ROLE_CODE.eq(MercatoRole.ADMIN.roleCode()))
@@ -53,7 +59,13 @@ class AccountLocks {
 
     /** Buyers never count as {@code SUPER_ADMIN}, so only their own row is locked. */
     Optional<LockedAccount> lockForBuyerChange(String accountId) {
+        limitLockWaits();
         return lockAccount(accountId);
+    }
+
+    /** {@code LOCAL} ends with the transaction, so the pooled connection keeps its own setting. */
+    private void limitLockWaits() {
+        dsl.execute("SET LOCAL lock_timeout = '" + LOCK_TIMEOUT + "'");
     }
 
     private Optional<LockedAccount> lockAccount(String accountId) {
