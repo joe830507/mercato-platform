@@ -17,7 +17,7 @@ import org.springframework.transaction.PlatformTransactionManager;
 class BootstrapSwitchTest {
 
     private final ApplicationContextRunner runner = new ApplicationContextRunner()
-            .withBean(AccountAdminRepository.class, () -> mock(AccountAdminRepository.class))
+            .withBean(RoleRepository.class, () -> mock(RoleRepository.class))
             .withBean(AccountCreator.class, () -> mock(AccountCreator.class))
             .withBean(AccountLocks.class, () -> mock(AccountLocks.class))
             .withBean(KeycloakStaffUsers.class, () -> mock(KeycloakStaffUsers.class))

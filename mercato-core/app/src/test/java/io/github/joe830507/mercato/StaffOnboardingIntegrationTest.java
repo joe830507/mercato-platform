@@ -172,6 +172,26 @@ class StaffOnboardingIntegrationTest {
         assertThat(output.getAll().toLowerCase()).doesNotContain(email);
     }
 
+    /** Keycloak never gets a name, so its profile must not require one. */
+    @Test
+    void newStaffMemberCanSignInWithoutANameInKeycloak() throws Exception {
+        String accountId = created(create(body(email, "測試營運員", OPS_ADMIN)));
+        awaitSynced(accountId);
+        // Stands in for the setup link; the password grant of the test client does not ask for TOTP.
+        assertThat(KEYCLOAK.admin(STAFF, "PUT", "/users/" + accountId, "{\"requiredActions\": []}").statusCode())
+                .isEqualTo(204);
+        assertThat(KEYCLOAK.admin(STAFF, "PUT", "/users/" + accountId + "/reset-password", PASSWORD_CREDENTIAL)
+                .statusCode()).isEqualTo(204);
+        assertThat(userByEmail().has("firstName")).isFalse();
+        assertThat(userByEmail().has("lastName")).isFalse();
+
+        HttpResponse<String> me = TestTokens.get(
+                port, "/api/v1/admin/me", KEYCLOAK.accessToken(STAFF, email, PASSWORD));
+
+        assertThat(me.statusCode()).as(me.body()).isEqualTo(200);
+        assertThat(JSON.readTree(me.body()).get("displayName").asString()).isEqualTo("測試營運員");
+    }
+
     @Test
     void aNewUserIsDisabledUntilTheAccountIsSaved() throws Exception {
         try (Connection connection = lock("roles", "role_code", "SUPER_ADMIN")) {

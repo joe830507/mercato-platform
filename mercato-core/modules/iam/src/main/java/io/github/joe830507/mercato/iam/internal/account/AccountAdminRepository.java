@@ -8,14 +8,11 @@ import static org.jooq.impl.DSL.lower;
 import static org.jooq.impl.DSL.row;
 import static org.jooq.impl.DSL.val;
 
-import io.github.joe830507.mercato.iam.api.ActorRealm;
 import io.github.joe830507.mercato.iam.internal.account.AccountDetail.KeycloakSync;
 import io.github.joe830507.mercato.iam.internal.account.AccountDetail.RoleAssignment;
 import java.time.Duration;
 import java.time.Instant;
-import java.util.Collection;
 import java.util.List;
-import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import org.jooq.Condition;
@@ -87,7 +84,7 @@ class AccountAdminRepository {
                         null));
     }
 
-    private List<RoleAssignment> findRoleAssignments(String accountId) {
+    List<RoleAssignment> findRoleAssignments(String accountId) {
         return dsl.select(ACCOUNT_ROLES.ASSIGNMENT_ID, ACCOUNT_ROLES.ROLE_ID, ROLES.ROLE_CODE,
                         ACCOUNT_ROLES.SCOPE_TYPE, ACCOUNT_ROLES.SCOPE_ID, ACCOUNT_ROLES.CREATED_AT)
                 .from(ACCOUNT_ROLES)
@@ -104,24 +101,6 @@ class AccountAdminRepository {
             return KeycloakSync.SYNCED;
         }
         return pendingSince.isBefore(now.minus(SYNC_DELAYED_AFTER)) ? KeycloakSync.DELAYED : KeycloakSync.PENDING;
-    }
-
-    /** Codes by id of those roles that staff can hold for the whole platform. */
-    Map<UUID, String> findStaffPlatformRoleCodes(Collection<UUID> roleIds) {
-        return dsl.select(ROLES.ROLE_ID, ROLES.ROLE_CODE)
-                .from(ROLES)
-                .where(ROLES.ROLE_ID.in(roleIds),
-                        ROLES.REALM_TYPE.eq(ActorRealm.STAFF),
-                        ROLES.SCOPE_TYPE.eq("PLATFORM"))
-                .fetchMap(ROLES.ROLE_ID, ROLES.ROLE_CODE);
-    }
-
-    /** Whether any account holds the role, whatever its status. */
-    boolean isRoleAssigned(String roleCode) {
-        return dsl.fetchExists(dsl.selectOne()
-                .from(ACCOUNT_ROLES)
-                .join(ROLES).on(ROLES.ROLE_ID.eq(ACCOUNT_ROLES.ROLE_ID))
-                .where(ROLES.ROLE_CODE.eq(roleCode)));
     }
 
     boolean hasRole(String accountId, UUID roleId) {

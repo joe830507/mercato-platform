@@ -3,11 +3,10 @@ package io.github.joe830507.mercato.iam.internal.web;
 import io.github.joe830507.mercato.iam.api.ActorContext;
 import io.github.joe830507.mercato.iam.api.Permissions;
 import io.github.joe830507.mercato.iam.internal.account.AccountDetail;
+import io.github.joe830507.mercato.iam.internal.account.InvalidFieldException;
+import io.github.joe830507.mercato.iam.internal.account.InvalidFieldException.Code;
 import io.github.joe830507.mercato.iam.internal.account.NewStaffAccount;
-import io.github.joe830507.mercato.iam.internal.account.NewStaffAccount.InvalidRoleException;
 import io.github.joe830507.mercato.iam.internal.account.StaffAccountService;
-import io.github.joe830507.mercato.iam.internal.sync.InvalidEmailException;
-import io.github.joe830507.mercato.iam.internal.web.InvalidFieldException.Code;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
@@ -47,17 +46,7 @@ class StaffAccountController {
     AccountDetail create(@RequestBody CreateStaffAccountRequest request) {
         var account = new NewStaffAccount(request.validEmail(), request.validDisplayName(), request.validRoleIds());
         String reason = new ReasonRequest(request.reason()).validReason();
-        try {
-            return staffAccounts.create(account, actorContext.requireStaff(), reason);
-        } catch (InvalidEmailException ex) {
-            throw invalidEmail();
-        } catch (InvalidRoleException ex) {
-            throw new InvalidFieldException("roles[" + ex.index() + "].roleId", Code.INVALID_VALUE, ex.getMessage());
-        }
-    }
-
-    private static InvalidFieldException invalidEmail() {
-        return new InvalidFieldException("email", Code.INVALID_FORMAT, "email is not a valid address");
+        return staffAccounts.create(account, actorContext.requireStaff(), reason);
     }
 
     record CreateStaffAccountRequest(String email, String displayName, List<RoleGrant> roles, String reason) {
@@ -75,7 +64,7 @@ class StaffAccountController {
                         "email must not exceed " + MAX_EMAIL_LENGTH + " characters");
             }
             if (!EMAIL.matcher(stripped).matches()) {
-                throw invalidEmail();
+                throw new InvalidFieldException("email", Code.INVALID_FORMAT, "email is not a valid address");
             }
             return stripped;
         }

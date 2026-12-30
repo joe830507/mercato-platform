@@ -48,7 +48,7 @@ class BootstrapRunner implements ApplicationRunner {
     }
 
     private final BootstrapProperties properties;
-    private final AccountAdminRepository repository;
+    private final RoleRepository roles;
     private final AccountCreator accountCreator;
     private final AccountLocks locks;
     private final KeycloakStaffUsers keycloakUsers;
@@ -58,7 +58,7 @@ class BootstrapRunner implements ApplicationRunner {
 
     BootstrapRunner(
             BootstrapProperties properties,
-            AccountAdminRepository repository,
+            RoleRepository roles,
             AccountCreator accountCreator,
             AccountLocks locks,
             KeycloakStaffUsers keycloakUsers,
@@ -67,7 +67,7 @@ class BootstrapRunner implements ApplicationRunner {
             Clock clock
     ) {
         this.properties = properties;
-        this.repository = repository;
+        this.roles = roles;
         this.accountCreator = accountCreator;
         this.locks = locks;
         this.keycloakUsers = keycloakUsers;
@@ -79,7 +79,7 @@ class BootstrapRunner implements ApplicationRunner {
     @Override
     public void run(ApplicationArguments args) {
         String roleCode = MercatoRole.ADMIN.roleCode();
-        if (repository.isRoleAssigned(roleCode)) {
+        if (roles.isHeld(roleCode)) {
             log.info("Bootstrap skipped: a {} already exists", roleCode);
             return;
         }
@@ -91,9 +91,9 @@ class BootstrapRunner implements ApplicationRunner {
 
         String correlationId = "bootstrap-" + UUID.randomUUID();
         boolean created = Boolean.TRUE.equals(transaction.execute(status -> {
-            locks.lockForStaffCreation();
+            locks.lockSuperAdminRole();
             // Another bootstrap may have finished in the meantime.
-            if (repository.isRoleAssigned(roleCode)) {
+            if (roles.isHeld(roleCode)) {
                 return false;
             }
             if (!user.unused() || !accountCreator.createIfAbsent(

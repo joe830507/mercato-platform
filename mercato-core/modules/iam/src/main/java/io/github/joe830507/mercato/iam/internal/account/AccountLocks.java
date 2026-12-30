@@ -20,8 +20,8 @@ import org.springframework.transaction.annotation.Transactional;
  * <p>Whatever a change depends on must be read after the lock is held, in a separate statement. PostgreSQL would
  * otherwise show the data as it was before the wait.
  *
- * <p>From here until the transaction ends, no statement waits longer than {@value #LOCK_TIMEOUT} for a lock. Callers
- * turn the resulting {@code PessimisticLockingFailureException} into {@link AccountLockTimeoutException}.
+ * <p>From here until the transaction ends, no statement waits longer than {@value #LOCK_TIMEOUT} for a lock. Open the
+ * transaction with {@link AdminChanges#inTransaction}, which turns a timeout into {@link AccountLockTimeoutException}.
  */
 @Component
 @Transactional(propagation = Propagation.MANDATORY)
@@ -48,16 +48,32 @@ class AccountLocks {
      * makes those changes run one after another.
      */
     StaffLock lockForStaffChange(String accountId) {
-        return new StaffLock(lockForStaffCreation(), lockAccount(accountId));
+        return new StaffLock(lockSuperAdminRole(), lockAccount(accountId));
+    }
+
+    /** For assigning the role to the account, or withdrawing it. */
+    StaffLock lockForAssignmentChange(UUID roleId, String accountId) {
+        return new StaffLock(lockForRoleChange(roleId), lockAccount(accountId));
     }
 
     /**
-     * Also for changes that can affect the number of active {@code SUPER_ADMIN}, but whose account does not exist
-     * yet. Inserting the account then locks it, so a sync task may follow.
+     * For changing what the role permits.
      *
-     * @return the id of the {@code SUPER_ADMIN} role
+     * @return the id of {@code SUPER_ADMIN}
      */
-    UUID lockForStaffCreation() {
+    UUID lockForRoleChange(UUID roleId) {
+        UUID superAdminRoleId = lockSuperAdminRole();
+        dsl.select(ROLES.ROLE_ID).from(ROLES).where(ROLES.ROLE_ID.eq(roleId)).forUpdate().fetch();
+        return superAdminRoleId;
+    }
+
+    /**
+     * Enough on its own for adding a role or a staff account, which nobody else can lock yet. Inserting the account
+     * then locks it, so a sync task may follow.
+     *
+     * @return the id of {@code SUPER_ADMIN}
+     */
+    UUID lockSuperAdminRole() {
         limitLockWaits();
         return dsl.select(ROLES.ROLE_ID)
                 .from(ROLES)

@@ -151,8 +151,8 @@ in Keycloak.
 
 ## Admin API (transition step 5)
 
-MERCATO_IAM_ADMIN_API_ENABLED=true opens /api/v1/admin/iam/accounts and /staff-accounts. It is off by
-default, and the application refuses to start with it unless MERCATO_AUTHORIZATION_SOURCE is database.
+MERCATO_IAM_ADMIN_API_ENABLED=true opens the account, staff and role API under /api/v1/admin/iam. It is
+off by default, and the application refuses to start with it unless MERCATO_AUTHORIZATION_SOURCE is database.
 
 Disabling or suspending an account blocks its API requests at once. Keycloak follows only while the
 sync worker runs (next section); until then the account's keycloakSync stays PENDING, then DELAYED.
@@ -160,6 +160,11 @@ Setup emails and unlocking wait for the worker in the same way.
 
 Creating staff also needs MERCATO_STAFF_IAM_SYNC_SECRET, even with the sync off, because the user is
 added to Keycloak first. Without the secret, or while Keycloak is down, it answers 503.
+
+New staff have no first or last name in Keycloak; mercato keeps the display name. The staff realm template
+makes both optional. A realm imported before that change rejects their login with "Account is not fully set
+up": in its Realm settings → User profile, turn off "Required field" for firstName and lastName and leave
+only the admin permissions.
 
 **Never go back to shadow or token while accounts are disabled or suspended: they would regain
 access.** First turn the admin API off, then wait until all Keycloak syncs are done.

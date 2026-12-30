@@ -51,6 +51,8 @@ class AdminApiSwitchIntegrationTest {
                 assertThat(TestTokens.post(port, "/api/v1/admin/iam/" + path, TestTokens.staff(admin),
                         "{\"reason\": \"integration test\"}").statusCode()).as(path).isEqualTo(404);
             }
+            assertThat(TestTokens.get(port, "/api/v1/admin/iam/roles", TestTokens.staff(admin)).statusCode())
+                    .isEqualTo(404);
         }
     }
 
