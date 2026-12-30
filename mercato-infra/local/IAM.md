@@ -112,9 +112,23 @@ MERCATO_STAFF_IMPORT_ENABLED=true MERCATO_OUTBOX_RELAY_ENABLED=false \
 
 The process exits when done, with a non-zero code on failure. It is safe to repeat. Accounts that
 already exist are never changed. The log lists those that differ from Keycloak and need a decision.
+
+To correct a listed account, first fix the user in Keycloak if Keycloak is wrong. Then delete the
+account in one transaction and run the import again. **Do this only before switching to database.**
+After that the database decides who has access, and importing again could restore withdrawn access.
+
+```sql
+BEGIN;
+DELETE FROM mercato_iam.account_roles WHERE account_id = '<account id from the log>' AND realm_type = 'STAFF';
+DELETE FROM mercato_iam.accounts WHERE account_id = '<account id from the log>' AND realm_type = 'STAFF';
+COMMIT;
+```
+
 Set MERCATO_AUTHORIZATION_SOURCE to shadow only after this succeeds. Then watch
 mercato_iam_authz_shadow_mismatch_total and mercato_iam_authz_shadow_failed_total. Both must stay
-at zero while mercato_iam_authz_lookup_seconds keeps counting, before switching to database.
+at zero while mercato_iam_authz_lookup_seconds keeps counting. Run the import once more before
+switching to database: it must report different=0. The other conditions are in step 4 of
+docs/design/iam.md, section 8.
 
 ## Browser and monitoring checks
 

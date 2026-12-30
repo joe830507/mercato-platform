@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import io.github.joe830507.mercato.libs.testsupport.MercatoContainers;
 import java.net.http.HttpResponse;
+import java.time.Duration;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -33,8 +34,7 @@ import tools.jackson.databind.ObjectMapper;
                 "management.opentelemetry.logging.export.otlp.enabled=false",
                 "mercato.security.buyer.issuer-uri=" + TestTokens.BUYER_ISSUER,
                 "mercato.security.staff.issuer-uri=" + TestTokens.STAFF_ISSUER,
-                "mercato.security.authorization-source=database",
-                "spring.datasource.hikari.connection-timeout=1000"
+                "mercato.security.authorization-source=database"
         }
 )
 @Import(TestTokens.Decoders.class)
@@ -78,7 +78,9 @@ class AuthorizationOutageIntegrationTest {
         assertThat(TestTokens.get(port, "/api/v1/admin/me", staffToken).statusCode()).isEqualTo(200);
 
         POSTGRES.stop();
+        long start = System.nanoTime();
         assertUnavailable("/api/v1/admin/me", staffToken);
+        assertThat(Duration.ofNanos(System.nanoTime() - start)).isLessThan(Duration.ofSeconds(10));
         assertUnavailable("/api/v1/me", buyerToken);
         assertThat(TestTokens.get(port, "/api/v1/admin/me", buyerToken).statusCode())
                 .as("the wrong realm is refused without the database").isEqualTo(403);

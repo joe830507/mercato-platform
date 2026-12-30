@@ -136,6 +136,13 @@ class KeycloakIntegrationTest {
         assertThat(jdbc.queryForObject(
                 "SELECT count(*) FROM mercato_iam.audit_logs WHERE action = 'STAFF_ACCOUNT_IMPORT'", Integer.class))
                 .isEqualTo(2);
+
+        // The correction documented in mercato-infra/local/IAM.md.
+        String adminId = claims(admin).get("sub").asString();
+        jdbc.update("DELETE FROM mercato_iam.account_roles WHERE account_id = ? AND realm_type = 'STAFF'", adminId);
+        jdbc.update("DELETE FROM mercato_iam.accounts WHERE account_id = ? AND realm_type = 'STAFF'", adminId);
+        importStaff();
+        assertThat(TestTokens.get(port, "/api/v1/admin/audit-logs", admin).statusCode()).isEqualTo(200);
     }
 
     /** Starts the application the way the documented command does. */
@@ -143,7 +150,7 @@ class KeycloakIntegrationTest {
         ConfigurableApplicationContext context = new SpringApplicationBuilder(MercatoApplication.class)
                 .web(WebApplicationType.NONE)
                 .run(
-                        "--mercato.iam.staff-import.enabled=true",
+                        "--mercato.iam.staff-import.enabled=1",
                         "--mercato.iam.staff-import.client-secret=" + SYNC_SECRET,
                         "--mercato.security.staff.issuer-uri=" + issuer("mercato-staff"),
                         "--spring.datasource.url=" + POSTGRES.getJdbcUrl(),
@@ -156,6 +163,7 @@ class KeycloakIntegrationTest {
                         "--management.tracing.export.otlp.enabled=false",
                         "--management.opentelemetry.logging.export.otlp.enabled=false"
                 );
+        assertThat(MercatoApplication.ranStaffImport(context)).isTrue();
         assertThat(SpringApplication.exit(context)).isZero();
     }
 

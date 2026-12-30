@@ -594,6 +594,8 @@ P0 使用 Keycloak 頁面加後端 API，不做自製 SPA。Keycloak theme 只�
   | 操作 | `action` |
   | ----- | ----- |
   | 開帳 | `STAFF_ACCOUNT_CREATE` |
+  | 買家首次請求自動建檔 | `BUYER_ACCOUNT_CREATE` |
+  | 員工匯入（過渡步驟 3） | `STAFF_ACCOUNT_IMPORT` |
   | 重寄設定信 | `SETUP_EMAIL_RESEND` |
   | 停用、啟用員工 | `ACCOUNT_DISABLE`、`ACCOUNT_ENABLE` |
   | 停權、解封買家 | `ACCOUNT_SUSPEND`、`ACCOUNT_UNSUSPEND` |
@@ -783,6 +785,7 @@ P0 使用 Keycloak 頁面加後端 API，不做自製 SPA。Keycloak theme 只�
 * `hasAuthority` 只看得到 `PLATFORM` 範圍的權限。`SELLER` 範圍的權限只能用 `requirePermission(code, sellerId)`，忘記帶範圍時會被拒絕，不會誤放行。
 * **相依方向**：`ordering → iam`，`iam` 不可呼叫 `ordering`，否則形成循環並被 `arch-tests` 擋下。`iam` 在註銷時呼叫所有 `AccountDeactivationCheck` 實作；任一失敗或沒有任何實作，都拒絕註銷。
 * 背景工作沒有 `ActorContext`，不做使用者授權；寫審計時操作者填 `SYSTEM`。
+* 買家自動建檔（`BUYER_ACCOUNT_CREATE`）與員工匯入（`STAFF_ACCOUNT_IMPORT`）的審計，操作者也都是 `SYSTEM`。
 * 使用者停權後，`ordering` 不需處理：新請求在進入模組前就被擋下，進行中的訂單照常履約。
 
 ## 八、從 `ADMIN`／`OPERATOR` 過渡到權限點
@@ -794,10 +797,15 @@ P0 使用 Keycloak 頁面加後端 API，不做自製 SPA。Keycloak theme 只�
 | 1 | 部署新表與種子 | 無 | 新表沒有人用，不需處理 |
 | 2 | 程式改檢查權限點。設定為 `token`：Token 的 `ADMIN`、`OPERATOR`、`BUYER` 對應到 `SUPER_ADMIN`、`OPS_ADMIN`、`BUYER` 的權限 | 無；`OPS_ADMIN` 暫時保留 `audit:log:read` | 退回前一版程式 |
 | 3 | 以一次性指令把 staff realm 既有員工匯入 `accounts` 與 `account_roles`，可重複執行。收回 `token` 對應中 `OPS_ADMIN` 的 `audit:log:read`（D15），再把設定改為 `shadow`：仍以 Token 判斷，同時查資料庫並比對，不一致就寫日誌與指標；買家開始自動建檔 | 多了查詢與建檔；`OPS_ADMIN` 不能再查審計 | 設定改回 `token` |
-| 4 | 不一致連續 7 天為 0，且每位員工都有資料列後，設定改為 `database` | 停權與撤權即時生效；沒有資料列的員工被拒 | 設定改回 `shadow` |
+| 4 | 符合下列全部條件後，設定改為 `database` | 停權與撤權即時生效；沒有資料列的員工被拒 | 設定改回 `shadow` |
 | 5 | 開放 IAM 管理 API 與同步 worker | 可以停權、開帳、改角色 | 關閉管理 API；步驟 4 不受影響 |
 | 6 | 移除 `token`、`shadow`、`MercatoRole`、realm 內的角色與 `users_profile` | 無 | 之後不可退回 `token` |
 
+* 步驟 4 的條件：
+  1. 不一致連續 7 天為 0，且每位員工都有資料列。
+  2. 切換前重跑員工匯入，結果必須是 `different=0`。修正差異的方法見 [`IAM.md`](../../mercato-infra/local/IAM.md)。
+  3. 量過授權查詢，p95 在 5 毫秒內。
+  4. 驗證過資料庫連著但沒有回應時，請求也會逾時並回 `503`。目前只測過資料庫停機與查詢被鎖住。
 * 開放步驟 5 之後不可再退到 `shadow` 或 `token`，否則已停權的帳號會恢復權限。要回退必須先關閉管理 API，並確認 Keycloak 同步已全部完成。
 * 開發中的模組（例如購物車）合併時若仍用 `hasRole('BUYER')`，在步驟 2 一併改掉。
 

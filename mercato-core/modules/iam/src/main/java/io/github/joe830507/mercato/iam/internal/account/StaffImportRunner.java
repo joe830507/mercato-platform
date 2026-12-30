@@ -14,8 +14,11 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.ApplicationArguments;
 import org.springframework.boot.ApplicationRunner;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
+import org.springframework.context.annotation.Condition;
+import org.springframework.context.annotation.ConditionContext;
+import org.springframework.context.annotation.Conditional;
+import org.springframework.core.type.AnnotatedTypeMetadata;
 import org.springframework.stereotype.Component;
 
 /**
@@ -25,12 +28,24 @@ import org.springframework.stereotype.Component;
  * <p>Safe to repeat: accounts that already exist are never changed, because by then the database decides who is
  * disabled and who holds which role. Differences are logged for a person to resolve.
  */
-@Component
-@ConditionalOnProperty(name = "mercato.iam.staff-import.enabled", havingValue = "true")
+@Component("staffImportRunner")
+@Conditional(StaffImportRunner.Enabled.class)
 @EnableConfigurationProperties(StaffImportProperties.class)
 class StaffImportRunner implements ApplicationRunner {
 
     static final String STAFF_ACCOUNT_IMPORT = "STAFF_ACCOUNT_IMPORT";
+
+    /**
+     * Accepts every spelling Spring converts to a boolean, such as {@code 1}, {@code yes} and {@code on}. Anything
+     * else fails the start, so a typo never looks like a successful import.
+     */
+    static class Enabled implements Condition {
+
+        @Override
+        public boolean matches(ConditionContext context, AnnotatedTypeMetadata metadata) {
+            return context.getEnvironment().getProperty("mercato.iam.staff-import.enabled", Boolean.class, false);
+        }
+    }
 
     private static final Logger log = LoggerFactory.getLogger(StaffImportRunner.class);
 

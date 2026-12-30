@@ -10,6 +10,9 @@ spring:
     url: ${MERCATO_DB_URL:jdbc:postgresql://localhost:5432/mercato}
     username: ${MERCATO_DB_USERNAME:mercato}
     password: ${MERCATO_DB_PASSWORD:mercato-local-dev-only}
+    hikari:
+      # Milliseconds. Requests that need the database fail after this long when it is down (default: 30000).
+      connection-timeout: 3000
   flyway:
     # Disabled in favor of per-module Flyway migrations in ModuleFlywayConfiguration
     enabled: false
