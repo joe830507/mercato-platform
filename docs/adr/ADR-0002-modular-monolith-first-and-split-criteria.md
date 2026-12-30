@@ -37,7 +37,7 @@
 - **執行環境與框架**：以 Java 25 LTS（`maven.compiler.release=25`）搭配 Spring Boot 4.2.x（現行 `4.2.1`），受惠於虛擬執行緒（Virtual Threads）、Record／Pattern Matching 與現代 Spring 生態支援。
 - **統一 JSON 引擎為 Jackson 3（`tools.jackson.*`）**：為避免 Spring Boot 4 預設的 Jackson 3 與第三方套件帶入的舊版 Jackson 2 產生雙重 ObjectMapper 與註解失效問題，透過兩層自動化門檻強制封鎖：
   1. `mercato-core/pom.xml` 的 `maven-enforcer-plugin` 明確禁止 `com.fasterxml.jackson.core:jackson-databind` 與 `com.fasterxml.jackson.core:jackson-core`（註：`com.fasterxml.jackson.core:jackson-annotations` 為 Jackson 3 官方沿用套件，明確豁免）。
-  2. `.github/workflows/ci.yml` 在每次 CI 執行 `./mvnw -B verify dependency:tree` 並以 `grep` 檢查依賴樹，雙重確保沒有任何傳遞依賴偷渡 Jackson 2 核心套件。
+  2. `.github/workflows/ci.yml` 在後端驗證的普通組執行 `./mvnw -B -DexcludedGroups=keycloak verify dependency:tree`，並以 `grep` 檢查所有模組的依賴樹，避免傳遞依賴帶入 Jackson 2 核心套件。
 
 ### 3. P2 拆分第一個獨立服務的量化觸發條件（初始假設，待 P0b 壓測數據校準）
 

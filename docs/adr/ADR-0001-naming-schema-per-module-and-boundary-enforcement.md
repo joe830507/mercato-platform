@@ -125,7 +125,7 @@
 
 ### 驗證方式
 
-- **CI 強制門檻**：每次 PR 與主幹推送皆執行 `./mvnw -B verify`（見 `.github/workflows/ci.yml`），涵蓋 `ModuleArchitectureTest` 全部規則、Spring Modulith `ApplicationModules.of(MercatoApplication.class).verify()` 與三組負向違規夾具測試。
+- **CI 強制門檻**：主幹推送與 PR 均執行後端驗證，只有確認差異非空且僅涉及 `docs/`、`mercato-web/` 或根目錄 `*.md` 的 PR 可略過。CI 依 JUnit `keycloak` 標籤分兩組平行執行，普通組涵蓋 `ModuleArchitectureTest` 全部規則、Spring Modulith `ApplicationModules.of(MercatoApplication.class).verify()` 與三組負向違規夾具測試。本機仍可在 `mercato-core/` 執行 `./mvnw verify` 跑全部測試。
 - **啟動驗證**：執行整合測試時驗證 `ModuleFlywayConfiguration` 自動建立 7 個 `mercato_*` Schema（以及 `mercato_outbox`）與各自獨立的 `flyway_schema_history`，且在 JPA 初始化前完成；同時驗證 `db/migration/` 根目錄檔案與 `db/migrations/` 複數目錄於展開式 Classpath 與 `jar:nested:` 情境皆會快速失敗。
 - **人工與批次驗收（P0a 第 1、4 項）**：於 `p0a-test-plan.md` 第六節驗證「故意寫入跨模組違規，建置必須失敗」；並於 P0a 第 4 項驗證 `mercato_iam.audit_logs` 的 append-only 觸發器阻擋 `UPDATE`／`DELETE`／`TRUNCATE`、`AuditLogWriter.recordSuccess` 與業務交易同提交／同回滾，以及已登入者 `403`／`404`／`409` 透過 `AuditLogWriter.recordDenied` 獨立落盤（未登入 `401` 僅寫日誌與指標）。
 
