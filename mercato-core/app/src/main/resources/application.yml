@@ -13,6 +13,13 @@ spring:
     hikari:
       # Milliseconds. Requests that need the database fail after this long when it is down (default: 30000).
       connection-timeout: 3000
+      # Milliseconds for the check before an idle connection is handed out; must be below connection-timeout.
+      # It never limits the queries that follow (default: 5000).
+      validation-timeout: 1000
+      data-source-properties:
+        # Seconds. After a query timeout the driver waits this long for its cancel request, which an unresponsive
+        # database never answers. It never limits the queries themselves (default: 10).
+        cancelSignalTimeout: 1
   flyway:
     # Disabled in favor of per-module Flyway migrations in ModuleFlywayConfiguration
     enabled: false
@@ -38,6 +45,10 @@ mercato:
       client-info-purge-enabled: ${MERCATO_AUDIT_CLIENT_INFO_PURGE_ENABLED:true}
       # Wait after startup before the first run; later runs are one day apart
       client-info-purge-initial-delay: 1m
+    admin-api:
+      # Account administration under /api/v1/admin/iam. Requires authorization-source "database", otherwise the
+      # application does not start. Turn it off again before leaving "database" (docs/design/iam.md, section 8).
+      enabled: ${MERCATO_IAM_ADMIN_API_ENABLED:false}
     staff-import:
       # One-off command that copies existing staff from Keycloak, then exits (mercato-infra/local/IAM.md)
       enabled: ${MERCATO_STAFF_IMPORT_ENABLED:false}

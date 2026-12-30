@@ -439,10 +439,11 @@ sequenceDiagram
     T2-->>B: 409 LAST_SUPER_ADMIN
 ```
 
-* **適用範圍**：員工帳號的停用、啟用、開帳，所有員工角色的指派與移除，角色權限修改，以及 Bootstrap。這些操作很少，共用一把鎖比逐一判斷更不容易漏。買家停權不取這把鎖。
+* **適用範圍**：員工帳號的停用、啟用、開帳，所有員工角色的指派與移除，角色權限修改，以及 Bootstrap。這些操作很少，共用一把鎖比逐一判斷更不容易漏。買家停權與解除停權使用同一個取鎖入口，但只鎖帳號列，不取這把鎖；下方的等鎖上限與「取得鎖後再確認操作者」同樣適用。
 * **鎖順序**：`SUPER_ADMIN` 角色列 → 其他角色列（依 `role_id`）→ 帳號列（依 `account_id`）→ `account_roles` → 審計與待同步工作。
+* **等鎖有上限**：取鎖前以 `SET LOCAL lock_timeout` 設定，交易中每次等鎖最多 3 秒。逾時就回滾整筆交易並回 `503 SERVICE_UNAVAILABLE`，不寫 `DENIED` 審計，因為操作並沒有被拒絕；可以直接重試。
 * **計數必須在取得鎖之後才查**，隔離等級維持 `READ COMMITTED`。已用兩個併發連線實測，只有一邊成功。
-* **取得鎖後再確認操作者自己仍是 `ACTIVE` 且有權限**，否則回 `403`。有三位管理員時，A 停用 B 後，B 已在等鎖的請求仍能停用 C；只算人數擋不住這種情況。檢查順序為先最後一位、再操作者。
+* **取得鎖後再確認操作者自己仍是 `ACTIVE` 且有權限**。帳號已不是 `ACTIVE` 回 `403 ACCOUNT_NOT_ACTIVE`，仍是 `ACTIVE` 但失去權限回 `403 FORBIDDEN`；兩者都以該操作的 `action` 寫 `DENIED` 審計。有三位管理員時，A 停用 B 後，B 已在等鎖的請求仍能停用 C；只算人數擋不住這種情況。檢查順序為先最後一位、再操作者。
 * 如果 B 的請求在交易 1 commit 之後才開始，會在 5.1 就得到 `403 ACCOUNT_NOT_ACTIVE`。測試應接受兩種結果，不變的是至少留下一位 `ACTIVE`。
 * `SUPER_ADMIN` 與 `BUYER` 是系統角色（`is_system`），權限不可經 API 修改。
 * 任何人都不能改自己的角色指派，也不能改自己持有的角色的權限；不區分是否為提權，一律回 `403 SELF_ROLE_CHANGE_FORBIDDEN`。這項檢查先於取鎖，也先於最後一位管理員的檢查。停用自己是允許的，但最後一位會得到 `409 LAST_SUPER_ADMIN`。
@@ -600,7 +601,7 @@ P0 使用 Keycloak 頁面加後端 API，不做自製 SPA。Keycloak theme 只�
 * **控制字元**：所有文字欄位都移除。`reason` 的換行與 Tab 先改成空白；`metadata` 只移除 NUL。
 * **IP 與 User-Agent 分表**：`audit_logs` 永遠不能刪改，個資一旦寫入就無法到期清除。分表後審計主體保持不可變，過期只刪個資。該表的 trigger 擋 `UPDATE`、`TRUNCATE`，以及 `purge_after` 之前的 `DELETE`。`purge_after` 為寫入後 180 天，由每日排程清除。清除使用自己的執行緒並分批刪除，每批一個短交易，不影響 Outbox 發送。
 * **操作者**（mercato 自己的操作）：`actor_role` 填主要角色代碼，有 `SUPER_ADMIN` 就填它，否則取字母順序第一個；全部角色放 `metadata.actorRoles`。系統操作三個 `actor_*` 欄位都填 `SYSTEM`。舊紀錄的 `ADMIN`、`OPERATOR` 保持原樣。
-* **`action` 名稱**：沿用 `OUTBOX_EVENT_REPLAY` 的寫法。業務檢查被拒時使用同一個名稱，以 `outcome` 區分；沒有權限點、還沒進入操作就被擋下的，維持現有的 `HTTP_ACCESS_DENIED`。
+* **`action` 名稱**：沿用 `OUTBOX_EVENT_REPLAY` 的寫法。業務檢查被拒時使用同一個名稱，以 `outcome` 區分；沒有權限點、還沒進入操作就被擋下的，維持現有的 `HTTP_ACCESS_DENIED`。後台查詢的資源或網址不存在（404）用 `HTTP_NOT_FOUND`；狀態異動等操作的對象不存在，仍用該操作的 `action`。
 
   | 操作 | `action` |
   | ----- | ----- |
@@ -816,7 +817,7 @@ P0 使用 Keycloak 頁面加後端 API，不做自製 SPA。Keycloak theme 只�
   1. 不一致連續 7 天為 0，且每位員工都有資料列。
   2. 切換前重跑員工匯入，結果必須是 `different=0`。修正差異的方法見 [`IAM.md`](../../mercato-infra/local/IAM.md)。
   3. 量過授權查詢，p95 在 5 毫秒內。
-  4. 驗證過資料庫連著但沒有回應時，請求也會逾時並回 `503`。目前只測過資料庫停機與查詢被鎖住。
+  4. 資料庫停機、查詢被鎖住、連著但沒有回應時，請求都會逾時並回 `503`，恢復後回 `200`。三種情形已有整合測試，切換前在目標環境再驗一次。
 * 開放步驟 5 之後不可再退到 `shadow` 或 `token`，否則已停權的帳號會恢復權限。要回退必須先關閉管理 API，並確認 Keycloak 同步已全部完成。
 * 開發中的模組（例如購物車）合併時若仍用 `hasRole('BUYER')`，在步驟 2 一併改掉。
 
@@ -923,7 +924,7 @@ P0 使用 Keycloak 頁面加後端 API，不做自製 SPA。Keycloak theme 只�
 3. 停權測試分兩段驗證：commit 後 API 立即 `403`；Keycloak 登出則等 `keycloakSync` 為 `SYNCED` 再驗。
 4. 權限提升測試：建立角色與修改權限時放入任一保留權限，都回 `409 RESERVED_PERMISSION` 且留下 `DENIED` 審計。
 5. 註冊與改密碼測試：5.7 的每一條註冊路徑、忘記密碼的寄信冷卻、改密碼後目前裝置保留而其他裝置失效、三處 theme 提示與欄位；忘記密碼逐列驗證 5.6 的實測表，其他裝置一律失效，執行重設的瀏覽器依表中結果。
-6. 故障測試：授權查詢時資料庫中斷回 `503`、Keycloak 停機時停權仍成功。
+6. 故障測試：授權查詢時資料庫中斷或沒有回應回 `503`、Keycloak 停機時停權仍成功。
 
 **Dennis**
 

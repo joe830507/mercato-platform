@@ -14,6 +14,8 @@ import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
@@ -34,8 +36,9 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
- * Runs the sync worker and "sign out on all devices" against a real Keycloak and mail server. Status changes are
- * written with the SQL of the database design, because the admin API that makes them is a separate change.
+ * Runs the sync worker and "sign out on all devices" against a real Keycloak and mail server. Most
+ * status changes are written with the SQL of the database design, to control their timing; one test goes through the
+ * admin API.
  */
 @Testcontainers
 @SpringBootTest(
@@ -46,6 +49,7 @@ import tools.jackson.databind.json.JsonMapper;
                 "management.tracing.export.otlp.enabled=false",
                 "management.opentelemetry.logging.export.otlp.enabled=false",
                 "mercato.security.authorization-source=database",
+                "mercato.iam.admin-api.enabled=true",
                 "mercato.iam.sync.enabled=true",
                 "mercato.iam.sync.buyer-client-secret=" + TestKeycloak.SYNC_SECRET,
                 "mercato.iam.sync.staff-client-secret=" + TestKeycloak.SYNC_SECRET
@@ -174,6 +178,39 @@ class KeycloakSyncIntegrationTest {
                 "email", "username", "firstName", "lastName", "emailVerified", "requiredActions", "enabled")) {
             assertThat(after.get(property)).as(property).isEqualTo(before.get(property));
         }
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "mercato-buyer, BUYER, /api/v1/me, suspend, unsuspend",
+            "mercato-staff, STAFF, /api/v1/admin/me, disable, enable"
+    })
+    void adminApiChangesReachKeycloakAndTheAccountBecomesSynced(
+            String realm, String realmType, String me, String block, String unblock
+    ) throws Exception {
+        String adminId = createUser(STAFF, true, PASSWORD);
+        new AccountRows(jdbc).create(adminId, "STAFF", "ACTIVE", "SUPER_ADMIN");
+        String admin = accessToken(login(STAFF, "openid"));
+        email = UUID.randomUUID() + "@example.invalid";
+        String targetId = createUser(realm, true, PASSWORD);
+        createAccount(targetId, realmType);
+        JsonNode session = login(realm, "openid");
+        assertThat(accountDetail(admin, targetId).get("keycloakSync").asString()).isEqualTo("SYNCED");
+
+        assertThat(changeThroughApi(admin, targetId, block)).isEqualTo("PENDING");
+
+        assertThat(TestTokens.get(port, me, accessToken(session)).body()).contains("ACCOUNT_NOT_ACTIVE");
+        awaitSyncedInApi(admin, targetId);
+        assertThat(user(realm, targetId).get("enabled").asBoolean()).isFalse();
+        assertThat(refresh(realm, session)).isEqualTo(400);
+        assertThat(KEYCLOAK.login(realm, email, PASSWORD, "openid").statusCode()).isEqualTo(400);
+
+        assertThat(changeThroughApi(admin, targetId, unblock)).isEqualTo("PENDING");
+
+        awaitSyncedInApi(admin, targetId);
+        assertThat(user(realm, targetId).get("enabled").asBoolean()).isTrue();
+        assertThat(refresh(realm, session)).as("the old session stays dead").isEqualTo(400);
+        assertThat(TestTokens.get(port, me, accessToken(login(realm, "openid"))).statusCode()).isEqualTo(200);
     }
 
     @Test
@@ -363,6 +400,27 @@ class KeycloakSyncIntegrationTest {
                 .header("Authorization", "Bearer " + accessToken(session))
                 .POST(HttpRequest.BodyPublishers.noBody())
                 .build(), HttpResponse.BodyHandlers.ofString());
+    }
+
+    /** Returns the {@code keycloakSync} of the response. */
+    private String changeThroughApi(String admin, String accountId, String operation) throws Exception {
+        HttpResponse<String> response = HTTP.send(HttpRequest.newBuilder(URI.create(
+                        "http://localhost:" + port + "/api/v1/admin/iam/accounts/" + accountId + "/" + operation))
+                .header("Authorization", "Bearer " + admin)
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString("{\"reason\": \"integration test\"}"))
+                .build(), HttpResponse.BodyHandlers.ofString());
+        assertThat(response.statusCode()).as(response.body()).isEqualTo(200);
+        return JSON.readTree(response.body()).get("keycloakSync").asString();
+    }
+
+    private JsonNode accountDetail(String admin, String accountId) throws Exception {
+        return JSON.readTree(TestTokens.get(port, "/api/v1/admin/iam/accounts/" + accountId, admin).body());
+    }
+
+    private void awaitSyncedInApi(String admin, String accountId) {
+        await().atMost(PATIENCE)
+                .until(() -> accountDetail(admin, accountId).get("keycloakSync").asString().equals("SYNCED"));
     }
 
     private void changeStatus(String accountId, String status) {

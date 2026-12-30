@@ -46,7 +46,7 @@ info:
     | 409 | `RESERVED_PERMISSION` | 角色內容含保留權限 |
     | 409 | `EVENT_NOT_FAILED` | 重送的事件不是 `FAILED` |
     | 500 | `INTERNAL_ERROR` | 未預期的錯誤，不透露內部細節 |
-    | 503 | `SERVICE_UNAVAILABLE` | 沒有金鑰可驗證 Token、授權查詢的資料庫故障，或開帳時 Keycloak 無法使用 |
+    | 503 | `SERVICE_UNAVAILABLE` | 沒有金鑰可驗證 Token、授權查詢的資料庫故障、帳號狀態操作等鎖超過 3 秒（未做任何變更，可重試），或開帳時 Keycloak 無法使用 |
 
     ### `400` 與 `409` 的分界
 
@@ -197,7 +197,7 @@ paths:
         存取日誌與追蹤資料必須遮罩網址中的 `email` 參數，不可記錄原值。
       security: [{staffBearer: []}]
       x-required-permissions: ['iam:account:read']
-      x-implementation-status: planned
+      x-implementation-status: existing
       parameters:
         - name: realmType
           in: query
@@ -251,7 +251,7 @@ paths:
       description: 含狀態、角色指派、`version` 與 `keycloakSync`。回 `202` 的操作用 `keycloakSync` 查看是否完成；沒有待同步工作的帳號回 `SYNCED`。
       security: [{staffBearer: []}]
       x-required-permissions: ['iam:account:read']
-      x-implementation-status: planned
+      x-implementation-status: existing
       responses:
         '200':
           description: 成功
@@ -370,7 +370,7 @@ paths:
         * 成功時回傳完整帳號詳情。
       security: [{staffBearer: []}]
       x-required-permissions: ['iam:account:disable']
-      x-implementation-status: planned
+      x-implementation-status: existing
       requestBody: {$ref: '#/components/requestBodies/Reason'}
       responses:
         '200':
@@ -414,7 +414,7 @@ paths:
         成功時回傳完整帳號詳情。
       security: [{staffBearer: []}]
       x-required-permissions: ['iam:account:disable']
-      x-implementation-status: planned
+      x-implementation-status: existing
       requestBody: {$ref: '#/components/requestBodies/Reason'}
       responses:
         '200':
@@ -450,7 +450,7 @@ paths:
         * 成功時回傳完整帳號詳情。
       security: [{staffBearer: []}]
       x-required-permissions: ['iam:account:suspend']
-      x-implementation-status: planned
+      x-implementation-status: existing
       requestBody: {$ref: '#/components/requestBodies/Reason'}
       responses:
         '200':
@@ -484,7 +484,7 @@ paths:
         成功時回傳完整帳號詳情。
       security: [{staffBearer: []}]
       x-required-permissions: ['iam:account:suspend']
-      x-implementation-status: planned
+      x-implementation-status: existing
       requestBody: {$ref: '#/components/requestBodies/Reason'}
       responses:
         '200':
@@ -1174,7 +1174,7 @@ components:
           examples:
             INTERNAL_ERROR: {$ref: '#/components/examples/INTERNAL_ERROR'}
     ServiceUnavailable:
-      description: 沒有金鑰可驗證 Token、授權查詢的資料庫故障，或開帳時 Keycloak 無法使用；一律不放行
+      description: 沒有金鑰可驗證 Token、授權查詢的資料庫故障、帳號狀態操作等鎖超過 3 秒（未做任何變更，可重試），或開帳時 Keycloak 無法使用；一律不放行
       headers:
         X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
       content:

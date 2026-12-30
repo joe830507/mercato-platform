@@ -197,7 +197,7 @@ erDiagram
 | 索引 | 服務的查詢 |
 | ----- | ----- |
 | `pk_accounts` | 每次請求授權（[4.1](#41-每次請求授權)）、鎖定帳號列 |
-| `idx_accounts_list (realm_type, status, created_at DESC, account_id DESC)` | 後台帳號清單，同時指定 `realmType` 與 `status` |
+| `idx_accounts_list (realm_type, status, created_at DESC, account_id DESC)` | 後台帳號清單，同時指定 `realmType` 與 `status`（見 [4.2](#42-查詢與索引對照)） |
 | `idx_accounts_realm_created (realm_type, created_at DESC, account_id DESC)` | 後台帳號清單，只指定 `realmType` |
 | `idx_accounts_email_lower (lower(email))` | 後台依 Email **完整比對**，條件必須寫成 `lower(email) = lower(:email)`；不支援部分比對 |
 
@@ -531,7 +531,7 @@ WHERE a.account_id = :sub AND a.realm_type = :realmType;
 | 查詢 | 使用的索引 |
 | ----- | ----- |
 | 每次請求授權 | `pk_accounts`、`uq_account_roles_assignment`、`pk_role_permissions` |
-| 後台帳號清單 | 有 `status`：`idx_accounts_list`；沒有：`idx_accounts_realm_created` |
+| 後台帳號清單 | 沒有 `status`：`idx_accounts_realm_created`。有 `status`：由 PostgreSQL 依資料分布在 `idx_accounts_list` 與 `idx_accounts_realm_created` 之間選擇，例如買家幾乎全是 `ACTIVE` 時會用後者；兩者都不必另外排序 |
 | 後台依 Email 查詢 | `idx_accounts_email_lower` |
 | `ACTIVE` 的 `SUPER_ADMIN` 人數 | `uq_roles_code`、`idx_account_roles_role_account`、`pk_accounts` |
 | 待同步工作、最舊的等待時間 | `idx_keycloak_sync_tasks_pending` |
