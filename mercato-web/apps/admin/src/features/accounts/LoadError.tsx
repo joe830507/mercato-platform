@@ -32,11 +32,13 @@ export function LoadError({
   title,
   error,
   notFoundMessage,
+  retrying,
   onRetry,
 }: {
   title: string;
   error: AccountApiError | Error;
   notFoundMessage?: string;
+  retrying: boolean;
   onRetry: () => void;
 }) {
   const { code, correlationId } = error as Partial<AccountApiError>;
@@ -48,8 +50,8 @@ export function LoadError({
         {shown && <Text size="sm">{shown}</Text>}
         {correlationId && <Text size="sm">錯誤編號：{correlationId}</Text>}
         {retryable && (
-          <Button variant="default" onClick={onRetry}>
-            重試
+          <Button variant="default" disabled={retrying} onClick={onRetry}>
+            {retrying ? '處理中…' : '重試'}
           </Button>
         )}
       </Stack>

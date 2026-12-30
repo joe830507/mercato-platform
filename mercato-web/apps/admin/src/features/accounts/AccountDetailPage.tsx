@@ -2,14 +2,15 @@ import { Anchor, Group, List, Skeleton, Stack, Table, Text, Title } from '@manti
 import { Link, useParams } from 'react-router';
 
 import { pages } from '../../app/pages';
-import { useAccountDetail, type AccountApiError, type AccountDetail } from './api';
+import { isDenied, useAccountDetail, type AccountApiError, type AccountDetail } from './api';
 import { keycloakSyncLabels, realmLabels, statusLabels } from './format';
 import { LoadError } from './LoadError';
 
 export function AccountDetailPage() {
   const { accountId = '' } = useParams();
   const query = useAccountDetail(accountId);
-  const account = query.data;
+  // 暫時性的重讀失敗保留畫面上的資料（之後的表單內容才不會跟著消失）。
+  const account = isDenied(query.error) ? undefined : query.data;
   const listPath =
     account?.realmType === 'BUYER' ? `${pages.accounts.path}?realmType=BUYER` : pages.accounts.path;
 
@@ -25,16 +26,16 @@ export function AccountDetailPage() {
           <Skeleton height={96} />
         </Stack>
       )}
-      {query.isError ? (
+      {query.isError && (
         <LoadError
           title="無法載入帳號詳情。"
           notFoundMessage="找不到這個帳號。"
           error={query.error as AccountApiError}
+          retrying={query.isFetching}
           onRetry={() => void query.refetch()}
         />
-      ) : (
-        account && <AccountView account={account} />
       )}
+      {account && <AccountView account={account} />}
     </Stack>
   );
 }

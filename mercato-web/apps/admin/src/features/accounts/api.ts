@@ -35,6 +35,16 @@ export class AccountApiError extends Error {
   }
 }
 
+const DENIED_CODES = ['UNAUTHENTICATED', 'FORBIDDEN', 'ACCOUNT_NOT_ACTIVE', 'NOT_FOUND'];
+
+/**
+ * 不能再顯示已讀到資料的失敗（401、403、404）。
+ * 其他失敗（連線中斷、429、500、503）是暫時的，保留原資料。
+ */
+export function isDenied(error: Error | null): boolean {
+  return DENIED_CODES.includes((error as AccountApiError | null)?.code ?? '');
+}
+
 async function unwrap<T>(
   request: () => Promise<{ data?: T; error?: unknown }>,
   signal: AbortSignal,

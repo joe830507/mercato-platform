@@ -8,6 +8,7 @@ import { useCurrentStaff } from '../../auth/currentStaff';
 import { AccountSearchForm, type SearchValues } from './AccountSearchForm';
 import {
   accountListKey,
+  isDenied,
   useAccountList,
   type AccountApiError,
   type AccountFilter,
@@ -48,8 +49,9 @@ function AccountList({ realmType }: { realmType: RealmType }) {
   const query = useAccountList(filter);
 
   const error = query.error as AccountApiError | null;
-  // 載入下一頁失敗時保留已讀到的資料；其他失敗不顯示舊資料。
-  const listError = query.isFetchNextPageError ? null : error;
+  const denied = isDenied(error);
+  // 下一頁的錯誤顯示在表格下方，其他錯誤顯示在上方。
+  const listError = query.isFetchNextPageError && !denied ? null : error;
   const accounts = query.data?.pages.flatMap((page) => page.items) ?? [];
   const filtered = Boolean(search.email || search.status);
 
@@ -91,10 +93,11 @@ function AccountList({ realmType }: { realmType: RealmType }) {
         <LoadError
           title="無法載入帳號清單。"
           error={listError}
+          retrying={query.isFetching}
           onRetry={() => void query.refetch()}
         />
       )}
-      {!listError && query.data && accounts.length === 0 && (
+      {!denied && query.data && accounts.length === 0 && (
         <Group>
           {filtered ? (
             <>
@@ -108,15 +111,16 @@ function AccountList({ realmType }: { realmType: RealmType }) {
           )}
         </Group>
       )}
-      {!listError && accounts.length > 0 && <AccountTable accounts={accounts} />}
-      {!listError && query.isFetchNextPageError && error && (
+      {!denied && accounts.length > 0 && <AccountTable accounts={accounts} />}
+      {!denied && query.isFetchNextPageError && error && (
         <LoadError
           title="無法載入更多帳號。"
           error={error}
+          retrying={query.isFetching}
           onRetry={() => void query.fetchNextPage()}
         />
       )}
-      {!listError && query.hasNextPage && (
+      {!denied && query.hasNextPage && (
         <Group justify="center">
           <Button
             variant="default"

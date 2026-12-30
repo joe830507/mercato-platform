@@ -1,4 +1,5 @@
-import { screen, waitFor, within } from '@testing-library/react';
+import { onlineManager } from '@tanstack/react-query';
+import { act, cleanup, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it, vi } from 'vitest';
@@ -84,6 +85,93 @@ function captureList(respond: (query: URLSearchParams) => Response) {
   );
   return queries;
 }
+
+/** 模擬斷線再恢復，TanStack Query 會重讀目前的查詢。 */
+function reconnect() {
+  act(() => {
+    onlineManager.setOnline(false);
+    onlineManager.setOnline(true);
+  });
+}
+
+/** 讓端點回 503；之後的請求停住，直到呼叫 `release` 才回應 `recovered`。 */
+function failThenHold(url: string, recovered: () => Response) {
+  const state = { requests: 0, release: () => {} };
+  const held = new Promise<void>((resolve) => {
+    state.release = resolve;
+  });
+  server.use(
+    http.get(url, async () => {
+      state.requests += 1;
+      if (state.requests === 1) {
+        return problem(503, 'SERVICE_UNAVAILABLE');
+      }
+      await held;
+      return recovered();
+    }),
+  );
+  return state;
+}
+
+/** 斷線恢復後重讀失敗：原資料保留，重試期間按鈕停用且不重送。 */
+async function expectKeptWhileRetrying(url: string, kept: string, recovered: () => Response) {
+  const state = failThenHold(url, recovered);
+  const user = userEvent.setup();
+  reconnect();
+
+  expect(await screen.findByText('登入服務暫時無法使用，請稍後再試。')).toBeInTheDocument();
+  expect(screen.getByText(kept)).toBeInTheDocument();
+
+  await user.click(screen.getByRole('button', { name: '重試' }));
+  const busy = within(screen.getByRole('alert')).getByRole('button', { name: '處理中…' });
+  expect(busy).toBeDisabled();
+  await user.click(busy);
+  expect(screen.getByText(kept)).toBeInTheDocument();
+
+  state.release();
+  await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument());
+  expect(state.requests).toBe(2);
+}
+
+describe('重讀失敗', () => {
+  it('清單保留已載入的資料，重試期間停用按鈕', async () => {
+    server.use(http.get(LIST, () => page([summary()])));
+    open('/accounts');
+    await screen.findByText('王小明');
+
+    await expectKeptWhileRetrying(LIST, '王小明', () => page([summary()]));
+  });
+
+  it('詳情保留已載入的資料，重試期間停用按鈕', async () => {
+    server.use(http.get(DETAIL, () => HttpResponse.json(detail())));
+    open('/accounts/acc-1');
+    await screen.findByText('alice@example.com');
+
+    await expectKeptWhileRetrying(DETAIL, 'alice@example.com', () => HttpResponse.json(detail()));
+  });
+
+  it.each([
+    ['清單', '/accounts', LIST, () => page([summary()])],
+    ['詳情', '/accounts/acc-1', DETAIL, () => HttpResponse.json(detail())],
+  ])('%s收到 401、403、404 時清掉資料', async (_name, path, url, ok) => {
+    for (const [status, code] of [
+      [401, 'UNAUTHENTICATED'],
+      [403, 'FORBIDDEN'],
+      [404, 'NOT_FOUND'],
+    ] as const) {
+      server.use(http.get(url, ok));
+      open(path);
+      await screen.findByText('王小明', { selector: 'td, h3' });
+
+      server.use(http.get(url, () => problem(status, code)));
+      reconnect();
+
+      await screen.findByRole('alert');
+      expect(screen.queryByText('王小明')).not.toBeInTheDocument();
+      cleanup();
+    }
+  });
+});
 
 describe('maskEmail', () => {
   it.each([
