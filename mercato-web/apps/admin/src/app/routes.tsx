@@ -11,6 +11,7 @@ import { HomePage } from './HomePage';
 import { NotFoundPage } from './NotFoundPage';
 import { pages } from './pages';
 import { RequirePermission } from './RequirePermission';
+import { RouteErrorPage } from './RouteErrorPage';
 
 const elements = {
   accounts: <AccountListPage />,
@@ -24,6 +25,7 @@ const elements = {
 export const routes: RouteObject[] = [
   {
     element: <AppLayout />,
+    errorElement: <RouteErrorPage />,
     children: [
       { index: true, element: <HomePage /> },
       ...Object.entries(pages).map(([key, page]) => ({

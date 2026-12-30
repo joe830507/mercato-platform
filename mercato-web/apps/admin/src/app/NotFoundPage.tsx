@@ -1,5 +1,5 @@
-import { Title } from '@mantine/core';
+import { ErrorPage } from '../shared/ErrorPage';
 
 export function NotFoundPage() {
-  return <Title order={2}>找不到這個頁面。</Title>;
+  return <ErrorPage title="找不到這個頁面。" />;
 }
