@@ -45,6 +45,10 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
                 "mercato.iam.sync.enabled=true",
                 "mercato.iam.sync.buyer-client-secret=test-only",
                 "mercato.iam.sync.staff-client-secret=test-only",
+                "mercato.iam.event-pull.enabled=true",
+                "mercato.iam.event-pull.poll-interval=1s",
+                "mercato.iam.event-pull.buyer-client-secret=test-only",
+                "mercato.iam.event-pull.staff-client-secret=test-only",
                 "management.otlp.metrics.export.enabled=false",
                 "management.tracing.export.otlp.enabled=false",
                 "management.opentelemetry.logging.export.otlp.enabled=false"
@@ -111,7 +115,7 @@ class KeycloakSyncIsolationIntegrationTest {
                      setup_email_requested, attempt_count, next_attempt_at, pending_since, updated_at)
                 SELECT account_id, 1, 0, TRUE, FALSE, FALSE, 0, now(), now(), now() FROM mercato_iam.accounts
                 """).update();
-        await().atMost(Duration.ofSeconds(20)).until(() -> leases() == 4);
+        await().atMost(Duration.ofSeconds(20)).until(() -> leases("keycloak_sync_tasks") == 4 && leases("keycloak_event_cursors") == 4);
 
         writeOutboxEvent();
 
@@ -125,8 +129,8 @@ class KeycloakSyncIsolationIntegrationTest {
         assertThat(meters.get("mercato_iam_keycloak_sync_oldest_pending_seconds").gauge().value()).isPositive();
     }
 
-    private int leases() {
-        return jdbc.sql("SELECT count(*) FROM mercato_iam.keycloak_sync_tasks WHERE lease_owner IS NOT NULL")
+    private int leases(String table) {
+        return jdbc.sql("SELECT count(*) FROM mercato_iam." + table + " WHERE lease_owner IS NOT NULL")
                 .query(Integer.class).single();
     }
 

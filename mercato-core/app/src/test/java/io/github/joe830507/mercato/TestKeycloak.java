@@ -27,12 +27,15 @@ import tools.jackson.databind.node.ObjectNode;
 
 /**
  * A real Keycloak with this repository's realms. They are imported unchanged except for a client that may use
- * password grants, because the real clients forbid them, and a known secret for {@code mercato-iam-sync}. TOTP and
- * the login pages are therefore not covered.
+ * password grants, because the real clients forbid them, and known secrets for the service accounts. Password grants
+ * skip TOTP and the login pages; {@link TestBrowser} goes through those.
  */
 final class TestKeycloak extends GenericContainer<TestKeycloak> {
 
     static final String SYNC_SECRET = "test-only-sync-secret";
+    static final String AUDIT_SECRET = "test-only-audit-secret";
+
+    private static final String MASTER_ADMIN = "test-only-admin";
 
     private static final Path REALMS = Path.of("../../mercato-infra/local/keycloak");
     private static final String TEST_CLIENT = "mercato-test";
@@ -43,6 +46,8 @@ final class TestKeycloak extends GenericContainer<TestKeycloak> {
         super(DockerImageName.parse("quay.io/keycloak/keycloak:26.8.4"));
         withCommand("start-dev", "--import-realm");
         withEnv("KC_HEALTH_ENABLED", "true");
+        withEnv("KC_BOOTSTRAP_ADMIN_USERNAME", MASTER_ADMIN);
+        withEnv("KC_BOOTSTRAP_ADMIN_PASSWORD", MASTER_ADMIN);
         withCopyToContainer(realm("mercato-buyer"), "/opt/keycloak/data/import/mercato-buyer-realm.json");
         withCopyToContainer(realm("mercato-staff"), "/opt/keycloak/data/import/mercato-staff-realm.json");
         withExposedPorts(8080, 9000);
@@ -70,10 +75,26 @@ final class TestKeycloak extends GenericContainer<TestKeycloak> {
                 "grant_type", "refresh_token", "client_id", TEST_CLIENT, "refresh_token", refreshToken));
     }
 
+    /** Signs out of the session the refresh token belongs to. */
+    int logout(String realm, String refreshToken) throws Exception {
+        return post(realm, "logout", Map.of("client_id", TEST_CLIENT, "refresh_token", refreshToken)).statusCode();
+    }
+
     /** Calls the Admin API as {@code mercato-iam-sync}; {@code path} starts after the realm. */
     HttpResponse<String> admin(String realm, String method, String path, String body) throws Exception {
-        String token = JSON.readTree(token(realm, Map.of("grant_type", "client_credentials",
-                "client_id", "mercato-iam-sync", "client_secret", SYNC_SECRET)).body()).get("access_token").asString();
+        return admin(token(realm, Map.of("grant_type", "client_credentials",
+                "client_id", "mercato-iam-sync", "client_secret", SYNC_SECRET)), realm, method, path, body);
+    }
+
+    /** Calls the Admin API as the administrator of the master realm, who may do anything. */
+    HttpResponse<String> masterAdmin(String realm, String method, String path, String body) throws Exception {
+        return admin(token("master", Map.of("grant_type", "password", "client_id", "admin-cli",
+                "username", MASTER_ADMIN, "password", MASTER_ADMIN)), realm, method, path, body);
+    }
+
+    private HttpResponse<String> admin(HttpResponse<String> login, String realm, String method, String path,
+                                       String body) throws Exception {
+        String token = JSON.readTree(login.body()).get("access_token").asString();
         return HTTP.send(HttpRequest.newBuilder(URI.create(issuer(realm).replace("/realms/", "/admin/realms/") + path))
                         .header("Authorization", "Bearer " + token)
                         .header("Content-Type", "application/json")
@@ -102,11 +123,15 @@ final class TestKeycloak extends GenericContainer<TestKeycloak> {
     }
 
     private HttpResponse<String> token(String realm, Map<String, String> fields) throws Exception {
+        return post(realm, "token", fields);
+    }
+
+    private HttpResponse<String> post(String realm, String endpoint, Map<String, String> fields) throws Exception {
         String form = fields.entrySet().stream()
                 .map(field -> field.getKey() + "=" + URLEncoder.encode(field.getValue(), StandardCharsets.UTF_8))
                 .collect(Collectors.joining("&"));
         return HTTP.send(
-                HttpRequest.newBuilder(URI.create(issuer(realm) + "/protocol/openid-connect/token"))
+                HttpRequest.newBuilder(URI.create(issuer(realm) + "/protocol/openid-connect/" + endpoint))
                         .header("Content-Type", "application/x-www-form-urlencoded")
                         .POST(HttpRequest.BodyPublishers.ofString(form))
                         .build(),
@@ -123,6 +148,9 @@ final class TestKeycloak extends GenericContainer<TestKeycloak> {
                 }
                 if ("mercato-iam-sync".equals(client.get("clientId").asString())) {
                     ((ObjectNode) client).put("secret", SYNC_SECRET);
+                }
+                if ("mercato-audit-reader".equals(client.get("clientId").asString())) {
+                    ((ObjectNode) client).put("secret", AUDIT_SECRET);
                 }
             }
             testClient.put("clientId", TEST_CLIENT).put("directAccessGrantsEnabled", true);

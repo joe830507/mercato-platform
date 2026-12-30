@@ -1,6 +1,7 @@
 package io.github.joe830507.mercato;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
@@ -363,6 +364,17 @@ class AuditLogIntegrationTest {
                 "SELECT outcome FROM mercato_iam.audit_logs WHERE resource_id = ?", String.class, resourceId))
                 .containsExactly("FAILED");
         assertThat(countClientInfo()).isZero();
+    }
+
+    @Test
+    void countsFailedWritesOfRecordFailed() {
+        double before = meterRegistry.counter("mercato_audit_write_failed_total").count();
+        AuditLogEntry event = entry().keycloakEvent("kc_" + UUID.randomUUID(), Instant.now()).build();
+        auditLogWriter.recordFailed(event);
+
+        assertThatThrownBy(() -> auditLogWriter.recordFailed(event)).isInstanceOf(RuntimeException.class);
+
+        assertThat(meterRegistry.counter("mercato_audit_write_failed_total").count()).isEqualTo(before + 1);
     }
 
     @Test

@@ -85,6 +85,11 @@ public record AuthenticatedActor(
      * one in alphabetical order.
      */
     public String primaryRole() {
+        return primaryRole(roleCodes);
+    }
+
+    /** Does the same for role codes that do not belong to the current caller. */
+    public static String primaryRole(Set<String> roleCodes) {
         String superAdmin = MercatoRole.ADMIN.roleCode();
         return roleCodes.contains(superAdmin) ? superAdmin : roleCodes.stream().sorted().findFirst().orElse("NONE");
     }

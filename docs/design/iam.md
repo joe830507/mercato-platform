@@ -640,6 +640,7 @@ P0 使用 Keycloak 頁面加後端 API，不做自製 SPA。Keycloak theme 只�
 | `UPDATE_CREDENTIAL`、`REMOVE_CREDENTIAL` | 依 `credential_type` 為 `PASSWORD_CHANGED`、`MFA_CHANGED`、`MFA_REMOVED` | `SUCCESS` |
 | `SEND_RESET_PASSWORD` | `PASSWORD_RESET_REQUESTED` | `SUCCESS` |
 | 全部管理事件（Admin Console 或服務帳號的異動） | `KEYCLOAK_ADMIN_CHANGE` | `SUCCESS` |
+| 無對應事件，由拉取程式產生的缺口紀錄 | `AUDIT_EVENT_GAP` | `FAILED`，`metadata.gapFrom`、`gapTo` 放缺口起訖 |
 
 * 不收 `UPDATE_PASSWORD`、`UPDATE_TOTP`、`REMOVE_TOTP`：已標記為棄用，會與新事件重複。
 * `details.username` 是使用者輸入的原文，可能是 Email，甚至是誤填的密碼，一律丟棄。
@@ -658,13 +659,18 @@ P0 使用 Keycloak 頁面加後端 API，不做自製 SPA。Keycloak theme 只�
 | 管理事件，操作者是同步 client | `SYSTEM` | `SYSTEM` | `SYSTEM` | 見下 |
 | `AUDIT_EVENT_GAP` | `SYSTEM` | `SYSTEM` | `SYSTEM` | `keycloak_event_stream`／`<realm 名稱>:<USER 或 ADMIN>` |
 
-* **管理事件的對象**：`resourcePath` 含 `users/<id>` 時填 `account` 與該 ID。其他填 `keycloak_` 加小寫的 `resourceType`，ID 取路徑第二段；實測修改 realm 設定的事件沒有 `resourcePath`，改填 realm 名稱。`metadata` 保留 `operationType` 與 `resourcePath`。
-* **同步 client 的判斷**：比對 `authDetails.userId` 與它自己 Token 的 `sub`。這些事件也要保存，Secret 外洩時才看得到異常操作；對應的業務審計仍由管理服務寫入。
+* **管理事件的對象**：`resourcePath` 含 `users/<id>` 時填 `account` 與該 ID。其他填 `keycloak_` 加小寫的 `resourceType`，ID 取路徑第二段；實測修改 realm 設定的事件沒有 `resourcePath`，改填 realm 名稱；路徑只有一段時（例如 `logout-all`）也填 realm 名稱。修改使用者欄位設定（`USER_PROFILE`）的路徑是 `users/profile`，不是帳號，填 `keycloak_user_profile` 與 realm 名稱。`metadata` 保留 `operationType` 與 `resourcePath`。
+* **同步 client 的判斷**：比對 `authDetails.userId` 與它自己 Token 的 `sub`。因此開啟拉取時，兩個 realm 的同步 client Secret 也必填；少了它會把系統操作誤記成人，而且無法更正。這些事件也要保存，Secret 外洩時才看得到異常操作；對應的業務審計仍由管理服務寫入。
 * **`correlation_id`**：填 `kc_<事件 ID>`，`source_event_key` 填同一個值。缺口紀錄兩欄都填 `gap:<realm 名稱>:<USER 或 ADMIN>:<缺口起點毫秒>`，重做時不會重複。`trace_id` 為空。
 * **`metadata.realm`** 一律填拉取的 realm 名稱，操作者是 `SYSTEM` 時才查得到來源。
 * **註冊、登入失敗與要求重設密碼** 的 `actor_id` 只是對方宣稱的帳號，沒有經過驗證，另填 `metadata.actorVerified=false`。
 * `occurred_at` 取事件的 `time`，缺口紀錄取缺口起點。`reason` 為空。`audit_client_info` 只有 IP；Keycloak 事件不含 User-Agent。
-* 該有的 ID 若缺少，填 `unknown` 並寫 `ERROR`，不可丟棄整筆事件。
+* 該有的 ID 若缺少，填 `unknown` 並寫 `ERROR`，不可丟棄整筆事件。事件本身沒有 ID 時，去重鍵改用整筆內容的雜湊，否則不同事件會被當成同一筆。
+
+**登入失敗的日誌**。每次登入失敗寫一筆 `LOGIN_FAILED`，含 realm、IP、錯誤代碼與 `account_known`，不含使用者輸入的帳號。
+
+* 帳號存在時，以審計是否新增判斷，不會重複。
+* 帳號不存在時沒有審計可比對，只寫發生時間晚於 `pulled_until` 的事件，避免重疊的 5 分鐘重複計數。極少數在拉取瞬間才寫入 Keycloak 的事件會漏記；程式在一輪中途當機時會重複。
 
 ### 指標
 
@@ -675,7 +681,8 @@ P0 使用 Keycloak 頁面加後端 API，不做自製 SPA。Keycloak theme 只�
 | `mercato_iam_jwks_unavailable_total` | 從現有的 `mercato_iam_auth_failures_total` 拆出 |
 | `mercato_iam_authz_lookup_seconds` | 每次請求的授權查詢 |
 | `mercato_iam_keycloak_sync_oldest_pending_seconds`、`mercato_iam_keycloak_sync_failed_total` | 同步 worker |
-| `mercato_iam_event_pull_lag_seconds`、`mercato_iam_event_pull_gap_total` | 事件拉取 |
+| `mercato_iam_event_pull_lag_seconds`、`mercato_iam_event_pull_gap_total` | 事件拉取。後者在寫入缺口紀錄時加 1，每日比對則加上補到的筆數 |
+| `mercato_iam_event_settings_mismatch_total` | 事件拉取。每次拉取前發現 Keycloak 的事件設定與預期不符就加 1 |
 
 「單一 IP 5 分鐘失敗 20 次」改用 Loki 查登入失敗的結構化日誌。IP 不可當 Prometheus 標籤，否則時間序列會無限增加。入口層的 `429` 次數另外監控，作為調整門檻的依據。
 

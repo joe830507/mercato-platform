@@ -697,6 +697,10 @@ WHERE account_id = :accountId AND lease_owner = :me;
 ### 5.6 事件拉取與清除
 
 * **事件拉取**：短交易以 `FOR UPDATE SKIP LOCKED` 認領游標列並設定租約，HTTP 期間不持鎖。每頁一個交易，寫入 `audit_logs` 與對應的 `audit_client_info`。整段完成後，確認租約仍屬於自己才把 `pulled_until` 推進到本輪的 `dateTo`。中途當機就從舊游標重做，由去重鍵擋下重複。
+  * 每頁的交易先延長租約並鎖住游標列；租約已被別人取走就整頁放棄。
+  * 翻頁以上一頁最後一筆的時間為新的 `dateFrom`，不用筆數位移，因為 Keycloak 會同時刪除過期事件。
+  * 距離 `pulled_until` 不到 30 秒就不認領，所以多個實例合計仍是每 30 秒一次。
+* **每日比對**：`pulled_until` 跨過 UTC 01:00 的那一輪，另外重讀前一個 UTC 日，完成後才推進游標。不需要另存狀態，失敗就在下一輪重做。
 * **缺口紀錄**：`AUDIT_EVENT_GAP` 與推進游標在同一個交易。
 * **IP 清除**：每天執行，可分批，每批一個交易，以資料庫時間判斷是否到期。重複執行沒有副作用。
 
@@ -711,7 +715,7 @@ V1、V2 不修改。依設計 [4.4](../design/iam.md#44-由-v2-演進) 的順序
 | 3 | 擴充 `audit_logs`，建立 `audit_client_info` | 只新增欄位與放寬 CHECK，不可用 `UPDATE` 回填 |
 | 4 | 下一個版本以獨立 migration 刪除 `users_profile` | 先確認沒有舊實例 |
 
-**`FAILED` 的部署順序**：現有的 [`AuditLogRepository`](../../mercato-core/modules/iam/src/main/java/io/github/joe830507/mercato/iam/internal/audit/AuditLogRepository.java) 以 `AuditOutcome.valueOf` 讀取結果，舊程式讀到 `FAILED` 會丟出例外，審計查詢因此失敗。必須等所有實例都認得 `FAILED`，才能開始寫入；寫入之後也不能退回舊版程式，因為這些列刪不掉。
+**`FAILED` 的部署順序**：現有的 [`AuditLogRepository`](../../mercato-core/modules/iam/src/main/java/io/github/joe830507/mercato/iam/internal/audit/AuditLogRepository.java) 以 `AuditOutcome.valueOf` 讀取結果，舊程式讀到 `FAILED` 會丟出例外，審計查詢因此失敗。必須等所有實例都認得 `FAILED`，才能開始寫入；寫入之後也不能退回舊版程式，因為這些列刪不掉。事件拉取是第一個寫入 `FAILED` 的功能，因此預設關閉，所有實例都升級後才以 `MERCATO_IAM_EVENT_PULL_ENABLED=true` 開啟。
 
 舊程式寫入 `audit_logs` 時不會帶 `source`，由預設值補上，不受影響。
 

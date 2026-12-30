@@ -13,14 +13,17 @@ import io.github.joe830507.mercato.iam.api.AuditOutcome;
 import io.github.joe830507.mercato.iam.api.AuditSource;
 import io.github.joe830507.mercato.iam.internal.jooq.tables.records.AuditLogsRecord;
 import java.time.Instant;
+import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
 import org.jooq.Condition;
 import org.jooq.DSLContext;
 import org.jooq.Field;
+import org.jooq.InsertSetMoreStep;
 import org.jooq.JSONB;
 import org.jooq.Select;
 import org.springframework.stereotype.Repository;
@@ -49,7 +52,42 @@ public class AuditLogRepository {
     }
 
     public void insert(AuditLogRecord auditLog, String sourceEventKey) {
-        dsl.insertInto(AUDIT_LOGS)
+        insertStatement(auditLog, sourceEventKey).execute();
+    }
+
+    /**
+     * Returns {@code false} and changes nothing if the event is already stored.
+     */
+    public boolean insertIfNew(AuditLogRecord auditLog, String sourceEventKey) {
+        // Must repeat the condition of uq_audit_logs_source_event, or PostgreSQL does not find the index.
+        return insertStatement(auditLog, sourceEventKey)
+                .onConflict(AUDIT_LOGS.SOURCE, AUDIT_LOGS.SOURCE_EVENT_KEY)
+                .where(AUDIT_LOGS.SOURCE_EVENT_KEY.isNotNull())
+                .doNothing()
+                .execute() == 1;
+    }
+
+    /** Returns which of the given Keycloak events are already stored. */
+    public Set<String> findKeycloakEventKeys(Collection<String> sourceEventKeys) {
+        return dsl.select(AUDIT_LOGS.SOURCE_EVENT_KEY)
+                .from(AUDIT_LOGS)
+                .where(AUDIT_LOGS.SOURCE.eq(AuditSource.KEYCLOAK.name()),
+                        AUDIT_LOGS.SOURCE_EVENT_KEY.in(sourceEventKeys))
+                .fetchSet(AUDIT_LOGS.SOURCE_EVENT_KEY);
+    }
+
+    /** Whether Keycloak reported the action on the account at or before the given time. */
+    public boolean hasKeycloakEvent(String accountId, String action, Instant until) {
+        return dsl.fetchExists(AUDIT_LOGS,
+                AUDIT_LOGS.RESOURCE_TYPE.eq("account"),
+                AUDIT_LOGS.RESOURCE_ID.eq(accountId),
+                AUDIT_LOGS.ACTION.eq(action),
+                AUDIT_LOGS.SOURCE.eq(AuditSource.KEYCLOAK.name()),
+                AUDIT_LOGS.OCCURRED_AT.le(until));
+    }
+
+    private InsertSetMoreStep<AuditLogsRecord> insertStatement(AuditLogRecord auditLog, String sourceEventKey) {
+        return dsl.insertInto(AUDIT_LOGS)
                 .set(AUDIT_LOGS.AUDIT_ID, auditLog.auditId())
                 .set(AUDIT_LOGS.ACTOR_ID, auditLog.actorId())
                 .set(AUDIT_LOGS.ACTOR_ROLE, auditLog.actorRole())
@@ -67,8 +105,7 @@ public class AuditLogRepository {
                 .set(AUDIT_LOGS.SOURCE, auditLog.source().name())
                 .set(AUDIT_LOGS.SOURCE_EVENT_KEY, sourceEventKey)
                 .set(AUDIT_LOGS.OCCURRED_AT, auditLog.occurredAt())
-                .set(AUDIT_LOGS.CREATED_AT, auditLog.createdAt())
-                .execute();
+                .set(AUDIT_LOGS.CREATED_AT, auditLog.createdAt());
     }
 
     public void insertClientInfo(UUID auditId, String ipAddress, String userAgent, Instant purgeAfter) {
