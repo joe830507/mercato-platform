@@ -702,6 +702,8 @@ paths:
       description: |
         只能建立 `STAFF`、`PLATFORM` 的角色，因此請求不含這兩個欄位。
 
+        同時違反多項時，依下列順序只回第一個：`400 INVALID_REQUEST` → `409 RESERVED_PERMISSION` → `409 ROLE_CODE_EXISTS`。
+
         * 至少要有一個權限點；權限點不存在或重複回 `400 INVALID_REQUEST`。
         * `roleCode` 格式不符，或使用 `ADMIN`、`OPERATOR`、`SYSTEM`、`NONE`、`KEYCLOAK_ADMIN`，回 `400 INVALID_REQUEST`。
         * `permissionCodes` 含任何保留權限就整筆拒絕，並留下 `DENIED` 審計。
