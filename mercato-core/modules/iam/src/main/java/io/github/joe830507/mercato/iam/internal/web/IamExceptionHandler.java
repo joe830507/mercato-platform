@@ -5,6 +5,7 @@ import io.github.joe830507.mercato.iam.api.AuditLogEntry;
 import io.github.joe830507.mercato.iam.api.AuditLogWriter;
 import io.github.joe830507.mercato.iam.api.AuthenticatedActor;
 import io.github.joe830507.mercato.iam.api.ResourceNotFoundException;
+import io.github.joe830507.mercato.iam.internal.account.AccountOperationRejectedException;
 import io.github.joe830507.mercato.iam.internal.security.CorrelationIdFilter;
 import io.github.joe830507.mercato.iam.internal.security.LogSanitizer;
 import io.github.joe830507.mercato.iam.internal.security.MercatoAccessDeniedHandler;
@@ -13,6 +14,7 @@ import io.github.joe830507.mercato.libs.outbox.OutboxReplayNotAllowedException;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 import jakarta.servlet.http.HttpServletRequest;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -61,6 +63,7 @@ public class IamExceptionHandler {
 
     private final AuditLogWriter auditLogWriter;
     private final ActorContext actorContext;
+    private final MeterRegistry meterRegistry;
     private final Counter auditWriteFailedCounter;
 
     public IamExceptionHandler(
@@ -70,7 +73,7 @@ public class IamExceptionHandler {
     ) {
         this.auditLogWriter = Objects.requireNonNull(auditLogWriter, "auditLogWriter must not be null");
         this.actorContext = Objects.requireNonNull(actorContext, "actorContext must not be null");
-        Objects.requireNonNull(meterRegistry, "meterRegistry must not be null");
+        this.meterRegistry = Objects.requireNonNull(meterRegistry, "meterRegistry must not be null");
         this.auditWriteFailedCounter = Counter.builder(MercatoAccessDeniedHandler.AUDIT_WRITE_FAILED_METRIC)
                 .description("Total number of failed audit log writes")
                 .register(meterRegistry);
@@ -161,14 +164,59 @@ public class IamExceptionHandler {
             ResourceNotFoundException ex,
             HttpServletRequest request
     ) {
+        String correlationId = CorrelationIdFilter.resolve(request);
+        recordAdminDeniedIfAuthenticated(request, correlationId, "HTTP_NOT_FOUND", "Resource not found");
+
         ProblemDetail problem = ProblemDetails.of(
                 HttpStatus.NOT_FOUND,
                 "NOT_FOUND",
                 "Not Found",
                 ex.getMessage(),
-                CorrelationIdFilter.resolve(request)
+                correlationId
         );
         return ResponseEntity.status(HttpStatus.NOT_FOUND)
+                .contentType(MediaType.APPLICATION_PROBLEM_JSON)
+                .body(problem);
+    }
+
+    /** The service has already audited the rejection. */
+    @ExceptionHandler(AccountOperationRejectedException.class)
+    public ResponseEntity<ProblemDetail> handleAccountOperationRejected(
+            AccountOperationRejectedException ex,
+            HttpServletRequest request
+    ) {
+        AccountOperationRejectedException.Code code = ex.code();
+        if (code.status() == HttpStatus.FORBIDDEN) {
+            // This 403 does not pass through MercatoAccessDeniedHandler, which counts all others.
+            meterRegistry.counter(MercatoAccessDeniedHandler.ACCESS_DENIED_METRIC, "code", code.name()).increment();
+        }
+        ProblemDetail problem = ProblemDetails.of(
+                code.status(),
+                code.name(),
+                code.title(),
+                code.detail(),
+                CorrelationIdFilter.resolve(request)
+        );
+        return ResponseEntity.status(code.status())
+                .contentType(MediaType.APPLICATION_PROBLEM_JSON)
+                .body(problem);
+    }
+
+    @ExceptionHandler(InvalidFieldException.class)
+    public ResponseEntity<ProblemDetail> handleInvalidField(
+            InvalidFieldException ex,
+            HttpServletRequest request
+    ) {
+        ProblemDetail problem = ProblemDetails.of(
+                HttpStatus.BAD_REQUEST,
+                "INVALID_REQUEST",
+                "Bad Request",
+                ex.getMessage(),
+                CorrelationIdFilter.resolve(request),
+                Map.of("errors", List.of(Map.of(
+                        "field", ex.field(), "code", ex.code().name(), "reason", ex.getMessage())))
+        );
+        return ResponseEntity.status(HttpStatus.BAD_REQUEST)
                 .contentType(MediaType.APPLICATION_PROBLEM_JSON)
                 .body(problem);
     }
