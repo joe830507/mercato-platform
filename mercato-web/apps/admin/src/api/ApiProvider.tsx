@@ -9,7 +9,10 @@ export function ApiProvider({ client, children }: { client?: ApiClient; children
   const [queryClient] = useState(
     () =>
       new QueryClient({
-        defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+        defaultOptions: {
+          queries: { retry: false, refetchOnWindowFocus: false },
+          mutations: { retry: false },
+        },
       }),
   );
   const content = <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>;

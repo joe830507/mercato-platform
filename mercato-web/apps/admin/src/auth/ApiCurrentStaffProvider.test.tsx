@@ -1,4 +1,5 @@
-import { screen } from '@testing-library/react';
+import { useQueryClient, type QueryClient } from '@tanstack/react-query';
+import { act, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it } from 'vitest';
@@ -9,9 +10,18 @@ import { server } from '../test/server';
 import { ApiCurrentStaffProvider } from './ApiCurrentStaffProvider';
 
 function open() {
+  let queryClient: QueryClient | undefined;
+  function CaptureQueryClient() {
+    queryClient = useQueryClient();
+    return null;
+  }
   renderApp('/accounts', (children) => (
-    <ApiCurrentStaffProvider>{children}</ApiCurrentStaffProvider>
+    <ApiCurrentStaffProvider>
+      <CaptureQueryClient />
+      {children}
+    </ApiCurrentStaffProvider>
   ));
+  return { queryClient: () => queryClient! };
 }
 
 describe('ApiCurrentStaffProvider', () => {
@@ -41,5 +51,28 @@ describe('ApiCurrentStaffProvider', () => {
 
     await userEvent.click(screen.getByRole('button', { name: '重試' }));
     expect(await screen.findByRole('heading', { name: '帳號管理' })).toBeInTheDocument();
+  });
+
+  it('已載入後重讀失敗時，保留目前頁面與上次的權限', async () => {
+    server.use(
+      http.get('*/api/v1/admin/me', () => HttpResponse.json(fakeStaff()), { once: true }),
+      http.get('*/api/v1/admin/me', () =>
+        HttpResponse.json({ code: 'SERVICE_UNAVAILABLE' }, { status: 503 }),
+      ),
+    );
+    const { queryClient } = open();
+    const heading = await screen.findByRole('heading', { name: '帳號管理' });
+
+    await act(async () => {
+      await queryClient().refetchQueries({ queryKey: ['admin', 'me'] });
+      // TanStack Query 以 setTimeout(0) 通知訂閱者；等它重新渲染完再斷言。
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    expect(queryClient().getQueryState(['admin', 'me'])?.status).toBe('error');
+    // 同一個節點仍在，代表頁面沒有被卸載過。
+    expect(heading).toBeInTheDocument();
+    expect(screen.queryByText('無法載入你的權限。')).not.toBeInTheDocument();
+    expect(screen.getByRole('link', { name: '角色權限' })).toBeInTheDocument();
   });
 });
