@@ -562,6 +562,7 @@ LIMIT :limit;
 * 隔離等級維持 `READ COMMITTED`。這個等級下，**每一句 SQL** 都會看到執行當下最新的已提交資料。
 * **鎖順序固定**：`SUPER_ADMIN` 角色列 → 其他角色列（依 `role_id`）→ 帳號列（依 `account_id`）→ `account_roles` → 審計與待同步工作。後台寫入共用同一個取鎖入口。
 * **HTTP 期間不持有資料庫鎖與交易**，包含呼叫 Keycloak。
+* **寫入待同步工作前一定要先鎖帳號列**，包含不改帳號狀態的操作。新增工作列時，外鍵會對帳號列取 `FOR KEY SHARE`，與停權持有的 `FOR UPDATE` 互斥。若先寫工作列，就會一邊占著工作列、一邊等帳號列，和「先鎖帳號、再寫工作列」的停權互相死結。登出所有裝置只鎖自己的帳號列，員工也不取 `SUPER_ADMIN` 角色列；等鎖逾時回 `503`。
 * 成功的審計與業務在同一個交易；`DENIED` 用獨立交易，並且先回滾業務交易再寫，避免持鎖時又占用第二條連線。
 
 | 操作 | 同一個交易內的寫入 | 取得的鎖 |
@@ -571,7 +572,7 @@ LIMIT :limit;
 | 員工開帳 | `accounts`、`account_roles`、審計、`keycloak_sync_tasks` | `SUPER_ADMIN` 角色列 |
 | 指派、移除角色 | `account_roles`、審計 | `SUPER_ADMIN` 角色列 → 該角色列 → 帳號列 |
 | 建立角色、修改角色權限 | `roles`、`role_permissions`、審計 | `SUPER_ADMIN` 角色列 → 該角色列 |
-| 登出所有裝置、解鎖、重寄設定信 | `keycloak_sync_tasks`、審計 | 該帳號的工作列 |
+| 登出所有裝置、解鎖、重寄設定信 | `keycloak_sync_tasks`、審計 | 帳號列 → 該帳號的工作列 |
 | Bootstrap | 同員工開帳 | `SUPER_ADMIN` 角色列，取得後再檢查一次是否已有指派 |
 | 買家首次建檔 | `accounts`、`account_roles`、審計 | 不先取鎖，靠唯一約束 |
 
@@ -656,7 +657,7 @@ ON CONFLICT (account_id) DO UPDATE SET
 | 認領 | 短交易 | 選出待同步、`next_attempt_at` 已到、沒有有效租約的列，用 `FOR UPDATE SKIP LOCKED`；寫入 `lease_owner` 與 60 秒租約，記下當時的 `requested_version` 為 V |
 | 執行 | 無交易 | 讀取帳號目前的狀態與標記，再呼叫 Keycloak。單次逾時 5 秒，整筆上限 20 秒 |
 | 完成 | 短交易 | 確認 `lease_owner` 仍是自己，把 `synced_version` 設為 V 並釋放租約 |
-| 失敗 | 短交易 | 確認租約，`attempt_count` 加 1，寫入 `last_error` 與下次時間，釋放租約。不更新 `pending_since` |
+| 失敗 | 短交易 | 確認租約，`attempt_count` 加 1，寫入 `last_error` 與下次時間，釋放租約。不更新 `pending_since`。處理期間已有新異動（`requested_version` 大於 V）時，次數與下次時間都保留新異動寫入的值，因此會立即重試 |
 
 ```sql
 -- 完成。等號右邊使用更新前的值，標記只在沒有新異動時才清除。
@@ -664,14 +665,15 @@ UPDATE mercato_iam.keycloak_sync_tasks SET
     synced_version        = :v,
     logout_requested      = logout_requested      AND requested_version > :v,
     unlock_requested      = unlock_requested      AND requested_version > :v,
-    setup_email_requested = setup_email_requested AND requested_version > :v,
+    setup_email_requested = setup_email_requested AND (requested_version > :v OR :keepSetupEmail),
     pending_since         = CASE WHEN requested_version > :v THEN pending_since END,
     attempt_count = 0, last_error = NULL,
     lease_owner = NULL, lease_until = NULL, updated_at = :now
 WHERE account_id = :accountId AND lease_owner = :me;
 ```
 
-* 更新 0 列代表租約已被別人接手，自己較晚的 HTTP 可能蓋掉對方的結果。這時要讓它再同步一次。對方可能已經完成並清空 `pending_since`，所以同樣要用 `COALESCE` 補上：
+* `:keepSetupEmail` 在帳號不是 `ACTIVE` 時為 `TRUE`。停用中的帳號不能寄設定信，所以保留標記，這一列仍算已同步；重新啟用時會再次同步，那時才寄出。登出與解鎖標記照常清除。
+* 完成或失敗的更新只要是 0 列，就代表租約已被別人接手，自己較晚的 HTTP 可能蓋掉對方的結果；失敗的請求也可能已經改到 Keycloak。這時要讓它再同步一次。對方可能已經完成並清空 `pending_since`，所以同樣要用 `COALESCE` 補上：
 
   ```sql
   UPDATE mercato_iam.keycloak_sync_tasks SET

@@ -4,8 +4,6 @@ import static io.github.joe830507.mercato.iam.internal.jooq.Tables.ACCOUNTS;
 import static io.github.joe830507.mercato.iam.internal.jooq.Tables.ACCOUNT_ROLES;
 import static io.github.joe830507.mercato.iam.internal.jooq.Tables.KEYCLOAK_SYNC_TASKS;
 import static io.github.joe830507.mercato.iam.internal.jooq.Tables.ROLES;
-import static org.jooq.impl.DSL.coalesce;
-import static org.jooq.impl.DSL.excluded;
 import static org.jooq.impl.DSL.lower;
 import static org.jooq.impl.DSL.row;
 import static org.jooq.impl.DSL.val;
@@ -127,35 +125,6 @@ class AccountAdminRepository {
                 .set(ACCOUNTS.VERSION, ACCOUNTS.VERSION.plus(1))
                 .set(ACCOUNTS.UPDATED_AT, now)
                 .where(ACCOUNTS.ACCOUNT_ID.eq(accountId))
-                .execute();
-    }
-
-    /**
-     * Asks the sync worker to bring Keycloak in line with the account and end its sessions. Belongs in the same
-     * transaction as the change. Other requested actions and the worker's lease are left alone, and
-     * {@code pending_since} keeps the time of the oldest unfinished request.
-     */
-    void requestSyncAndLogout(String accountId, Instant now) {
-        var tasks = KEYCLOAK_SYNC_TASKS;
-        dsl.insertInto(tasks)
-                .set(tasks.ACCOUNT_ID, accountId)
-                .set(tasks.REQUESTED_VERSION, 1L)
-                .set(tasks.SYNCED_VERSION, 0L)
-                .set(tasks.LOGOUT_REQUESTED, true)
-                .set(tasks.UNLOCK_REQUESTED, false)
-                .set(tasks.SETUP_EMAIL_REQUESTED, false)
-                .set(tasks.ATTEMPT_COUNT, 0)
-                .set(tasks.NEXT_ATTEMPT_AT, now)
-                .set(tasks.PENDING_SINCE, now)
-                .set(tasks.UPDATED_AT, now)
-                .onConflict(tasks.ACCOUNT_ID)
-                .doUpdate()
-                .set(tasks.REQUESTED_VERSION, tasks.REQUESTED_VERSION.plus(1))
-                .set(tasks.LOGOUT_REQUESTED, true)
-                .set(tasks.ATTEMPT_COUNT, 0)
-                .set(tasks.NEXT_ATTEMPT_AT, excluded(tasks.NEXT_ATTEMPT_AT))
-                .set(tasks.PENDING_SINCE, coalesce(tasks.PENDING_SINCE, excluded(tasks.PENDING_SINCE)))
-                .set(tasks.UPDATED_AT, excluded(tasks.UPDATED_AT))
                 .execute();
     }
 }

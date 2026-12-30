@@ -8,12 +8,16 @@ import io.github.joe830507.mercato.iam.api.ActorContext;
 import io.github.joe830507.mercato.iam.internal.account.AccountAdminService;
 import io.github.joe830507.mercato.iam.internal.security.IamSecurityProperties;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.context.annotation.Configuration;
 
+@ExtendWith(OutputCaptureExtension.class)
 class AdminApiSwitchTest {
 
     @Configuration(proxyBeanMethods = false)
@@ -58,5 +62,18 @@ class AdminApiSwitchTest {
                 .withPropertyValues(
                         "mercato.iam.admin-api.enabled=ture", "mercato.security.authorization-source=database")
                 .run(context -> assertThat(context).hasNotFailed()))).isNotNull();
+    }
+
+    @Test
+    void startWarnsWhileNothingSyncsAccountsToKeycloak(CapturedOutput output) {
+        ApplicationContextRunner enabled = runner.withPropertyValues(
+                "mercato.iam.admin-api.enabled=true", "mercato.security.authorization-source=database");
+
+        enabled.withPropertyValues("mercato.iam.sync.enabled=true")
+                .run(context -> assertThat(context).hasNotFailed());
+        assertThat(output).doesNotContain("mercato.iam.sync.enabled is off");
+
+        enabled.run(context -> assertThat(context).hasNotFailed());
+        assertThat(output).containsPattern("WARN.*mercato.iam.sync.enabled is off");
     }
 }

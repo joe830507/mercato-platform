@@ -124,12 +124,15 @@ paths:
         **目前裝置也要由前端登出**：撤銷是背景執行，前端收到 `202` 後要自己呼叫 Keycloak 登出（RP-Initiated Logout），否則目前的瀏覽器可能在撤銷完成前仍保持登入。
 
         已簽發的 Access Token 最長還能使用 5 分鐘（效期 270 秒加 30 秒容許誤差，D6）。
+
+        **只在 Keycloak 同步開啟時提供**（`mercato.iam.sync.enabled=true`）。同步關閉時沒有背景工作會執行撤銷，因此回 `404 NOT_FOUND`。
       security: [{buyerBearer: []}]
       x-required-permissions: ['iam:self:revoke_sessions']
-      x-implementation-status: planned
+      x-implementation-status: existing
       responses:
         '202': {$ref: '#/components/responses/Accepted'}
         '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
         '401': {$ref: '#/components/responses/Unauthenticated'}
         '500': {$ref: '#/components/responses/InternalError'}
         '503': {$ref: '#/components/responses/ServiceUnavailable'}
@@ -174,12 +177,15 @@ paths:
       summary: 員工登出所有裝置
       description: |
         行為與買家的「登出所有裝置」相同，對象是 `mercato-staff` 的 Session。撤銷同樣是背景執行，前端收到 `202` 後要自己呼叫 Keycloak 登出。
+
+        **只在 Keycloak 同步開啟時提供**（`mercato.iam.sync.enabled=true`）。同步關閉時沒有背景工作會執行撤銷，因此回 `404 NOT_FOUND`。
       security: [{staffBearer: []}]
       x-required-permissions: ['iam:self:revoke_sessions']
-      x-implementation-status: planned
+      x-implementation-status: existing
       responses:
         '202': {$ref: '#/components/responses/Accepted'}
         '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
         '401': {$ref: '#/components/responses/Unauthenticated'}
         '500': {$ref: '#/components/responses/InternalError'}
         '503': {$ref: '#/components/responses/ServiceUnavailable'}

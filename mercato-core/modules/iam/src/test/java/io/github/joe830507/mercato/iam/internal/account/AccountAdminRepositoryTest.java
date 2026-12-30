@@ -6,6 +6,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import io.github.joe830507.mercato.iam.api.ActorRealm;
 import io.github.joe830507.mercato.iam.internal.account.AccountDetail.KeycloakSync;
 import io.github.joe830507.mercato.iam.internal.jooq.tables.records.KeycloakSyncTasksRecord;
+import io.github.joe830507.mercato.iam.internal.sync.KeycloakSyncRequests;
+import io.github.joe830507.mercato.iam.internal.sync.KeycloakSyncRequests.Action;
 import io.github.joe830507.mercato.libs.testsupport.MercatoContainers;
 import java.sql.Connection;
 import java.sql.DriverManager;
@@ -38,6 +40,7 @@ class AccountAdminRepositoryTest {
     private Connection connection;
     private DSLContext dsl;
     private AccountAdminRepository repository;
+    private KeycloakSyncRequests syncRequests;
 
     @BeforeAll
     static void migrate() {
@@ -56,6 +59,7 @@ class AccountAdminRepositoryTest {
         connection.setAutoCommit(false);
         dsl = DSL.using(connection, SQLDialect.POSTGRES);
         repository = new AccountAdminRepository(dsl);
+        syncRequests = new KeycloakSyncRequests(dsl);
     }
 
     @AfterEach
@@ -131,7 +135,7 @@ class AccountAdminRepositoryTest {
     @Test
     void repeatedSyncRequestKeepsEverythingTheWorkerStillNeeds() {
         create("a", "2026-01-01T00:00:00Z");
-        repository.requestSyncAndLogout("a", NOW);
+        syncRequests.request("a", Action.LOGOUT, NOW);
         assertThat(task()).satisfies(task -> {
             assertThat(task.getRequestedVersion()).isEqualTo(1);
             assertThat(task.getSyncedVersion()).isZero();
@@ -150,7 +154,7 @@ class AccountAdminRepositoryTest {
                 .set(KEYCLOAK_SYNC_TASKS.LEASE_UNTIL, lease)
                 .execute();
         Instant later = NOW.plusSeconds(10);
-        repository.requestSyncAndLogout("a", later);
+        syncRequests.request("a", Action.LOGOUT, later);
         assertThat(task()).satisfies(task -> {
             assertThat(task.getRequestedVersion()).isEqualTo(2);
             assertThat(task.getLogoutRequested()).isTrue();
@@ -163,7 +167,7 @@ class AccountAdminRepositoryTest {
         });
 
         dsl.execute("UPDATE mercato_iam.keycloak_sync_tasks SET synced_version = requested_version, pending_since = NULL");
-        repository.requestSyncAndLogout("a", later);
+        syncRequests.request("a", Action.LOGOUT, later);
         assertThat(task().getPendingSince()).as("a finished task starts waiting again").isEqualTo(later);
     }
 
@@ -171,7 +175,7 @@ class AccountAdminRepositoryTest {
     void syncIsDelayedAfterTwoMinutes() {
         create("a", "2026-01-01T00:00:00Z");
         assertThat(sync(NOW)).isEqualTo(KeycloakSync.SYNCED);
-        repository.requestSyncAndLogout("a", NOW);
+        syncRequests.request("a", Action.LOGOUT, NOW);
         assertThat(sync(NOW.plusSeconds(120))).isEqualTo(KeycloakSync.PENDING);
         assertThat(sync(NOW.plusSeconds(121))).isEqualTo(KeycloakSync.DELAYED);
     }

@@ -136,10 +136,26 @@ MERCATO_IAM_ADMIN_API_ENABLED=true opens /api/v1/admin/iam/accounts. It is off b
 application refuses to start with it unless MERCATO_AUTHORIZATION_SOURCE is database.
 
 Disabling or suspending an account blocks its API requests at once. Keycloak follows only while the
-sync worker runs; until then the account's keycloakSync stays PENDING, then DELAYED.
+sync worker runs (next section); until then the account's keycloakSync stays PENDING, then DELAYED.
 
 **Never go back to shadow or token while accounts are disabled or suspended: they would regain
 access.** First turn the admin API off, then wait until all Keycloak syncs are done.
+
+## Keycloak sync (transition step 5)
+
+Applies account status to Keycloak and enables both "sign out on all devices" endpoints. It is off by
+default. Set MERCATO_IAM_SYNC_ENABLED=true, MERCATO_BUYER_IAM_SYNC_SECRET and
+MERCATO_STAFF_IAM_SYNC_SECRET. The application refuses to start unless MERCATO_AUTHORIZATION_SOURCE
+is database. Turn it off before switching the source back, and only once nothing is pending:
+
+```sql
+SELECT account_id, pending_since, attempt_count, next_attempt_at, last_error
+FROM mercato_iam.keycloak_sync_tasks WHERE requested_version > synced_version ORDER BY pending_since;
+```
+
+Failed tasks are retried forever, at most 30 seconds apart. HTTP_401 or HTTP_403 in last_error points
+to the client's secret, scope or role, HTTP_404 to a user missing in Keycloak. Watch
+mercato_iam_keycloak_sync_oldest_pending_seconds and mercato_iam_keycloak_sync_failed_total.
 
 ## Browser and monitoring checks
 
