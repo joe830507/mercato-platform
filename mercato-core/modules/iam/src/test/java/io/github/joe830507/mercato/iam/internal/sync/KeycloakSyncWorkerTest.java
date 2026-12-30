@@ -119,9 +119,9 @@ class KeycloakSyncWorkerTest {
     @Test
     void repeatedRequestsShareOneRowAndKeepTheOldestWaitingTime() {
         account(ACCOUNT, "BUYER", "ACTIVE");
-        tasks.requestLogout(ACCOUNT);
+        requestLogout(ACCOUNT);
         clock.advance(Duration.ofSeconds(10));
-        tasks.requestLogout(ACCOUNT);
+        requestLogout(ACCOUNT);
 
         KeycloakSyncTasksRecord row = row();
         assertThat(row.getRequestedVersion()).isEqualTo(2);
@@ -134,14 +134,14 @@ class KeycloakSyncWorkerTest {
         assertThat(worker.runNext()).isFalse();
 
         clock.advance(Duration.ofSeconds(10));
-        tasks.requestLogout(ACCOUNT);
+        requestLogout(ACCOUNT);
         assertThat(row().getPendingSince()).as("waiting starts over").isEqualTo(clock.instant());
     }
 
     @Test
     void disabledAccountIsDisabledBeforeItIsLoggedOut() {
         account(ACCOUNT, "STAFF", "DISABLED");
-        tasks.requestLogout(ACCOUNT);
+        requestLogout(ACCOUNT);
 
         worker.runNext();
 
@@ -152,7 +152,7 @@ class KeycloakSyncWorkerTest {
     @Test
     void crashedWorkersTaskIsTakenOverOnlyAfterItsLeaseExpires() {
         account(ACCOUNT, "BUYER", "ACTIVE");
-        tasks.requestLogout(ACCOUNT);
+        requestLogout(ACCOUNT);
         assertThat(tasks.claim(KeycloakSyncWorker.LEASE)).as("claimed by a worker that then dies").isPresent();
 
         clock.advance(KeycloakSyncWorker.LEASE.minusMillis(1));
@@ -168,7 +168,7 @@ class KeycloakSyncWorkerTest {
     @Test
     void workerThatLostItsLeaseHasTheAccountSyncedAgain() {
         account(ACCOUNT, "BUYER", "ACTIVE");
-        tasks.requestLogout(ACCOUNT);
+        requestLogout(ACCOUNT);
         duringCall = once(() -> {
             // This worker stalls. Another one takes over and finishes first.
             clock.advance(KeycloakSyncWorker.LEASE);
@@ -190,7 +190,7 @@ class KeycloakSyncWorkerTest {
     @Test
     void failureAfterLosingTheLeaseLeavesTheNewOwnerAloneButSyncsAgain() {
         account(ACCOUNT, "BUYER", "ACTIVE");
-        tasks.requestLogout(ACCOUNT);
+        requestLogout(ACCOUNT);
         KeycloakSyncTask[] other = new KeycloakSyncTask[1];
         duringCall = once(() -> {
             clock.advance(KeycloakSyncWorker.LEASE);
@@ -215,10 +215,10 @@ class KeycloakSyncWorkerTest {
     @Test
     void changeDuringTheSyncIsSyncedInAnotherRound() {
         account(ACCOUNT, "BUYER", "ACTIVE");
-        tasks.requestLogout(ACCOUNT);
+        requestLogout(ACCOUNT);
         duringCall = once(() -> {
             dsl.execute("UPDATE mercato_iam.accounts SET status = 'SUSPENDED'");
-            tasks.requestLogout(ACCOUNT);
+            requestLogout(ACCOUNT);
         });
 
         worker.runNext();
@@ -236,8 +236,8 @@ class KeycloakSyncWorkerTest {
     @Test
     void changeDuringAFailedSyncIsRetriedAtOnce() {
         account(ACCOUNT, "BUYER", "ACTIVE");
-        tasks.requestLogout(ACCOUNT);
-        duringCall = once(() -> tasks.requestLogout(ACCOUNT));
+        requestLogout(ACCOUNT);
+        duringCall = once(() -> requestLogout(ACCOUNT));
         status = 500;
 
         worker.runNext();
@@ -250,7 +250,7 @@ class KeycloakSyncWorkerTest {
     @Test
     void retriesNeverStopAndSyncResumesWithin30SecondsOfALongOutage() {
         account(ACCOUNT, "BUYER", "ACTIVE");
-        tasks.requestLogout(ACCOUNT);
+        requestLogout(ACCOUNT);
         status = 503;
         int attempts = 0;
         while (clock.instant().isBefore(START.plus(Duration.ofMinutes(15)))) {
@@ -279,7 +279,7 @@ class KeycloakSyncWorkerTest {
     @Test
     void missingUserIsRetriedLikeAnyOtherFailure() {
         account(ACCOUNT, "STAFF", "DISABLED");
-        tasks.requestLogout(ACCOUNT);
+        requestLogout(ACCOUNT);
         status = 404;
 
         worker.runNext();
@@ -291,7 +291,7 @@ class KeycloakSyncWorkerTest {
     @Test
     void unansweredCallTimesOutAndReleasesTheLease() {
         account(ACCOUNT, "BUYER", "ACTIVE");
-        tasks.requestLogout(ACCOUNT);
+        requestLogout(ACCOUNT);
         CountDownLatch finished = new CountDownLatch(1);
         duringCall = () -> {
             try {
@@ -314,7 +314,7 @@ class KeycloakSyncWorkerTest {
     @Test
     void setupEmailOfADisabledAccountWaitsUntilItIsEnabled() {
         account(ACCOUNT, "STAFF", "DISABLED");
-        tasks.requestLogout(ACCOUNT);
+        requestLogout(ACCOUNT);
         dsl.execute("UPDATE mercato_iam.keycloak_sync_tasks SET setup_email_requested = TRUE, unlock_requested = TRUE");
 
         worker.runNext();
@@ -330,7 +330,7 @@ class KeycloakSyncWorkerTest {
     void parallelWorkersNeverClaimTheSameTask() throws Exception {
         for (int i = 0; i < 40; i++) {
             account("account-" + i, "BUYER", "ACTIVE");
-            tasks.requestLogout("account-" + i);
+            requestLogout("account-" + i);
         }
         CyclicBarrier barrier = new CyclicBarrier(8);
         List<String> claimed = new CopyOnWriteArrayList<>();
@@ -361,6 +361,10 @@ class KeycloakSyncWorkerTest {
             }
             assertThat(KeycloakSyncWorker.backoff(Integer.MAX_VALUE).toMillis()).isBetween(15_000L, 30_000L);
         }
+    }
+
+    private void requestLogout(String accountId) {
+        new KeycloakSyncRequests(dsl).request(accountId, KeycloakSyncRequests.Action.LOGOUT, clock.instant());
     }
 
     private void assertSynced(long version) {

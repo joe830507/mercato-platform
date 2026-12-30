@@ -8,14 +8,23 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.sql.Connection;
+import java.sql.SQLException;
+import java.sql.Statement;
 import java.time.Duration;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.ThreadLocalRandom;
+import javax.sql.DataSource;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
@@ -97,6 +106,9 @@ class KeycloakSyncIntegrationTest {
 
     @Autowired
     private PlatformTransactionManager transactionManager;
+
+    @Autowired
+    private DataSource dataSource;
 
     private String email;
 
@@ -211,6 +223,70 @@ class KeycloakSyncIntegrationTest {
         assertThat(user(realm, targetId).get("enabled").asBoolean()).isTrue();
         assertThat(refresh(realm, session)).as("the old session stays dead").isEqualTo(400);
         assertThat(TestTokens.get(port, me, accessToken(login(realm, "openid"))).statusCode()).isEqualTo(200);
+    }
+
+    /**
+     * Without a task row, inserting one waits for the account through its foreign key. Whoever saved the task before
+     * locking the account would deadlock with the suspension.
+     */
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void suspensionAndSignOutAtTheSameTimeBothSucceed(boolean suspensionFirst) throws Exception {
+        String adminId = createUser(STAFF, true, PASSWORD);
+        new AccountRows(jdbc).create(adminId, "STAFF", "ACTIVE", "SUPER_ADMIN");
+        String admin = accessToken(login(STAFF, "openid"));
+        email = UUID.randomUUID() + "@example.invalid";
+        String buyerId = createUser(BUYERS, true, PASSWORD);
+        createAccount(buyerId, "BUYER");
+        JsonNode session = login(BUYERS, "openid");
+        Callable<Integer> suspend = () -> {
+            changeThroughApi(admin, buyerId, "suspend");
+            return 200;
+        };
+        Callable<Integer> signOut = () -> revokeAll("/api/v1/me", session).statusCode();
+
+        Future<Integer> first;
+        Future<Integer> second;
+        try (ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            try (Connection connection = lock("accounts", "account_id", buyerId)) {
+                first = executor.submit(suspensionFirst ? suspend : signOut);
+                awaitWaitingForLock(1);
+                second = executor.submit(suspensionFirst ? signOut : suspend);
+                awaitWaitingForLock(2);
+                connection.rollback();
+            }
+        }
+
+        assertThat(List.of(first.get(), second.get())).containsExactlyInAnyOrder(200, 202);
+        awaitSynced(buyerId);
+        assertThat(jdbc.queryForObject("SELECT status FROM mercato_iam.accounts WHERE account_id = ?",
+                String.class, buyerId)).isEqualTo("SUSPENDED");
+        assertThat(user(BUYERS, buyerId).get("enabled").asBoolean()).isFalse();
+        assertThat(refresh(BUYERS, session)).isEqualTo(400);
+    }
+
+    @Test
+    void signOutGivesUpOnALockedAccountButIgnoresStaffChanges() throws Exception {
+        String staffId = createUser(STAFF, true, PASSWORD);
+        createAccount(staffId, "STAFF");
+        JsonNode session = login(STAFF, "openid");
+        AccountRows rows = new AccountRows(jdbc);
+
+        try (Connection connection = lock("accounts", "account_id", staffId)) {
+            HttpResponse<String> response = revokeAll("/api/v1/admin/me", session);
+            connection.rollback();
+            assertThat(response.statusCode()).isEqualTo(503);
+            assertThat(response.body()).contains("SERVICE_UNAVAILABLE");
+        }
+        assertThat(rows.audits("SESSIONS_REVOKE_ALL", staffId)).isZero();
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM mercato_iam.keycloak_sync_tasks WHERE account_id = ?",
+                Integer.class, staffId)).isZero();
+
+        try (Connection connection = lock("roles", "role_code", "SUPER_ADMIN")) {
+            assertThat(revokeAll("/api/v1/admin/me", session).statusCode()).isEqualTo(202);
+            connection.rollback();
+        }
+        assertThat(rows.audits("SESSIONS_REVOKE_ALL", staffId)).isEqualTo(1);
     }
 
     @Test
@@ -416,6 +492,21 @@ class KeycloakSyncIntegrationTest {
 
     private JsonNode accountDetail(String admin, String accountId) throws Exception {
         return JSON.readTree(TestTokens.get(port, "/api/v1/admin/iam/accounts/" + accountId, admin).body());
+    }
+
+    /** The caller releases the row with {@code rollback()}. */
+    private Connection lock(String table, String column, String key) throws SQLException {
+        Connection connection = dataSource.getConnection();
+        connection.setAutoCommit(false);
+        try (Statement statement = connection.createStatement()) {
+            statement.execute("SELECT 1 FROM mercato_iam." + table + " WHERE " + column + " = '" + key + "' FOR UPDATE");
+        }
+        return connection;
+    }
+
+    private void awaitWaitingForLock(int transactions) {
+        await().pollInterval(Duration.ofMillis(20)).atMost(Duration.ofSeconds(2)).until(() -> jdbc.queryForObject(
+                "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock'", Integer.class) == transactions);
     }
 
     private void awaitSyncedInApi(String admin, String accountId) {

@@ -9,6 +9,7 @@ import io.github.joe830507.mercato.iam.internal.account.AccountLocks.LockedAccou
 import io.github.joe830507.mercato.iam.internal.account.AccountOperationRejectedException.Code;
 import io.github.joe830507.mercato.iam.internal.security.LogSanitizer;
 import io.github.joe830507.mercato.iam.internal.security.MercatoAccessDeniedHandler;
+import io.github.joe830507.mercato.iam.internal.sync.KeycloakSyncRequests;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 import java.time.Clock;
@@ -38,6 +39,7 @@ public class AccountAdminService {
     private final AccountAdminRepository repository;
     private final AccountRepository accounts;
     private final AccountLocks locks;
+    private final KeycloakSyncRequests syncRequests;
     private final AuditLogWriter auditLogWriter;
     private final TransactionTemplate transaction;
     private final Clock clock;
@@ -48,6 +50,7 @@ public class AccountAdminService {
             AccountAdminRepository repository,
             AccountRepository accounts,
             AccountLocks locks,
+            KeycloakSyncRequests syncRequests,
             AuditLogWriter auditLogWriter,
             PlatformTransactionManager transactionManager,
             Clock clock,
@@ -56,6 +59,7 @@ public class AccountAdminService {
         this.repository = repository;
         this.accounts = accounts;
         this.locks = locks;
+        this.syncRequests = syncRequests;
         this.auditLogWriter = auditLogWriter;
         this.transaction = new TransactionTemplate(transactionManager);
         this.clock = clock;
@@ -142,7 +146,7 @@ public class AccountAdminService {
                     .beforeState(state(account.status(), account.version()))
                     .afterState(state(change.to, account.version() + 1))
                     .build());
-            repository.requestSyncAndLogout(accountId, now);
+            syncRequests.request(accountId, KeycloakSyncRequests.Action.LOGOUT, now);
         }
         AccountDetail detail = repository.findDetail(accountId, now).orElseThrow();
         return new Outcome(

@@ -398,14 +398,16 @@ worker 規則：
 
 1. 認領用 `FOR UPDATE SKIP LOCKED` 加租約。單次 HTTP 逾時 5 秒、整筆上限 20 秒、租約 60 秒，租約必須大於整筆上限。
 2. 狀態不是 `ACTIVE`：**先停用，再登出**。只停用不夠：實測停用後 Session 仍在，重新啟用後舊的 Refresh Token 又能換發。
-3. 狀態是 `ACTIVE`：先查目前的 `enabled`，**不同才更新**。實測對已啟用的帳號再送 `enabled=true`，會清掉暴力破解鎖定。接著依標記登出、解鎖、寄設定信。
+3. 狀態是 `ACTIVE`：先查目前的 `enabled`，**不同才更新**。實測對已啟用的帳號再送 `enabled=true`，會清掉暴力破解鎖定。接著依標記登出、解鎖、寄設定信。設定信只限員工；買家的工作若有這個標記，寫 `ERROR` 後略過，不重試。
 4. 完成時驗證 `lease_owner`。驗證失敗代表別人已接手，而自己較晚的 HTTP 可能蓋掉結果，因此把 `requested_version` 加 1 再同步一次，並以 `COALESCE(pending_since, 現在時間)` 補上起算時間。
 5. 完成時只有 `requested_version` 仍等於 V 才清除標記與 `pending_since`；已有新異動就都保留。重做時設定信可能寄兩次，屬可接受。
 6. 重試間隔從 1 秒起每次加倍，上限 30 秒，實際等待取其 50% 至 100% 的隨機值，避免 Keycloak 恢復時所有工作同時湧入。不設次數上限，也沒有 `FAILED`。新的異動會把 `next_attempt_at` 改成現在並歸零次數。`pending_since` 不因重試或新的異動而改變。
-7. 最舊的待同步工作超過 2 分鐘發 Warning，超過 5 分鐘發 Critical，都從 `pending_since` 起算；帳號詳情的 `keycloakSync` 也以它判斷是否為 `DELAYED`。不以失敗次數告警，短暫重啟就會誤報。Keycloak 回 `403` 或 `404` 代表設定或資料不一致，立即寫 `ERROR`。
+7. 最舊的待同步工作超過 2 分鐘發 Warning，超過 5 分鐘發 Critical，都從 `pending_since` 起算；帳號詳情的 `keycloakSync` 也以它判斷是否為 `DELAYED`。不以失敗次數告警，短暫重啟就會誤報。Keycloak 回 4xx（`408`、`429` 除外）代表設定或資料不一致，例如 secret 錯誤回 `401`，立即寫 `ERROR`，並照常重試。
 8. 使用自己的執行緒，不可加進預設的 `@Scheduled` 排程器，否則同樣會卡住 Outbox。
 
 同步失敗只影響「還能不能登入或換發 Token」；帳號換到新的 Access Token 也過不了 5.1。正常情況 commit 後 2 秒內完成。**5 分鐘是告警門檻，不是保證**：Keycloak 停機更久時無法完成撤銷，但會持續重試，恢復後約 30 秒內開始補上；期間 API 仍即時阻擋。
+
+**已知限制**：請求逾時後，Keycloak 仍可能稍後才執行它。若晚於下一次成功的同步，Keycloak 的啟用狀態會與資料庫不同，直到該帳號下次同步。API 仍依資料庫判斷，不會因此放行。
 
 ### 5.3 兩位 SUPER_ADMIN 互相停用
 

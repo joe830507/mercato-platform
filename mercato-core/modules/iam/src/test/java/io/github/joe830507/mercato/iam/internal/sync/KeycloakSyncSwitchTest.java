@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.catchThrowable;
 import static org.mockito.Mockito.mock;
 
 import io.github.joe830507.mercato.iam.api.ActorContext;
+import io.github.joe830507.mercato.iam.internal.account.SessionRevocationService;
 import io.github.joe830507.mercato.iam.internal.security.IamSecurityProperties;
 import io.github.joe830507.mercato.iam.internal.web.SessionRevocationController;
 import io.micrometer.core.instrument.MeterRegistry;

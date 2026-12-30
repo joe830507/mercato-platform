@@ -63,6 +63,15 @@ class AccountLocks {
         return lockAccount(accountId);
     }
 
+    /**
+     * For users, staff included, who end their own sessions. That never changes who is an active
+     * {@code SUPER_ADMIN}, so only their own row is locked.
+     */
+    Optional<LockedAccount> lockForOwnSessions(String accountId) {
+        limitLockWaits();
+        return lockAccount(accountId);
+    }
+
     /** {@code LOCAL} ends with the transaction, so the pooled connection keeps its own setting. */
     private void limitLockWaits() {
         dsl.execute("SET LOCAL lock_timeout = '" + LOCK_TIMEOUT + "'");

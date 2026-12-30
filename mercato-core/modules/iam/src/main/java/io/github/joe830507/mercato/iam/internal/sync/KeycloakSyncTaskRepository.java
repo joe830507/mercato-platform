@@ -3,7 +3,6 @@ package io.github.joe830507.mercato.iam.internal.sync;
 import static io.github.joe830507.mercato.iam.internal.jooq.Tables.ACCOUNTS;
 import static io.github.joe830507.mercato.iam.internal.jooq.Tables.KEYCLOAK_SYNC_TASKS;
 import static org.jooq.impl.DSL.coalesce;
-import static org.jooq.impl.DSL.excluded;
 import static org.jooq.impl.DSL.field;
 import static org.jooq.impl.DSL.min;
 import static org.jooq.impl.DSL.select;
@@ -23,7 +22,7 @@ import org.jooq.Field;
 import org.springframework.stereotype.Repository;
 
 /**
- * Reads and writes {@code keycloak_sync_tasks} (sections 5.3 and 5.4 of the database design). Every method is one
+ * The worker's side of {@code keycloak_sync_tasks} (section 5.4 of the database design). Every method is one
  * statement, so without a surrounding transaction it commits on its own and holds no lock afterwards.
  */
 @Repository
@@ -41,33 +40,6 @@ class KeycloakSyncTaskRepository {
     KeycloakSyncTaskRepository(DSLContext dsl, Clock clock) {
         this.dsl = dsl;
         this.clock = clock;
-    }
-
-    /**
-     * Asks for all sessions of the account to be ended. Other pending requests and a running lease stay as they are.
-     */
-    void requestLogout(String accountId) {
-        Instant now = clock.instant();
-        dsl.insertInto(TASKS)
-                .set(TASKS.ACCOUNT_ID, accountId)
-                .set(TASKS.REQUESTED_VERSION, 1L)
-                .set(TASKS.SYNCED_VERSION, 0L)
-                .set(TASKS.LOGOUT_REQUESTED, true)
-                .set(TASKS.UNLOCK_REQUESTED, false)
-                .set(TASKS.SETUP_EMAIL_REQUESTED, false)
-                .set(TASKS.ATTEMPT_COUNT, 0)
-                .set(TASKS.NEXT_ATTEMPT_AT, now)
-                .set(TASKS.PENDING_SINCE, now)
-                .set(TASKS.UPDATED_AT, now)
-                .onConflict(TASKS.ACCOUNT_ID)
-                .doUpdate()
-                .set(TASKS.REQUESTED_VERSION, TASKS.REQUESTED_VERSION.plus(1L))
-                .set(TASKS.LOGOUT_REQUESTED, true)
-                .set(TASKS.ATTEMPT_COUNT, 0)
-                .set(TASKS.NEXT_ATTEMPT_AT, excluded(TASKS.NEXT_ATTEMPT_AT))
-                .set(TASKS.PENDING_SINCE, coalesce(TASKS.PENDING_SINCE, excluded(TASKS.PENDING_SINCE)))
-                .set(TASKS.UPDATED_AT, excluded(TASKS.UPDATED_AT))
-                .execute();
     }
 
     /**

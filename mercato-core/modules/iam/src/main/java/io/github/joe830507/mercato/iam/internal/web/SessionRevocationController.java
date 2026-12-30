@@ -2,8 +2,8 @@ package io.github.joe830507.mercato.iam.internal.web;
 
 import io.github.joe830507.mercato.iam.api.ActorContext;
 import io.github.joe830507.mercato.iam.api.Permissions;
+import io.github.joe830507.mercato.iam.internal.account.SessionRevocationService;
 import io.github.joe830507.mercato.iam.internal.sync.KeycloakSyncEnabled;
-import io.github.joe830507.mercato.iam.internal.sync.SessionRevocationService;
 import java.util.Objects;
 import org.springframework.context.annotation.Conditional;
 import org.springframework.http.HttpStatus;
