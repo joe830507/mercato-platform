@@ -11,7 +11,13 @@ export function ApiProvider({ client, children }: { client?: ApiClient; children
       new QueryClient({
         defaultOptions: {
           // networkMode: 'always'：離線時照常送出並立即失敗。預設會暫停，恢復連線後自動送出寫入。
-          queries: { retry: false, refetchOnWindowFocus: false, networkMode: 'always' },
+          queries: {
+            retry: false,
+            refetchOnWindowFocus: false,
+            networkMode: 'always',
+            // 'always' 會一併關掉「恢復連線後重讀」，查詢要保留。
+            refetchOnReconnect: true,
+          },
           mutations: { retry: false, networkMode: 'always' },
         },
       }),
