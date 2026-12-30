@@ -1,18 +1,33 @@
-import { useQuery } from '@tanstack/react-query';
-import type { ReactNode } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useEffect, type ReactNode } from 'react';
 
 import { useApi } from '../api/context';
+import { ApiError } from '../shared/apiError';
+import { useAuth } from './authContext';
 import { CurrentStaffContext, readyStaff, type CurrentStaff } from './currentStaff';
 
-/** 尚未帶 Access Token；登入流程（F2）完成前，後端會回 401，畫面停在錯誤狀態。 */
+/** 以 `GET /api/v1/admin/me` 提供目前員工；Access Token 由 API client 附上。 */
 export function ApiCurrentStaffProvider({ children }: { children: ReactNode }) {
   const api = useApi();
+  const { onForbidden } = useAuth();
+  const queryClient = useQueryClient();
+
+  // 使用中權限被調整：任何 API 回 403 FORBIDDEN 就重讀一次，更新導覽列。
+  useEffect(
+    () =>
+      onForbidden(
+        () =>
+          void queryClient.refetchQueries({ queryKey: ['admin', 'me'] }, { cancelRefetch: false }),
+      ),
+    [onForbidden, queryClient],
+  );
+
   const query = useQuery({
     queryKey: ['admin', 'me'],
     queryFn: async ({ signal }) => {
-      const { data, error } = await api.GET('/api/v1/admin/me', { signal });
+      const { data, error, response } = await api.GET('/api/v1/admin/me', { signal });
       if (!data) {
-        throw new Error(error?.code ?? 'UNKNOWN');
+        throw new ApiError(response, error);
       }
       return data;
     },
@@ -23,7 +38,7 @@ export function ApiCurrentStaffProvider({ children }: { children: ReactNode }) {
   const value: CurrentStaff = query.data
     ? readyStaff(query.data)
     : query.isError
-      ? { status: 'error', retry: () => void query.refetch() }
+      ? { status: 'error', error: query.error, retry: () => void query.refetch() }
       : { status: 'loading' };
 
   return <CurrentStaffContext value={value}>{children}</CurrentStaffContext>;

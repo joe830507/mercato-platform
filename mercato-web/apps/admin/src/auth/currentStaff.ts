@@ -3,7 +3,7 @@ import { createContext, useContext } from 'react';
 
 export type CurrentStaff =
   | { status: 'loading' }
-  | { status: 'error'; retry: () => void }
+  | { status: 'error'; error?: unknown; retry: () => void }
   | {
       status: 'ready';
       staff: Me;
