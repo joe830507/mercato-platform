@@ -21,6 +21,14 @@ describe('變更原因', () => {
     expect(reasonSchema.safeParse(value).success).toBe(valid);
   });
 
+  it.each([
+    ['   ', '請填寫原因。'],
+    ['一二三四', '原因至少需要 5 個字元。'],
+    ['字'.repeat(501), '原因不可超過 500 個字元。'],
+  ])('錯誤訊息 (%#)', (value, message) => {
+    expect(reasonSchema.safeParse(value).error?.issues[0]?.message).toBe(message);
+  });
+
   it('去除前後空白，以 code point 計數', () => {
     expect(reasonLength('  a😀  ')).toBe(2);
     expect(reasonSchema.parse('  一二三四五  ')).toBe('一二三四五');

@@ -26,20 +26,30 @@ export function ApiCurrentStaffProvider({ children }: { children: ReactNode }) {
     queryKey: ['admin', 'me'],
     queryFn: async ({ signal }) => {
       const { data, error, response } = await api.GET('/api/v1/admin/me', { signal });
-      if (!data) {
-        throw new ApiError(response, error);
+      if (data) {
+        return data;
       }
-      return data;
+      const failure = new ApiError(response, error);
+      // 只有暫時性失敗（斷線、429、5xx）可沿用上次的權限。其他回應代表權限已不可信，
+      // 以資料形式取代舊權限；之後再遇到暫時性失敗也不會把舊權限帶回來。
+      if (response.status < 500 && response.status !== 429) {
+        return failure;
+      }
+      throw failure;
     },
   });
 
-  // 只有從未讀到資料才算失敗。背景重讀失敗時沿用上次的權限，避免卸載頁面而遺失填到一半的表單；
+  // 背景重讀遇到暫時性失敗時沿用上次的權限，避免卸載頁面而遺失填到一半的表單；
   // 後端仍是唯一的權限判斷者。
-  const value: CurrentStaff = query.data
-    ? readyStaff(query.data, refetch)
-    : query.isError
-      ? { status: 'error', error: query.error, retry: () => void query.refetch() }
-      : { status: 'loading' };
+  const retry = () => void query.refetch();
+  const value: CurrentStaff =
+    query.data instanceof ApiError
+      ? { status: 'error', error: query.data, retry }
+      : query.data
+        ? readyStaff(query.data, refetch)
+        : query.isError
+          ? { status: 'error', error: query.error, retry }
+          : { status: 'loading' };
 
   return <CurrentStaffContext value={value}>{children}</CurrentStaffContext>;
 }

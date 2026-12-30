@@ -16,12 +16,14 @@ export const reasonSchema = z
     const length = reasonLength(value);
     const message =
       length === 0
-        ? '請輸入變更原因。'
+        ? '請填寫原因。'
         : /\p{Cc}/u.test(value)
           ? '原因不可包含控制字元。'
-          : length < REASON_MIN || length > REASON_MAX
-            ? `原因須為 ${REASON_MIN} 至 ${REASON_MAX} 字。`
-            : undefined;
+          : length < REASON_MIN
+            ? `原因至少需要 ${REASON_MIN} 個字元。`
+            : length > REASON_MAX
+              ? `原因不可超過 ${REASON_MAX} 個字元。`
+              : undefined;
     if (message) {
       context.addIssue({ code: 'custom', message });
     }

@@ -1,11 +1,11 @@
 import { MantineProvider } from '@mantine/core';
 import { createApiClient } from '@mercato/api-client';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { createMemoryRouter } from 'react-router';
 import { RouterProvider } from 'react-router/dom';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { ApiProvider } from '../api/ApiProvider';
 import { routes } from '../app/routes';
@@ -16,7 +16,7 @@ import { server } from '../test/server';
 import { ApiCurrentStaffProvider } from './ApiCurrentStaffProvider';
 import { createAuthFetch } from './authFetch';
 import { AuthGate } from './AuthGate';
-import type { AuthSession } from './session';
+import { createAuthSession, type AuthSession } from './session';
 
 const ME = '*/api/v1/admin/me';
 const REVOKE = '*/api/v1/admin/me/sessions/revoke-all';
@@ -128,6 +128,33 @@ describe('使用者選單', () => {
     await revokeAll();
 
     await expectSignedOut(keycloak, view, '登入已逾時，其他裝置尚未登出。請登入後再試一次。');
+  });
+});
+
+describe('Keycloak 沒有回應', () => {
+  it('10 秒後顯示無法使用與重試，而不是停在前往登入頁', async () => {
+    server.use(
+      http.get(
+        'http://silent.test/realms/mercato-staff/.well-known/openid-configuration',
+        () => new Promise<never>(() => {}),
+      ),
+    );
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      show(createAuthSession({ authority: 'http://silent.test/realms/mercato-staff' }));
+      await act(() => vi.advanceTimersByTimeAsync(9_000));
+      expect(screen.getByText('前往登入頁…')).toBeInTheDocument();
+
+      await act(() => vi.advanceTimersByTimeAsync(1_000));
+      await vi.waitFor(() =>
+        expect(
+          screen.getByRole('heading', { name: '登入服務暫時無法使用，請稍後再試。' }),
+        ).toBeInTheDocument(),
+      );
+      expect(screen.getByRole('button', { name: '重試' })).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

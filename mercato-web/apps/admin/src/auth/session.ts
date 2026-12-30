@@ -1,5 +1,6 @@
 import {
   ErrorResponse,
+  ErrorTimeout,
   InMemoryWebStorage,
   UserManager,
   WebStorageStateStore,
@@ -65,6 +66,8 @@ export function createAuthSession({
       post_logout_redirect_uri: `${origin}/`,
       response_type: 'code', // oidc-client-ts 的 code flow 一律使用 PKCE S256
       scope: 'openid',
+      // Keycloak 沒有回應時不可一直停在處理中。
+      requestTimeoutInSeconds: 10,
       // 只在需要時換發；背景自動換發會讓閒置逾時失效。
       automaticSilentRenew: false,
       monitorSession: false,
@@ -152,8 +155,15 @@ export function createAuthSession({
         window.sessionStorage.removeItem(LOGOUT_MARKER);
         replaceUrl(safeLocation(returnTo ?? '/', origin));
         setState({ status: 'authenticated' });
-      } catch {
-        setState({ status: pendingLogout ? 'logout-incomplete' : 'login-failed' });
+      } catch (error) {
+        const unreachable = error instanceof ErrorTimeout || error instanceof TypeError;
+        setState({
+          status: pendingLogout
+            ? 'logout-incomplete'
+            : unreachable
+              ? 'unavailable'
+              : 'login-failed',
+        });
       }
     } else if (pendingLogout) {
       replaceUrl('/');

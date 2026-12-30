@@ -85,6 +85,16 @@ describe('登入', () => {
     expect(window.location.search).toBe('');
   });
 
+  it('// 開頭的路徑不會卡在登入中', async () => {
+    const keycloak = fakeKeycloak();
+    window.history.replaceState(null, '', `${window.location.origin}//example.com/x`);
+    const session = keycloak.createSession();
+    await session.start();
+
+    expect(session.getState().status).toBe('redirecting');
+    expect(window.location.pathname).toBe('/');
+  });
+
   it.each([
     ['/accounts/abc?tab=1', '/accounts/abc?tab=1'],
     ['/users/a%40b.com', '/'],

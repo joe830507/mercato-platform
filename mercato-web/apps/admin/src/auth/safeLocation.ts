@@ -5,7 +5,12 @@
 export function safeLocation(href: string, origin: string): string {
   try {
     const url = new URL(href, origin);
-    if (url.origin !== origin || decodeURIComponent(url.pathname).includes('@')) {
+    // `//` 開頭的路徑交給 history API 會被當成另一個網域而丟出例外。
+    if (
+      url.origin !== origin ||
+      url.pathname.startsWith('//') ||
+      decodeURIComponent(url.pathname).includes('@')
+    ) {
       return '/';
     }
     const unsafe = [...url.searchParams]

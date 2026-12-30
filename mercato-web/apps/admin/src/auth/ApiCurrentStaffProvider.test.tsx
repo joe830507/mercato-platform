@@ -99,4 +99,28 @@ describe('ApiCurrentStaffProvider', () => {
 
     expect(await screen.findByText('你沒有權限檢視這個頁面。')).toBeInTheDocument();
   });
+
+  it('重讀收到 403 FORBIDDEN 時不沿用舊權限，之後斷線也一樣', async () => {
+    server.use(
+      http.get('*/api/v1/admin/me', () => HttpResponse.json(fakeStaff()), { once: true }),
+      http.get('*/api/v1/admin/me', () => HttpResponse.json({ code: 'FORBIDDEN' }, { status: 403 }), {
+        once: true,
+      }),
+      http.get('*/api/v1/admin/me', () => HttpResponse.error()),
+    );
+    const { queryClient } = open();
+    await screen.findByRole('heading', { name: '帳號管理' });
+    const reread = () =>
+      act(async () => {
+        await queryClient().refetchQueries({ queryKey: ['admin', 'me'] });
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      await reread();
+      expect(screen.getByText('你的帳號尚未取得後台權限，請聯絡管理員。')).toBeInTheDocument();
+      expect(screen.queryByRole('heading', { name: '帳號管理' })).not.toBeInTheDocument();
+      expect(screen.queryByRole('link', { name: '角色權限' })).not.toBeInTheDocument();
+    }
+  });
 });
