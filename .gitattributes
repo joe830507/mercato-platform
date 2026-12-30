@@ -12,3 +12,7 @@ mvnwDebug text eol=lf
 # Windows batch scripts require CRLF
 *.cmd text eol=crlf
 *.bat text eol=crlf
+
+# Frontend workspace: LF everywhere so generated files compare the same on Windows and CI
+mercato-web/** text=auto eol=lf
+mercato-web/packages/api-client/src/generated/** linguist-generated=true

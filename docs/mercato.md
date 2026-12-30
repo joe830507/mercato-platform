@@ -35,6 +35,7 @@ mercato-platform/
 │   ├── mercato.md                    # 本文件
 │   └── adr/                          # 架構決策紀錄
 ├── mercato-core/                     # Java 後端（結構見第六節）
+├── mercato-web/                      # TypeScript 前端工作區（目前只有 apps/admin、packages/api-client）
 └── mercato-infra/
     └── local/                        # 本機 Docker Compose
 ```
@@ -77,6 +78,8 @@ github.com/mercato-platform/
 | **P1 展示** | 精簡買家前台（Nuxt）與後台（React）、Stripe 測試模式 | 線上可走完下單到出貨；展示環境 1 萬至 5 萬筆商品規格 |
 | **P2 平台化** | 多賣家入駐、拆單、退換貨與部分退款；拆出第一個服務並導入 Kafka／Redpanda；AWS 演練 | 拆分前後有壓測數據比較；雲端演練完即 `destroy` |
 | **P3 以後** | Go Webhook → Node.js 即時客服 → Python 風控與推薦 | 每次只開一項，完成後才開下一項 |
+
+> **IAM 後台畫面提前**（owner 決定）：帳號、角色與審計的後台畫面不等 P1，與 P0 後端並行開發，放在 [`mercato-web/`](../mercato-web/README.md)。買家前台與商品／訂單後台仍屬 P1；上表各階段的完成條件不變。技術與登入決策見 [ADR-0013](adr/ADR-0013-admin-frontend-stack-and-browser-auth.md)。
 
 ### P0 技術棧
 
