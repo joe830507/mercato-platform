@@ -43,7 +43,7 @@ import tools.jackson.databind.ObjectMapper;
                 "mercato.outbox.relay-scheduling-enabled=false",
                 "management.otlp.metrics.export.enabled=false",
                 "management.tracing.export.otlp.enabled=false",
-                "management.opentelemetry.logging.export.otlp.enabled=false"
+                "management.logging.export.otlp.enabled=false"
         }
 )
 class MercatoApplicationIntegrationTest {
@@ -175,6 +175,8 @@ class MercatoApplicationIntegrationTest {
     @Test
     void openTelemetryAndRedisInitializeCleanly() {
         assertThat(openTelemetry).isNotNull();
+        assertThat(io.github.joe830507.mercato.libs.observability.OtlpLogbackAppender.installed())
+                .isSameAs(openTelemetry);
 
         stringRedisTemplate.opsForValue().set("mercato:smoke:key", "ok");
         assertThat(stringRedisTemplate.opsForValue().get("mercato:smoke:key")).isEqualTo("ok");

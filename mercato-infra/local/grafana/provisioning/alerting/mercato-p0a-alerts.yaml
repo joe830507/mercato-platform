@@ -1,0 +1,174 @@
+apiVersion: 1
+
+groups:
+  - orgId: 1
+    name: mercato-p0a-alerts
+    folder: Mercato P0a
+    interval: 30s
+    rules:
+      - uid: mercato-outbox-event-failed
+        title: MercatoOutboxEventFailed
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 300
+              to: 0
+            datasourceUid: prometheus
+            model:
+              editorMode: code
+              expr: increase(mercato_outbox_failed_total[5m])
+              instant: true
+              range: false
+              refId: A
+          - refId: C
+            relativeTimeRange:
+              from: 300
+              to: 0
+            datasourceUid: __expr__
+            model:
+              conditions:
+                - evaluator:
+                    params:
+                      - 0
+                    type: gt
+                  operator:
+                    type: and
+                  query:
+                    params:
+                      - A
+                  reducer:
+                    params: []
+                    type: last
+                  type: query
+              datasource:
+                type: __expr__
+                uid: __expr__
+              expression: A
+              refId: C
+              type: threshold
+        noDataState: OK
+        execErrState: Error
+        for: 0s
+        annotations:
+          summary: Outbox event transitioned to FAILED
+          description: >-
+            At least one Mercato outbox event entered FAILED status in the last 5m
+            (mercato_outbox_failed_total increased). Subsequent events in the same
+            (topic, partition_key) are paused until manual replay.
+            Check Loki: {service_name="mercato-core"} | severity_text="ERROR" |= "Outbox event transitioned"
+        labels:
+          severity: critical
+          service: mercato-core
+          phase: p0a
+
+      - uid: mercato-inventory-command-rejected
+        title: MercatoInventoryCommandRejected
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 300
+              to: 0
+            datasourceUid: prometheus
+            model:
+              editorMode: code
+              expr: increase(mercato_inventory_command_rejected_total[5m])
+              instant: true
+              range: false
+              refId: A
+          - refId: C
+            relativeTimeRange:
+              from: 300
+              to: 0
+            datasourceUid: __expr__
+            model:
+              conditions:
+                - evaluator:
+                    params:
+                      - 0
+                    type: gt
+                  operator:
+                    type: and
+                  query:
+                    params:
+                      - A
+                  reducer:
+                    params: []
+                    type: last
+                  type: query
+              datasource:
+                type: __expr__
+                uid: __expr__
+              expression: A
+              refId: C
+              type: threshold
+        noDataState: OK
+        execErrState: Error
+        for: 0s
+        annotations:
+          summary: Inventory command rejected due to state divergence
+          description: >-
+            At least one inventory command (Commit/Release/CancelRestock) was rejected
+            in the last 5m (mercato_inventory_command_rejected_total increased), indicating
+            orders and inventory state diverged.
+            Check Loki: {service_name="mercato-core"} | severity_text="ERROR" |= "Inventory command rejected"
+        labels:
+          severity: critical
+          service: mercato-core
+          phase: p0a
+
+      - uid: mercato-audit-write-failed
+        title: MercatoAuditWriteFailed
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 300
+              to: 0
+            datasourceUid: prometheus
+            model:
+              editorMode: code
+              expr: increase(mercato_audit_write_failed_total[5m])
+              instant: true
+              range: false
+              refId: A
+          - refId: C
+            relativeTimeRange:
+              from: 300
+              to: 0
+            datasourceUid: __expr__
+            model:
+              conditions:
+                - evaluator:
+                    params:
+                      - 0
+                    type: gt
+                  operator:
+                    type: and
+                  query:
+                    params:
+                      - A
+                  reducer:
+                    params: []
+                    type: last
+                  type: query
+              datasource:
+                type: __expr__
+                uid: __expr__
+              expression: A
+              refId: C
+              type: threshold
+        noDataState: OK
+        execErrState: Error
+        for: 0s
+        annotations:
+          summary: Audit log persistence failed
+          description: >-
+            At least one audit log write failed in the last 5m
+            (mercato_audit_write_failed_total increased).
+            Check Loki: {service_name="mercato-core"} | severity_text="ERROR" |= "AUDIT_WRITE_FAILURE"
+        labels:
+          severity: critical
+          service: mercato-core
+          phase: p0a
