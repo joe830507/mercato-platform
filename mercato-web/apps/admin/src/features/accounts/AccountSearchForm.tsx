@@ -24,17 +24,19 @@ export interface SearchValues {
 
 export function AccountSearchForm({
   realmType,
+  initialEmail = '',
   loading,
   serverEmailError,
   onSearch,
 }: {
   realmType: RealmType;
+  initialEmail?: string;
   loading: boolean;
   serverEmailError?: string;
   onSearch: (values: SearchValues) => void;
 }) {
   // Email 只留在記憶體，不寫入網址列（UI Spec 2.3）。
-  const [email, setEmail] = useState('');
+  const [email, setEmail] = useState(initialEmail);
   const [status, setStatus] = useState('');
   const [showError, setShowError] = useState(false);
   const emailRef = useRef<HTMLInputElement>(null);

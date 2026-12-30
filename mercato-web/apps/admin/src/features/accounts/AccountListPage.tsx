@@ -1,6 +1,6 @@
 import { Anchor, Button, Group, Skeleton, Stack, Table, Tabs, Text, Title } from '@mantine/core';
 import { useQueryClient } from '@tanstack/react-query';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router';
 
 import { pages } from '../../app/pages';
@@ -8,24 +8,36 @@ import { useCurrentStaff } from '../../auth/currentStaff';
 import { AccountSearchForm, type SearchValues } from './AccountSearchForm';
 import {
   accountListKey,
+  AccountError,
   isDenied,
   useAccountList,
-  type AccountApiError,
   type AccountFilter,
   type AccountSummary,
   type RealmType,
 } from './api';
 import { maskEmail, realmLabels, statusLabels } from './format';
 import { LoadError } from './LoadError';
+import { clearSearchEmail, peekSearchEmail } from './searchHandoff';
 
 export function AccountListPage() {
   // 網址只放分頁（`realmType`），從詳情返回時可回到同一分頁。
   const [searchParams, setSearchParams] = useSearchParams();
   const realmType: RealmType = searchParams.get('realmType') === 'BUYER' ? 'BUYER' : 'STAFF';
 
+  const current = useCurrentStaff();
+  const canCreate =
+    current.status === 'ready' && current.can(...pages.accountCreate.permissions);
+
   return (
     <Stack>
-      <Title order={2}>{pages.accounts.title}</Title>
+      <Group justify="space-between">
+        <Title order={2}>{pages.accounts.title}</Title>
+        {realmType === 'STAFF' && canCreate && (
+          <Button component={Link} to={pages.accountCreate.path}>
+            {pages.accountCreate.title}
+          </Button>
+        )}
+      </Group>
       <Tabs
         value={realmType}
         onChange={(value) => value && setSearchParams({ realmType: value })}
@@ -43,12 +55,16 @@ export function AccountListPage() {
 
 function AccountList({ realmType }: { realmType: RealmType }) {
   const queryClient = useQueryClient();
-  const [search, setSearch] = useState<SearchValues>({});
+  // 從「建立內部帳號」帶來的 Email，只用一次。
+  const [search, setSearch] = useState<SearchValues>(() => ({
+    email: realmType === 'STAFF' ? peekSearchEmail() : undefined,
+  }));
+  useEffect(clearSearchEmail, []);
   const [formVersion, setFormVersion] = useState(0);
   const filter: AccountFilter = { realmType, ...search };
   const query = useAccountList(filter);
 
-  const error = query.error as AccountApiError | null;
+  const error = query.error;
   const denied = isDenied(error);
   // 下一頁的錯誤顯示在表格下方，其他錯誤顯示在上方。
   const listError = query.isFetchNextPageError && !denied ? null : error;
@@ -74,9 +90,11 @@ function AccountList({ realmType }: { realmType: RealmType }) {
       <AccountSearchForm
         key={formVersion}
         realmType={realmType}
+        initialEmail={search.email}
         loading={query.isFetching && !query.isFetchingNextPage}
         serverEmailError={
-          listError?.fieldErrors.some((item) => item.field === 'email')
+          listError instanceof AccountError &&
+          listError.fieldErrors.some((item) => item.field === 'email')
             ? 'Email 格式或長度不符。'
             : undefined
         }
