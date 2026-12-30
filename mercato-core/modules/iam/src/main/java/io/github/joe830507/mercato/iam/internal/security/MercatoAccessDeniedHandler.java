@@ -29,10 +29,14 @@ import tools.jackson.databind.ObjectMapper;
  * RFC 9457 {@code application/problem+json} error. If audit persistence fails, the {@code 403}
  * rejection is preserved, a structured {@code ERROR} alert is logged, and
  * {@value #AUDIT_WRITE_FAILED_METRIC} is incremented.
+ *
+ * <p>Only denials under {@code /api/v1/admin} are audited, whoever the caller is. Elsewhere they are just logged,
+ * so a suspended buyer cannot flood the audit log. {@value #ACCESS_DENIED_METRIC} counts both.
  */
 public class MercatoAccessDeniedHandler implements AccessDeniedHandler {
 
     public static final String AUDIT_WRITE_FAILED_METRIC = "mercato_audit_write_failed_total";
+    public static final String ACCESS_DENIED_METRIC = "mercato_iam_access_denied_total";
 
     private static final int MAX_ACTOR_ID_LENGTH = 128;
     private static final int MAX_ACTOR_ROLE_LENGTH = 64;
@@ -45,6 +49,8 @@ public class MercatoAccessDeniedHandler implements AccessDeniedHandler {
     private final AuditLogWriter auditLogWriter;
     private final ObjectMapper objectMapper;
     private final Counter auditWriteFailedCounter;
+    private final Counter forbiddenCounter;
+    private final Counter accountNotActiveCounter;
 
     public MercatoAccessDeniedHandler(
             AuditLogWriter auditLogWriter,
@@ -56,6 +62,15 @@ public class MercatoAccessDeniedHandler implements AccessDeniedHandler {
         Objects.requireNonNull(meterRegistry, "meterRegistry must not be null");
         this.auditWriteFailedCounter = Counter.builder(AUDIT_WRITE_FAILED_METRIC)
                 .description("Total number of failed audit log writes")
+                .register(meterRegistry);
+        this.forbiddenCounter = accessDeniedCounter("FORBIDDEN", meterRegistry);
+        this.accountNotActiveCounter = accessDeniedCounter("ACCOUNT_NOT_ACTIVE", meterRegistry);
+    }
+
+    private static Counter accessDeniedCounter(String code, MeterRegistry meterRegistry) {
+        return Counter.builder(ACCESS_DENIED_METRIC)
+                .description("Total number of requests answered with 403")
+                .tag("code", code)
                 .register(meterRegistry);
     }
 
@@ -86,15 +101,68 @@ public class MercatoAccessDeniedHandler implements AccessDeniedHandler {
             }
         }
 
+        boolean accountNotActive = accessDeniedException instanceof AccountNotActiveException;
+        (accountNotActive ? accountNotActiveCounter : forbiddenCounter).increment();
+        if (!IamSecurityConfiguration.ADMIN_API.matches(request)) {
+            log.warn(
+                    "Access denied: code={}, method={}, path={}, actor={}, correlation_id={}",
+                    accountNotActive ? "ACCOUNT_NOT_ACTIVE" : "FORBIDDEN",
+                    LogSanitizer.sanitize(method),
+                    LogSanitizer.sanitize(boundedPath),
+                    LogSanitizer.sanitize(actorId),
+                    LogSanitizer.sanitize(correlationId)
+            );
+        } else {
+            recordDenied(auth, method, boundedPath, resourceId, actorId, actorRole, actorRealm, correlationId, traceId,
+                    accountNotActive ? "Account is not active" : "Insufficient permissions");
+        }
+
+        response.setStatus(HttpStatus.FORBIDDEN.value());
+        response.setCharacterEncoding(StandardCharsets.UTF_8.name());
+        response.setContentType(MediaType.APPLICATION_PROBLEM_JSON_VALUE);
+        ProblemDetail problem = accountNotActive
+                ? ProblemDetails.of(
+                        HttpStatus.FORBIDDEN,
+                        "ACCOUNT_NOT_ACTIVE",
+                        "Account Not Active",
+                        "The account is not active",
+                        correlationId
+                )
+                : ProblemDetails.of(
+                        HttpStatus.FORBIDDEN,
+                        "FORBIDDEN",
+                        "Forbidden",
+                        "Access denied",
+                        correlationId
+                );
+        objectMapper.writeValue(response.getWriter(), problem);
+    }
+
+    private void recordDenied(
+            Authentication authentication,
+            String method,
+            String boundedPath,
+            String resourceId,
+            String actorId,
+            String actorRole,
+            String actorRealm,
+            String correlationId,
+            String traceId,
+            String reason
+    ) {
         try {
-            AuditLogEntry entry = AuditLogEntry.builder()
+            AuditLogEntry.Builder builder = AuditLogEntry.builder();
+            if (authentication != null && authentication.getDetails() instanceof AuthenticatedActor actor) {
+                builder.actor(actor);
+            }
+            AuditLogEntry entry = builder
                     .actorId(actorId.isBlank() ? "unknown" : actorId)
                     .actorRole(actorRole.isBlank() ? "NONE" : actorRole)
                     .actorRealm(actorRealm.isBlank() ? "unknown" : actorRealm)
                     .action("HTTP_ACCESS_DENIED")
                     .resourceType("http_endpoint")
                     .resourceId(resourceId.isBlank() ? "UNKNOWN" : resourceId)
-                    .reason("Insufficient permissions")
+                    .reason(reason)
                     .metadata(Map.of("method", method, "path", boundedPath))
                     .correlationId(correlationId)
                     .traceId(traceId)
@@ -111,18 +179,6 @@ public class MercatoAccessDeniedHandler implements AccessDeniedHandler {
                     ex
             );
         }
-
-        response.setStatus(HttpStatus.FORBIDDEN.value());
-        response.setCharacterEncoding(StandardCharsets.UTF_8.name());
-        response.setContentType(MediaType.APPLICATION_PROBLEM_JSON_VALUE);
-        ProblemDetail problem = ProblemDetails.of(
-                HttpStatus.FORBIDDEN,
-                "FORBIDDEN",
-                "Forbidden",
-                "Access denied",
-                correlationId
-        );
-        objectMapper.writeValue(response.getWriter(), problem);
     }
 
     static String sanitizeAndTruncate(String raw, int maxLength) {

@@ -44,7 +44,8 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 
 /**
  * Pins the HTTP status every endpoint returns to every kind of caller. The expected values were recorded
- * against the role-based ({@code hasRole}) checks, so they prove that checking permissions changes nothing.
+ * against the role-based ({@code hasRole}) checks. The only intended change since then is that {@code OPERATOR}
+ * can no longer read the audit log (D15).
  */
 @Testcontainers
 @SpringBootTest(
@@ -124,9 +125,10 @@ class EndpointAuthorizationMatrixIntegrationTest {
             GET      | /api/v1/buyers/caller/profile                                      | 401       | 200   | 403      | 403   | 403
             GET      | /api/v1/buyers/someone-else/profile                                | 401       | 404   | 403      | 403   | 403
             GET      | /api/v1/unknown                                                    | 401       | 404   | 403      | 403   | 403
-            GET      | /api/v1/admin/audit-logs                                           | 401       | 403   | 200      | 200   | 403
-            HEAD     | /api/v1/admin/audit-logs                                           | 401       | 403   | 200      | 200   | 403
+            GET      | /api/v1/admin/audit-logs                                           | 401       | 403   | 403      | 200   | 403
+            HEAD     | /api/v1/admin/audit-logs                                           | 401       | 403   | 403      | 200   | 403
             POST     | /api/v1/admin/audit-logs                                           | 401       | 403   | 405      | 405   | 403
+            GET      | /api/v1/admin/me                                                   | 401       | 403   | 200      | 200   | 403
             GET      | /api/v1/admin/unknown                                              | 401       | 403   | 404      | 404   | 403
             GET      | /api/v1/admin/outbox/events?status=FAILED                          | 401       | 403   | 200      | 200   | 403
             HEAD     | /api/v1/admin/outbox/events?status=FAILED                          | 401       | 403   | 403      | 200   | 403

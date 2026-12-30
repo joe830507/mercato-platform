@@ -29,6 +29,12 @@ mercato:
     poll-interval: 500ms
     # Partition claim lease duration (computed from injected Clock)
     lease-duration: 30s
+  iam:
+    staff-import:
+      # One-off command that copies existing staff from Keycloak, then exits (mercato-infra/local/IAM.md)
+      enabled: ${MERCATO_STAFF_IMPORT_ENABLED:false}
+      client-id: mercato-iam-sync
+      client-secret: ${MERCATO_STAFF_IAM_SYNC_SECRET:}
   sample-data:
     # Demo products for local use; never enable in production
     enabled: ${MERCATO_SAMPLE_DATA_ENABLED:false}
@@ -36,12 +42,14 @@ mercato:
     # Set for one start to rebuild the whole search index from the catalog module
     rebuild-on-startup: ${MERCATO_SEARCH_REBUILD_ON_STARTUP:false}
   security:
-    # Where permissions come from. Only "token" (roles in the access token) is supported; any other value
-    # stops the application from starting.
+    # Where permissions come from. Any other value stops the application from starting.
+    #   token:    roles in the access token
+    #   shadow:   same decisions as token, but also queries the database and reports differences
+    #   database: account status and permissions in mercato_iam (docs/design/iam.md, section 8)
     authorization-source: ${MERCATO_AUTHORIZATION_SOURCE:token}
     role-claim-path: realm_access.roles
-    # Access token TTL is 5 minutes (300s) in Keycloak; account disablement/role revocation
-    # takes effect at most at access token expiry.
+    # With token and shadow, disabling an account or withdrawing a role takes effect once the access token
+    # expires (at most 5 minutes). With database it takes effect on the next request.
     buyer:
       issuer-uri: ${MERCATO_BUYER_ISSUER_URI:http://localhost:8180/realms/mercato-buyer}
       jwk-set-uri: ${MERCATO_BUYER_JWK_SET_URI:}
@@ -50,6 +58,12 @@ mercato:
       issuer-uri: ${MERCATO_STAFF_ISSUER_URI:http://localhost:8180/realms/mercato-staff}
       jwk-set-uri: ${MERCATO_STAFF_JWK_SET_URI:}
       expected-audience: ${MERCATO_STAFF_AUDIENCE:mercato-staff}
+
+
+logging:
+  level:
+    # jOOQ logs a multi-line ASCII banner and a tip at INFO on first use
+    org.jooq.Constants: warn
 
 management:
   endpoints:

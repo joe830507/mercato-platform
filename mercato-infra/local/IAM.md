@@ -98,6 +98,24 @@ lifetime, kc-admin-api scope, admin audience, role and HTTP 200 for the
 permitted resource, 403 for the opposite resource and the other realm.
 The master bootstrap administrator is for local setup only.
 
+## Import existing staff (transition step 3)
+
+Copies every staff user from Keycloak into mercato_iam: ADMIN becomes SUPER_ADMIN, OPERATOR
+becomes OPS_ADMIN, and disabled users become DISABLED. Set MERCATO_STAFF_IAM_SYNC_SECRET, the
+database variables and MERCATO_STAFF_ISSUER_URI in the environment, then run from mercato-core
+after building:
+
+```sh
+MERCATO_STAFF_IMPORT_ENABLED=true MERCATO_OUTBOX_RELAY_ENABLED=false \
+  java -jar app/target/mercato-app-0.1.0-SNAPSHOT-exec.jar --spring.main.web-application-type=none
+```
+
+The process exits when done, with a non-zero code on failure. It is safe to repeat. Accounts that
+already exist are never changed. The log lists those that differ from Keycloak and need a decision.
+Set MERCATO_AUTHORIZATION_SOURCE to shadow only after this succeeds. Then watch
+mercato_iam_authz_shadow_mismatch_total and mercato_iam_authz_shadow_failed_total. Both must stay
+at zero while mercato_iam_authz_lookup_seconds keeps counting, before switching to database.
+
 ## Browser and monitoring checks
 
 1. Check /health/ready on port 9000 and both realms' /.well-known/openid-configuration.

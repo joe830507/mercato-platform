@@ -19,7 +19,7 @@ class TokenRolePermissionsTest {
     );
     private static final Set<String> OPERATOR = Set.of(
             "iam:self:read", "iam:self:revoke_sessions",
-            "audit:log:read", "outbox:event:read",
+            "outbox:event:read",
             "catalog:product:read", "catalog:product:write", "catalog:product:publish", "catalog:category:write",
             "inventory:stock:adjust",
             "order:read", "order:ship", "order:cancel"
