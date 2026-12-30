@@ -6,7 +6,7 @@ Included services (per `docs/mercato.md` Section 5):
 - **PostgreSQL 18.7** (`postgres:18.7-alpine`) — primary database (schema-per-module)
 - **Redis 7** (`redis:7-alpine`) — rate limiting & short sold-out cache
 - **Keycloak 26.8.4** (`start-dev`), Mailpit and Prometheus for local IAM
-- **Grafana LGTM** (`grafana/otel-lgtm:0.44.0`) — OpenTelemetry Collector + Grafana / Tempo / Loki / Mimir
+- **Grafana LGTM** (`grafana/otel-lgtm:0.44.0`) — OpenTelemetry Collector + Grafana / Tempo / Loki / embedded Prometheus. [IAM alerts and isolated rehearsal](IAM.md#local-grafana-alerts)
 
 > OpenSearch (P0b) and Kafka/Redpanda (P2) are intentionally excluded from P0a. All host ports are bound to `127.0.0.1` (localhost-only).
 

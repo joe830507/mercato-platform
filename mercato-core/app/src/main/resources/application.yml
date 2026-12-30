@@ -114,6 +114,9 @@ management:
     health:
       show-details: when-authorized
   opentelemetry:
+    resource-attributes:
+      # A new cumulative counter series for each JVM, even when a host is reused.
+      "[service.instance.id]": ${random.uuid}
     tracing:
       export:
         otlp:
@@ -126,3 +129,5 @@ management:
     metrics:
       export:
         url: ${MERCATO_OTLP_METRICS_ENDPOINT:http://localhost:4318/v1/metrics}
+        step: 15s
+        aggregation-temporality: cumulative
