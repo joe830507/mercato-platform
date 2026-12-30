@@ -25,6 +25,7 @@ import org.springframework.security.oauth2.server.resource.authentication.JwtAut
 /**
  * Converts a verified {@link Jwt} into a {@link JwtAuthenticationToken} with issuer-scoped roles
  * and the permissions they stand for. Only permissions become authorities, so {@code hasRole} never matches.
+ * When permissions come from the database the token grants nothing: {@link AccountAuthorizationFilter} adds them.
  *
  * <p>Critical isolation invariant:
  * <ul>
@@ -56,7 +57,9 @@ public class MercatoJwtAuthenticationConverter implements Converter<Jwt, Abstrac
         }
 
         ActorRealm realm = resolveRealm(issuer);
-        Set<String> rawRoles = extractRoles(jwt, properties.getRoleClaimPath());
+        Set<String> rawRoles = properties.getAuthorizationSource() == AuthorizationSource.DATABASE
+                ? Set.of()
+                : extractRoles(jwt, properties.getRoleClaimPath());
         Set<MercatoRole> allowedRoles = mapIssuerScopedRoles(realm, rawRoles);
 
         Set<String> permissions = TokenRolePermissions.of(allowedRoles);

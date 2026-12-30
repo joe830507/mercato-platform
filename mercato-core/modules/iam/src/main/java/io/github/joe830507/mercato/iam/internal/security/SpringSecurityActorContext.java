@@ -4,6 +4,7 @@ import io.github.joe830507.mercato.iam.api.ActorContext;
 import io.github.joe830507.mercato.iam.api.AuthenticatedActor;
 import io.github.joe830507.mercato.iam.api.ResourceNotFoundException;
 import java.util.Optional;
+import java.util.Set;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
@@ -62,7 +63,12 @@ public class SpringSecurityActorContext implements ActorContext {
     public AuthenticatedActor requirePermission(String code, String sellerId) {
         requireText(code, "code");
         requireText(sellerId, "sellerId");
-        throw new AccessDeniedException("Seller-scoped permission is required: " + code);
+        AuthenticatedActor actor = currentActor()
+                .orElseThrow(() -> new AccessDeniedException("Authentication is required"));
+        if (!actor.sellerPermissions().getOrDefault(sellerId, Set.of()).contains(code)) {
+            throw new AccessDeniedException("Seller-scoped permission is required: " + code);
+        }
+        return actor;
     }
 
     private static void requireText(String value, String name) {

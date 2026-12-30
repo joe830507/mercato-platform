@@ -98,6 +98,38 @@ lifetime, kc-admin-api scope, admin audience, role and HTTP 200 for the
 permitted resource, 403 for the opposite resource and the other realm.
 The master bootstrap administrator is for local setup only.
 
+## Import existing staff (transition step 3)
+
+Copies every staff user from Keycloak into mercato_iam: ADMIN becomes SUPER_ADMIN, OPERATOR
+becomes OPS_ADMIN, and disabled users become DISABLED. Set MERCATO_STAFF_IAM_SYNC_SECRET, the
+database variables and MERCATO_STAFF_ISSUER_URI in the environment, then run from mercato-core
+after building:
+
+```sh
+MERCATO_STAFF_IMPORT_ENABLED=true MERCATO_OUTBOX_RELAY_ENABLED=false \
+  java -jar app/target/mercato-app-0.1.0-SNAPSHOT-exec.jar --spring.main.web-application-type=none
+```
+
+The process exits when done, with a non-zero code on failure. It is safe to repeat. Accounts that
+already exist are never changed. The log lists those that differ from Keycloak and need a decision.
+
+To correct a listed account, first fix the user in Keycloak if Keycloak is wrong. Then delete the
+account in one transaction and run the import again. **Do this only before switching to database.**
+After that the database decides who has access, and importing again could restore withdrawn access.
+
+```sql
+BEGIN;
+DELETE FROM mercato_iam.account_roles WHERE account_id = '<account id from the log>' AND realm_type = 'STAFF';
+DELETE FROM mercato_iam.accounts WHERE account_id = '<account id from the log>' AND realm_type = 'STAFF';
+COMMIT;
+```
+
+Set MERCATO_AUTHORIZATION_SOURCE to shadow only after this succeeds. Then watch
+mercato_iam_authz_shadow_mismatch_total and mercato_iam_authz_shadow_failed_total. Both must stay
+at zero while mercato_iam_authz_lookup_seconds keeps counting. Run the import once more before
+switching to database: it must report different=0. The other conditions are in step 4 of
+docs/design/iam.md, section 8.
+
 ## Browser and monitoring checks
 
 1. Check /health/ready on port 9000 and both realms' /.well-known/openid-configuration.
