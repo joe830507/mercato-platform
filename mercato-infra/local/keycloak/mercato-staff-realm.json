@@ -22,6 +22,9 @@
   "clients": [
     {
       "clientId": "mercato-admin",
+      "attributes": {
+        "pkce.code.challenge.method": "S256"
+      },
       "name": "Mercato Admin SPA",
       "enabled": true,
       "protocol": "openid-connect",

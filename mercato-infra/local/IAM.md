@@ -5,6 +5,68 @@ Use Docker Compose and Python 3.9+ from this directory. This stack uses
 in development mode. Keep the host private. Anyone with local access to
 Mailpit can follow action links. Use synthetic addresses only.
 
+## Start the local IAM backend for frontend development
+
+Use only a trusted workstation with disposable local data. For a 26.1 installation,
+read the upgrade section first. For existing 26.8.4 realms check PKCE below,
+service accounts, event settings and the staff profile before starting.
+Have the local Compose postgres, redis and keycloak services healthy
+(`docker compose ps`, or `docker compose up -d --wait postgres redis keycloak`
+for a fresh setup). Use the default database name and set JAVA_HOME to an
+absolute JDK 25 path. Build once and after backend changes from mercato-core
+with `./mvnw -DskipTests package` (Windows PowerShell `.\mvnw.cmd -DskipTests package`).
+
+From mercato-infra/local run on Windows, macOS or Linux with Python 3.9+:
+
+```sh
+python -I start_iam.py
+```
+
+The launcher takes no arguments. It uses the local Compose defaults. If changed,
+provide KEYCLOAK_PORT, POSTGRES_PORT, REDIS_PORT, SERVER_PORT (default 8080),
+KEYCLOAK_ADMIN, KEYCLOAK_ADMIN_PASSWORD and MERCATO_DB_USERNAME / MERCATO_DB_PASSWORD
+as needed in the launcher's process environment. Compose .env is not read.
+Use private process settings for credentials. Never put them in shell history or files.
+Use a clean shell without endpoint overrides. Only decimal ports 1 through 65535
+are accepted. Keep localhost mapped exclusively to loopback.
+
+The local master administrator authenticates to Admin REST to read the four existing
+generated secrets in memory. The launcher connects to 127.0.0.1 directly and rejects
+redirects. It starts Java with a fresh environment and packaged configuration.
+Only the staff sync secret goes to the non-web import with outbox relay off.
+Existing accounts are left alone. A failed lookup or import stops the launch.
+On success the foreground backend receives all four secrets via its environment,
+uses database authorization and enables the admin API, sync and event pull.
+Check http://127.0.0.1:8080/actuator/health for readiness. Stop with Ctrl+C.
+Child stdout and stderr are discarded, including import difference warnings.
+Use the manual import below for reconciliation. Standard local OTLP destinations
+remain on localhost. Protect process environments from other users and debuggers.
+This command does not manage containers or volumes. Run launcher tests with
+`python -B -m unittest test_start_iam`.
+
+## Require S256 on both public clients
+
+Fresh imports and exports staged by prepare-keycloak-import.py use the templates
+with `pkce.code.challenge.method=S256`. **Restarting Keycloak skips existing
+realms and will not apply this change.** For each existing realm sign into the
+local Admin Console, open Clients, and select the indicated client:
+
+| Realm | Client | Local callback |
+| --- | --- | --- |
+| mercato-staff | mercato-admin | http://localhost:5173/ |
+| mercato-buyer | mercato-storefront | http://localhost:3000/ |
+
+Under Advanced → Advanced settings set Proof Key for Code Exchange Code Challenge
+Method to S256, save and reopen to verify. Keep Client authentication off,
+Standard flow on and Direct access grants off. Leave service clients untouched.
+Do not replace realms, reset credentials or delete volumes.
+
+For each client use a local OIDC tool with its registered callback, scope openid,
+response type code and fresh state. Omitting PKCE must return invalid_request
+without a code. Retry with a fresh verifier and S256 challenge, complete login
+(including staff TOTP) and redeem the code with that verifier. Disable tracing
+and token logging. Never send callbacks to third-party tools.
+
 ## Upgrade from the original 26.1 Compose stack
 
 Do this **before** recreating the old container. The original H2 database
@@ -281,7 +343,7 @@ This tests metrics transport and local delivery, not real IAM transactions or on
 ## Browser and monitoring checks
 
 1. Check /health/ready on port 9000 and both realms' /.well-known/openid-configuration.
-   Start a standard openid code flow with mercato-storefront and redirect
+   Start an openid code flow with S256 PKCE using mercato-storefront and redirect
    http://localhost:3000/ or mercato-admin and http://localhost:5173/.
    Grafana uses 3000 by default, so move GRAFANA_PORT when running the storefront.
 2. Buyer registration should ask only for email. Confirm the Mailpit link
