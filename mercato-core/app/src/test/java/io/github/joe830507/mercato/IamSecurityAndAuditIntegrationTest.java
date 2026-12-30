@@ -940,7 +940,11 @@ class IamSecurityAndAuditIntegrationTest {
                 softly.assertThat(response.statusCode()).as("replay: %s", request.getKey()).isEqualTo(415);
             }
             softly.assertAll();
-            assertThat(appender.list).noneMatch(event -> event.getLevel().isGreaterOrEqual(Level.ERROR));
+            // Redis clients of test contexts that are already closed may still log this in the background.
+            assertThat(appender.list)
+                    .filteredOn(event -> !event.getLoggerName()
+                            .equals("io.netty.util.concurrent.DefaultPromise.rejectedExecution"))
+                    .noneMatch(event -> event.getLevel().isGreaterOrEqual(Level.ERROR));
         } finally {
             rootLogger.detachAppender(appender);
             appender.stop();
