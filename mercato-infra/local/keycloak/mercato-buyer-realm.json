@@ -21,6 +21,9 @@
   "clients": [
     {
       "clientId": "mercato-storefront",
+      "attributes": {
+        "pkce.code.challenge.method": "S256"
+      },
       "name": "Mercato Storefront Web",
       "enabled": true,
       "protocol": "openid-connect",
