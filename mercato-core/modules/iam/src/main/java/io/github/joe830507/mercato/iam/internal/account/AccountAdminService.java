@@ -17,10 +17,11 @@ import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import org.springframework.stereotype.Service;
 
-/** Lists accounts and changes their status on behalf of an administrator. */
+/** Lists accounts, changes their status and requests syncs on behalf of an administrator. */
 @Service
 public class AccountAdminService {
 
@@ -77,7 +78,7 @@ public class AccountAdminService {
      */
     public AccountDetail changeStatus(StatusChange change, String accountId, AuthenticatedActor actor, String reason) {
         Outcome outcome = changes.auditingRejections(
-                rejection -> deniedEntry(change, accountId, actor, reason, rejection),
+                rejection -> deniedEntry(change.auditAction, accountId, actor, reason, rejection),
                 () -> changes.inTransaction(change.auditAction, accountId, actor.correlationId(),
                         () -> changeInTransaction(change, accountId, actor, reason)));
         if (outcome.changed()) {
@@ -112,12 +113,12 @@ public class AccountAdminService {
         if (disablesSuperAdmin && !repository.hasOtherActiveHolder(superAdminRoleId, accountId)) {
             throw new AccountOperationRejectedException(Code.LAST_SUPER_ADMIN, account);
         }
-        changes.requireStillAuthorized(actor, change.permission, account);
+        changes.requireStillAuthorized(actor, Set.of(change.permission), account);
 
         Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
         if (!repeated) {
             repository.updateStatus(accountId, change.to, now);
-            auditLogWriter.recordSuccess(auditEntry(change, accountId, actor, reason)
+            auditLogWriter.recordSuccess(auditEntry(change.auditAction, accountId, actor, reason)
                     .beforeState(state(account.status(), account.version()))
                     .afterState(state(change.to, account.version() + 1))
                     .build());
@@ -129,25 +130,50 @@ public class AccountAdminService {
                 !repeated);
     }
 
-    private static AuditLogEntry deniedEntry(
-            StatusChange change,
+    /**
+     * Has the sync worker do something in Keycloak that does not change the account, and audits the request.
+     *
+     * @param reason already validated
+     * @throws AccountOperationRejectedException after recording the denial in its own transaction
+     * @throws AccountLockTimeoutException       if a lock was not free in time; nothing is audited
+     */
+    public void requestSync(SyncOperation operation, String accountId, AuthenticatedActor actor, String reason) {
+        changes.auditingRejections(
+                rejection -> deniedEntry(operation.auditAction, accountId, actor, reason, rejection),
+                () -> changes.inTransaction(operation.auditAction, accountId, actor.correlationId(), () -> {
+                    LockedAccount account = locks.lockForSyncRequest(accountId)
+                            .orElseThrow(() -> new AccountOperationRejectedException(Code.NOT_FOUND));
+                    if (account.status() != AccountStatus.ACTIVE
+                            || (operation.staffOnly && account.realm() != ActorRealm.STAFF)) {
+                        throw new AccountOperationRejectedException(Code.INVALID_STATUS_TRANSITION, account);
+                    }
+                    changes.requireStillAuthorized(actor, Set.of(operation.permission), account);
+                    syncRequests.request(accountId, operation.action, clock.instant());
+                    auditLogWriter.recordSuccess(
+                            auditEntry(operation.auditAction, accountId, actor, reason).build());
+                    return null;
+                }));
+    }
+
+    static AuditLogEntry deniedEntry(
+            String action,
             String accountId,
             AuthenticatedActor actor,
             String reason,
             AccountOperationRejectedException rejection
     ) {
         LockedAccount account = rejection.account();
-        return auditEntry(change, accountId, actor, reason)
+        return auditEntry(action, accountId, actor, reason)
                 .beforeState(account == null ? null : state(account.status(), account.version()))
                 .metadata(Map.of("errorCode", rejection.code().name()))
                 .build();
     }
 
-    private static AuditLogEntry.Builder auditEntry(
-            StatusChange change, String accountId, AuthenticatedActor actor, String reason) {
+    static AuditLogEntry.Builder auditEntry(
+            String action, String accountId, AuthenticatedActor actor, String reason) {
         return AuditLogEntry.builder()
                 .actor(actor)
-                .action(change.auditAction)
+                .action(action)
                 .resourceType(RESOURCE_TYPE)
                 .resourceId(accountId.isBlank() ? "unknown" : accountId)
                 .reason(reason);

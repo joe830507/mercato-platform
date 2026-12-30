@@ -6,6 +6,7 @@ import static org.mockito.Mockito.mock;
 
 import io.github.joe830507.mercato.iam.api.ActorContext;
 import io.github.joe830507.mercato.iam.internal.account.AccountAdminService;
+import io.github.joe830507.mercato.iam.internal.account.StaffAccountService;
 import io.github.joe830507.mercato.iam.internal.security.IamSecurityProperties;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -27,14 +28,18 @@ class AdminApiSwitchTest {
 
     private final ApplicationContextRunner runner = new ApplicationContextRunner()
             .withBean(AccountAdminService.class, () -> mock(AccountAdminService.class))
+            .withBean(StaffAccountService.class, () -> mock(StaffAccountService.class))
             .withBean(ActorContext.class, () -> mock(ActorContext.class))
-            .withUserConfiguration(Properties.class, AdminApiConfiguration.class, AdminAccountController.class);
+            .withUserConfiguration(Properties.class, AdminApiConfiguration.class, AdminAccountController.class,
+                    StaffAccountController.class);
 
     @Test
     void adminApiIsOffByDefaultWhateverTheAuthorizationSource() {
-        runner.run(context -> assertThat(context).hasNotFailed().doesNotHaveBean(AdminAccountController.class));
+        runner.run(context -> assertThat(context).hasNotFailed().doesNotHaveBean(AdminAccountController.class)
+                        .doesNotHaveBean(StaffAccountController.class));
         runner.withPropertyValues("mercato.security.authorization-source=database")
-                .run(context -> assertThat(context).hasNotFailed().doesNotHaveBean(AdminAccountController.class));
+                .run(context -> assertThat(context).hasNotFailed().doesNotHaveBean(AdminAccountController.class)
+                        .doesNotHaveBean(StaffAccountController.class));
     }
 
     @ParameterizedTest
@@ -42,7 +47,8 @@ class AdminApiSwitchTest {
     void itStartsWithTheDatabaseSource(String enabled) {
         runner.withPropertyValues(
                         "mercato.iam.admin-api.enabled=" + enabled, "mercato.security.authorization-source=database")
-                .run(context -> assertThat(context).hasNotFailed().hasSingleBean(AdminAccountController.class));
+                .run(context -> assertThat(context).hasNotFailed().hasSingleBean(AdminAccountController.class)
+                        .hasSingleBean(StaffAccountController.class));
     }
 
     @ParameterizedTest

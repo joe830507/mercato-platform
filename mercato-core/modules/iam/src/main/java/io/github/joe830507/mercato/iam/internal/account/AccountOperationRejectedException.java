@@ -9,6 +9,8 @@ public class AccountOperationRejectedException extends RuntimeException {
         NOT_FOUND(HttpStatus.NOT_FOUND, "Not Found", "Resource not found"),
         INVALID_STATUS_TRANSITION(HttpStatus.CONFLICT, "Invalid Status Transition",
                 "The type or status of the account does not allow this operation"),
+        ACCOUNT_ALREADY_EXISTS(HttpStatus.CONFLICT, "Account Already Exists",
+                "A staff account with this email already exists"),
         LAST_SUPER_ADMIN(HttpStatus.CONFLICT, "Last Super Admin",
                 "At least one active SUPER_ADMIN must remain"),
         ROLE_CODE_EXISTS(HttpStatus.CONFLICT, "Role Code Exists", "A role with this code already exists"),

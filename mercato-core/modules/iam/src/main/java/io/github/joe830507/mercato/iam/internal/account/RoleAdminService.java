@@ -110,9 +110,7 @@ public class RoleAdminService {
 
     /** Assigns a role for the whole platform, the only scope staff roles have. A repeated request changes nothing. */
     public AssignmentResult assign(String accountId, UUID roleId, AuthenticatedActor actor, String reason) {
-        Role role = roles.findRole(roleId)
-                .filter(found -> found.realmType() == ActorRealm.STAFF
-                        && found.scopeType().equals(RoleRepository.SCOPE_PLATFORM))
+        Role role = roles.findStaffRole(roleId)
                 .orElseThrow(() -> new InvalidFieldException("roleId", InvalidFieldException.Code.INVALID_VALUE,
                         "roleId is not a role for staff"));
         Attempt attempt = new Attempt(ROLE_ASSIGN, RESOURCE_ACCOUNT, accountId, actor, reason,
@@ -120,7 +118,7 @@ public class RoleAdminService {
 
         AssignmentResult result = run(attempt, () -> requireNotOwnAccount(accountId, actor), () -> {
             LockedAccount account = requireStaff(locks.lockForAssignmentChange(roleId, accountId));
-            changes.requireStillAuthorized(actor, Permissions.IAM_ROLE_MANAGE, account);
+            changes.requireStillAuthorized(actor, Set.of(Permissions.IAM_ROLE_MANAGE), account);
             boolean created = accounts.assignRole(
                     accountId, ActorRealm.STAFF, role.roleCode(), null, actor.accountId());
             RoleAssignment assignment = accountAdmin.findRoleAssignments(accountId).stream()
@@ -158,7 +156,7 @@ public class RoleAdminService {
                     && !accountAdmin.hasOtherActiveHolder(lock.superAdminRoleId(), accountId)) {
                 throw new AccountOperationRejectedException(Code.LAST_SUPER_ADMIN, account);
             }
-            changes.requireStillAuthorized(actor, Permissions.IAM_ROLE_MANAGE, account);
+            changes.requireStillAuthorized(actor, Set.of(Permissions.IAM_ROLE_MANAGE), account);
 
             roles.deleteAssignment(assignmentId);
             auditLogWriter.recordSuccess(attempt.entry()
@@ -187,11 +185,11 @@ public class RoleAdminService {
                 Map.of("permissionCodes", requested.codes()));
 
         Role role = run(attempt, requested::requireNotReserved, () -> {
-            locks.lockForRoleCreation();
+            locks.lockSuperAdminRole();
             if (roles.codeExists(roleCode)) {
                 throw new AccountOperationRejectedException(Code.ROLE_CODE_EXISTS);
             }
-            changes.requireStillAuthorized(actor, Permissions.IAM_ROLE_MANAGE, null);
+            changes.requireStillAuthorized(actor, Set.of(Permissions.IAM_ROLE_MANAGE), null);
 
             Instant now = clock.instant();
             roles.createStaffRole(roleId, roleCode, displayName, now);
@@ -230,7 +228,7 @@ public class RoleAdminService {
             if (before.version() != expectedVersion) {
                 throw new AccountOperationRejectedException(Code.VERSION_CONFLICT);
             }
-            changes.requireStillAuthorized(actor, Permissions.IAM_ROLE_MANAGE, null);
+            changes.requireStillAuthorized(actor, Set.of(Permissions.IAM_ROLE_MANAGE), null);
 
             Instant now = clock.instant();
             roles.replacePermissions(roleId, requested.codes(), now);

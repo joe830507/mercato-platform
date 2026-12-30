@@ -39,7 +39,6 @@ import org.testcontainers.containers.Network;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
-import org.testcontainers.utility.DockerImageName;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.json.JsonMapper;
@@ -83,10 +82,7 @@ class KeycloakSyncIntegrationTest {
     static final GenericContainer<?> REDIS = MercatoContainers.newRedisContainer();
 
     @Container
-    @SuppressWarnings("resource")
-    static final GenericContainer<?> MAILPIT =
-            new GenericContainer<>(DockerImageName.parse("axllent/mailpit:v1.33.1"))
-                    .withNetwork(NETWORK).withNetworkAliases("mailpit").withExposedPorts(8025);
+    static final TestMailpit MAILPIT = new TestMailpit(NETWORK);
 
     @Container
     static final TestKeycloak KEYCLOAK = new TestKeycloak().withNetwork(NETWORK);
@@ -439,13 +435,7 @@ class KeycloakSyncIntegrationTest {
             allCredentials = "{\"type\": \"password\", \"value\": \"" + password + "\"}"
                     + (allCredentials.isEmpty() ? "" : "," + allCredentials);
         }
-        HttpResponse<String> response = KEYCLOAK.admin(realm, "POST", "/users", """
-                {"username": "%s", "email": "%s", "firstName": "Test", "lastName": "User", "emailVerified": true,
-                 "enabled": %s, "credentials": [%s]}
-                """.formatted(email, email, enabled, allCredentials));
-        assertThat(response.statusCode()).as(response.body()).isEqualTo(201);
-        String location = response.headers().firstValue("Location").orElseThrow();
-        return location.substring(location.lastIndexOf('/') + 1);
+        return KEYCLOAK.createUser(realm, email, enabled, allCredentials);
     }
 
     private static JsonNode user(String realm, String id) throws Exception {
@@ -550,21 +540,7 @@ class KeycloakSyncIntegrationTest {
         await().atMost(Duration.ofSeconds(60)).until(() -> isSynced(accountId));
     }
 
-    /** Texts of the messages sent to the current address. */
     private List<String> setupEmails() throws Exception {
-        String api = "http://" + MAILPIT.getHost() + ":" + MAILPIT.getMappedPort(8025) + "/api/v1/";
-        return getJson(api + "search?query=to:" + email).get("messages").valueStream()
-                .map(message -> {
-                    try {
-                        return getJson(api + "message/" + message.get("ID").asString()).get("Text").asString();
-                    } catch (Exception ex) {
-                        throw new IllegalStateException(ex);
-                    }
-                }).toList();
-    }
-
-    private static JsonNode getJson(String uri) throws Exception {
-        return JSON.readTree(HTTP.send(
-                HttpRequest.newBuilder(URI.create(uri)).build(), HttpResponse.BodyHandlers.ofString()).body());
+        return MAILPIT.messagesTo(email);
     }
 }

@@ -54,12 +54,18 @@ mercato:
       enabled: ${MERCATO_STAFF_IMPORT_ENABLED:false}
       client-id: mercato-iam-sync
       client-secret: ${MERCATO_STAFF_IAM_SYNC_SECRET:}
+    bootstrap:
+      # One-off command that creates the first SUPER_ADMIN, then exits (mercato-infra/local/IAM.md).
+      # Uses sync.staff-client-secret.
+      enabled: ${MERCATO_BOOTSTRAP_ENABLED:false}
+      email: ${MERCATO_BOOTSTRAP_EMAIL:}
     sync:
       # Applies account changes to Keycloak and offers "sign out on all devices" (mercato-infra/local/IAM.md).
       # The application refuses to start with this unless authorization-source is database.
       enabled: ${MERCATO_IAM_SYNC_ENABLED:false}
       client-id: mercato-iam-sync
       buyer-client-secret: ${MERCATO_BUYER_IAM_SYNC_SECRET:}
+      # Also needed without the sync: creating staff adds the user to Keycloak first
       staff-client-secret: ${MERCATO_STAFF_IAM_SYNC_SECRET:}
   sample-data:
     # Demo products for local use; never enable in production

@@ -9,6 +9,8 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
+import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
@@ -36,6 +38,7 @@ class KeycloakAdminClient {
     private final ObjectMapper json;
     private final URI tokenUri;
     private final String usersUri;
+    private final String userSearchUri;
     private final String bruteForceUri;
     private final String tokenRequest;
 
@@ -48,6 +51,7 @@ class KeycloakAdminClient {
         this.tokenUri = URI.create(issuerUri + "/protocol/openid-connect/token");
         String adminUri = issuerUri.substring(0, realms) + "/admin" + issuerUri.substring(realms);
         this.usersUri = adminUri + "/users/";
+        this.userSearchUri = adminUri + "/users?briefRepresentation=true&exact=true&email=";
         this.bruteForceUri = adminUri + "/attack-detection/brute-force/users/";
         this.tokenRequest = "grant_type=client_credentials&client_id=" + encode(clientId)
                 + "&client_secret=" + encode(clientSecret);
@@ -59,6 +63,15 @@ class KeycloakAdminClient {
      * @param deadlineNanos {@link System#nanoTime()} after which every call fails
      */
     User open(String accountId, long deadlineNanos) {
+        return new User(accountId, fetchToken(deadlineNanos), deadlineNanos);
+    }
+
+    /** Gets a token for a few calls about users whose id is not known yet. The deadline works as above. */
+    Users openUsers(long deadlineNanos) {
+        return new Users(fetchToken(deadlineNanos), deadlineNanos);
+    }
+
+    private String fetchToken(long deadlineNanos) {
         HttpRequest.Builder request = HttpRequest.newBuilder(tokenUri)
                 .header("Content-Type", "application/x-www-form-urlencoded")
                 .POST(BodyPublishers.ofString(tokenRequest));
@@ -66,20 +79,80 @@ class KeycloakAdminClient {
         if (token.isEmpty()) {
             throw new KeycloakSyncException("INVALID_RESPONSE token", false);
         }
-        return new User(UriUtils.encodePathSegment(accountId, StandardCharsets.UTF_8), token, deadlineNanos);
+        return token;
+    }
+
+    /** Finds and adds users. */
+    final class Users {
+
+        private final String token;
+        private final long deadlineNanos;
+
+        private Users(String token, long deadlineNanos) {
+            this.token = token;
+            this.deadlineNanos = deadlineNanos;
+        }
+
+        /**
+         * Adds a user who cannot sign in until enabled.
+         *
+         * @return the new id, or empty if the email is taken
+         * @throws InvalidEmailException if Keycloak does not accept the email
+         */
+        Optional<String> createDisabled(String email, List<String> requiredActions) {
+            HttpResponse<String> response = exchange("create-user", adminRequest(userCollectionUri(), token)
+                    .POST(BodyPublishers.ofString(json.writeValueAsString(Map.of(
+                            "username", email,
+                            "email", email,
+                            "enabled", false,
+                            "requiredActions", requiredActions)))), deadlineNanos);
+            if (response.statusCode() == 409) {
+                return Optional.empty();
+            }
+            if (response.statusCode() == 400) {
+                // The email is the only value that did not come from this code.
+                throw new InvalidEmailException();
+            }
+            String location = requireSuccess("create-user", response).headers().firstValue("Location").orElse("");
+            String id = location.substring(location.lastIndexOf('/') + 1);
+            if (id.isEmpty()) {
+                throw new KeycloakSyncException("INVALID_RESPONSE create-user", false);
+            }
+            return Optional.of(id);
+        }
+
+        Optional<User> findByEmail(String email) {
+            return read("find-user", send("find-user",
+                    adminRequest(userSearchUri + encode(email), token).GET(), deadlineNanos))
+                    .valueStream()
+                    .filter(user -> email.equalsIgnoreCase(user.path("email").asString("")))
+                    .findFirst()
+                    .map(user -> new User(user.path("id").asString(""), token, deadlineNanos));
+        }
+
+        private String userCollectionUri() {
+            return usersUri.substring(0, usersUri.length() - 1);
+        }
     }
 
     /** One Keycloak user. */
     final class User {
 
+        private final String accountId;
+        /** Encoded for use in a path. */
         private final String id;
         private final String token;
         private final long deadlineNanos;
 
-        private User(String id, String token, long deadlineNanos) {
-            this.id = id;
+        private User(String accountId, String token, long deadlineNanos) {
+            this.accountId = accountId;
+            this.id = UriUtils.encodePathSegment(accountId, StandardCharsets.UTF_8);
             this.token = token;
             this.deadlineNanos = deadlineNanos;
+        }
+
+        String accountId() {
+            return accountId;
         }
 
         boolean isEnabled() {
@@ -121,9 +194,7 @@ class KeycloakAdminClient {
         }
 
         private HttpRequest.Builder request(String uri) {
-            return HttpRequest.newBuilder(URI.create(uri))
-                    .header("Authorization", "Bearer " + token)
-                    .header("Content-Type", "application/json");
+            return adminRequest(uri, token);
         }
 
         private String call(String step, HttpRequest.Builder request) {
@@ -131,19 +202,30 @@ class KeycloakAdminClient {
         }
     }
 
-    /**
-     * Limits the whole exchange including the body, unlike {@link HttpRequest.Builder#timeout}.
-     */
+    private static HttpRequest.Builder adminRequest(String uri, String token) {
+        return HttpRequest.newBuilder(URI.create(uri))
+                .header("Authorization", "Bearer " + token)
+                .header("Content-Type", "application/json");
+    }
+
+    /** Returns the body of a successful response. */
     private String send(String step, HttpRequest.Builder request, long deadlineNanos) {
+        return requireSuccess(step, exchange(step, request, deadlineNanos)).body();
+    }
+
+    /**
+     * Returns a response of any status. Limits the whole exchange including the body, unlike
+     * {@link HttpRequest.Builder#timeout}.
+     */
+    private HttpResponse<String> exchange(String step, HttpRequest.Builder request, long deadlineNanos) {
         long timeoutNanos = Math.min(CALL_TIMEOUT.toNanos(), deadlineNanos - System.nanoTime());
         if (timeoutNanos <= 0) {
             throw new KeycloakSyncException("DEADLINE " + step, false);
         }
         CompletableFuture<HttpResponse<String>> exchange =
                 http.sendAsync(request.build(), HttpResponse.BodyHandlers.ofString());
-        HttpResponse<String> response;
         try {
-            response = exchange.get(timeoutNanos, TimeUnit.NANOSECONDS);
+            return exchange.get(timeoutNanos, TimeUnit.NANOSECONDS);
         } catch (TimeoutException ex) {
             exchange.cancel(true);
             throw new KeycloakSyncException("TIMEOUT " + step, false);
@@ -154,12 +236,15 @@ class KeycloakAdminClient {
         } catch (ExecutionException ex) {
             throw new KeycloakSyncException(ex.getCause().getClass().getSimpleName() + " " + step, false);
         }
+    }
+
+    private static HttpResponse<String> requireSuccess(String step, HttpResponse<String> response) {
         int status = response.statusCode();
         if (status / 100 != 2) {
             boolean clientError = status / 100 == 4 && status != 408 && status != 429;
             throw new KeycloakSyncException("HTTP_" + status + " " + step, clientError);
         }
-        return response.body();
+        return response;
     }
 
     private JsonNode read(String step, String body) {

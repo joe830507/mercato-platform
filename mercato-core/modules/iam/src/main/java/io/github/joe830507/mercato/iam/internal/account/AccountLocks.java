@@ -67,12 +67,13 @@ class AccountLocks {
         return superAdminRoleId;
     }
 
-    /** For adding a role. */
-    void lockForRoleCreation() {
-        lockSuperAdminRole();
-    }
-
-    private UUID lockSuperAdminRole() {
+    /**
+     * Enough on its own for adding a role or a staff account, which nobody else can lock yet. Inserting the account
+     * then locks it, so a sync task may follow.
+     *
+     * @return the id of {@code SUPER_ADMIN}
+     */
+    UUID lockSuperAdminRole() {
         limitLockWaits();
         return dsl.select(ROLES.ROLE_ID)
                 .from(ROLES)
@@ -88,10 +89,10 @@ class AccountLocks {
     }
 
     /**
-     * For users, staff included, who end their own sessions. That never changes who is an active
-     * {@code SUPER_ADMIN}, so only their own row is locked.
+     * For requests that only give the sync worker something to do: ending sessions, lifting a lockout, sending the
+     * setup email. They never change who is an active {@code SUPER_ADMIN}, so only the account is locked.
      */
-    Optional<LockedAccount> lockForOwnSessions(String accountId) {
+    Optional<LockedAccount> lockForSyncRequest(String accountId) {
         limitLockWaits();
         return lockAccount(accountId);
     }

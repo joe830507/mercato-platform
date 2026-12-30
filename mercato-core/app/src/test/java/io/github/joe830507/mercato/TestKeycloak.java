@@ -83,6 +83,20 @@ final class TestKeycloak extends GenericContainer<TestKeycloak> {
                 HttpResponse.BodyHandlers.ofString());
     }
 
+    /**
+     * @param credentials comma-separated JSON objects, or empty
+     * @return the new user's id
+     */
+    String createUser(String realm, String email, boolean enabled, String credentials) throws Exception {
+        HttpResponse<String> response = admin(realm, "POST", "/users", """
+                {"username": "%s", "email": "%s", "firstName": "Test", "lastName": "User", "emailVerified": true,
+                 "enabled": %s, "credentials": [%s]}
+                """.formatted(email, email, enabled, credentials));
+        assertThat(response.statusCode()).as(response.body()).isEqualTo(201);
+        String location = response.headers().firstValue("Location").orElseThrow();
+        return location.substring(location.lastIndexOf('/') + 1);
+    }
+
     static JsonNode claims(String token) {
         return JSON.readTree(Base64.getUrlDecoder().decode(token.split("\\.")[1]));
     }

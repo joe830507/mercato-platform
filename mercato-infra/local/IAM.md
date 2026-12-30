@@ -130,13 +130,41 @@ at zero while mercato_iam_authz_lookup_seconds keeps counting. Run the import on
 switching to database: it must report different=0. The other conditions are in step 4 of
 docs/design/iam.md, section 8.
 
+## Create the first administrator (bootstrap)
+
+For an environment without any SUPER_ADMIN; existing staff are imported instead (above). Set
+MERCATO_BOOTSTRAP_EMAIL, MERCATO_STAFF_IAM_SYNC_SECRET, the database variables and
+MERCATO_STAFF_ISSUER_URI in the environment, then run from mercato-core after building:
+
+```sh
+MERCATO_BOOTSTRAP_ENABLED=true MERCATO_IAM_SYNC_ENABLED=false MERCATO_IAM_ADMIN_API_ENABLED=false \
+  MERCATO_OUTBOX_RELAY_ENABLED=false \
+  java -jar app/target/mercato-app-0.1.0-SNAPSHOT-exec.jar --spring.main.web-application-type=none
+```
+
+The process exits when done, with a non-zero code on failure. It never handles a password: the regular
+application, once it runs with the Keycloak sync on, enables the user and sends the setup email.
+
+It is safe to repeat. It does nothing once anyone holds SUPER_ADMIN, even a disabled account. It refuses
+an email that already belongs to a staff user, except for the disabled user an interrupted attempt left
+in Keycloak.
+
 ## Admin API (transition step 5)
 
-MERCATO_IAM_ADMIN_API_ENABLED=true opens the account and role API under /api/v1/admin/iam. It is off by default, and the
-application refuses to start with it unless MERCATO_AUTHORIZATION_SOURCE is database.
+MERCATO_IAM_ADMIN_API_ENABLED=true opens the account, staff and role API under /api/v1/admin/iam. It is
+off by default, and the application refuses to start with it unless MERCATO_AUTHORIZATION_SOURCE is database.
 
 Disabling or suspending an account blocks its API requests at once. Keycloak follows only while the
 sync worker runs (next section); until then the account's keycloakSync stays PENDING, then DELAYED.
+Setup emails and unlocking wait for the worker in the same way.
+
+Creating staff also needs MERCATO_STAFF_IAM_SYNC_SECRET, even with the sync off, because the user is
+added to Keycloak first. Without the secret, or while Keycloak is down, it answers 503.
+
+New staff have no first or last name in Keycloak; mercato keeps the display name. The staff realm template
+makes both optional. A realm imported before that change rejects their login with "Account is not fully set
+up": in its Realm settings → User profile, turn off "Required field" for firstName and lastName and leave
+only the admin permissions.
 
 **Never go back to shadow or token while accounts are disabled or suspended: they would regain
 access.** First turn the admin API off, then wait until all Keycloak syncs are done.

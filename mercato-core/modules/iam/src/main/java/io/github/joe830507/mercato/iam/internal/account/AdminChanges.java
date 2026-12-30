@@ -9,6 +9,7 @@ import io.github.joe830507.mercato.iam.internal.security.MercatoAccessDeniedHand
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 import java.util.Optional;
+import java.util.Set;
 import java.util.function.Function;
 import java.util.function.Supplier;
 import org.slf4j.Logger;
@@ -78,17 +79,19 @@ class AdminChanges {
     }
 
     /**
-     * Call this once the locks are held: the administrator may have been disabled, or lost the permission, while this
+     * Call this once the locks are held: the administrator may have been disabled, or lost a permission, while this
      * request waited.
      *
-     * @param account the account being changed, or {@code null} if it is not an account
+     * @param permissions all of them are required
+     * @param account     the account being changed, or {@code null} if there is none
      */
-    void requireStillAuthorized(AuthenticatedActor actor, String permission, AccountLocks.LockedAccount account) {
+    void requireStillAuthorized(
+            AuthenticatedActor actor, Set<String> permissions, AccountLocks.LockedAccount account) {
         Optional<AccountAuthorization> current = accounts.findAuthorization(actor.accountId(), actor.realm());
         if (current.isPresent() && !current.get().isActive()) {
             throw new AccountOperationRejectedException(Code.ACCOUNT_NOT_ACTIVE, account);
         }
-        if (current.isEmpty() || !current.get().permissions().contains(permission)) {
+        if (current.isEmpty() || !current.get().permissions().containsAll(permissions)) {
             throw new AccountOperationRejectedException(Code.FORBIDDEN, account);
         }
     }

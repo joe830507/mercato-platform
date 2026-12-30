@@ -132,7 +132,7 @@ class KeycloakIntegrationTest {
                         "--management.tracing.export.otlp.enabled=false",
                         "--management.opentelemetry.logging.export.otlp.enabled=false"
                 );
-        assertThat(MercatoApplication.ranStaffImport(context)).isTrue();
+        assertThat(MercatoApplication.ranOneOffCommand(context)).isTrue();
         assertThat(SpringApplication.exit(context)).isZero();
     }
 

@@ -42,7 +42,7 @@ public class SessionRevocationService {
      */
     public void revokeAll(AuthenticatedActor actor) {
         changes.inTransaction(SESSIONS_REVOKE_ALL, actor.accountId(), actor.correlationId(), () -> {
-            locks.lockForOwnSessions(actor.accountId());
+            locks.lockForSyncRequest(actor.accountId());
             syncRequests.request(actor.accountId(), KeycloakSyncRequests.Action.LOGOUT, clock.instant());
             auditLogWriter.recordSuccess(AuditLogEntry.builder()
                     .actor(actor)

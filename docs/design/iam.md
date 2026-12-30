@@ -499,6 +499,7 @@ sequenceDiagram
 * 兩位管理員同時開同一個 Email 時，後寫入的一方違反 `accounts` 主鍵，回 `409 ACCOUNT_ALREADY_EXISTS`。
 * 設定連結預設 12 小時有效，完成後不能再用（實測再開回 `400`）。過期用「重寄設定信」API。
 * 重寄前由 worker 先查 Keycloak 上的憑證：密碼與 TOTP 都有就不寄，直接視為完成；只缺一項就只要求補那一項，避免已設定好的憑證被要求重設。API 不等查詢結果，一律回 `202`。因此前端可以對所有 `ACTIVE` 的員工顯示「重寄設定信」，不必先知道是否已完成設定。
+* 姓名只存在 `mercato_iam`，不送 Keycloak。staff realm 的 `firstName`、`lastName` 因此設為選填、使用者不可見；若維持預設的必填，沒有姓名的員工登入會被擋下（實測回 `Account is not fully set up`）。
 * 強制 TOTP 不能只靠設定信：staff realm 的 Browser flow 要把 OTP 設為 `REQUIRED`，沒有綁定的人登入時會被要求綁定（[官方說明](https://www.keycloak.org/docs/26.8.4/server_admin/#_authentication-flows)）。
 
 ### 5.5 Bootstrap
@@ -511,6 +512,8 @@ sequenceDiagram
 4. 由執行中的應用程式同步並寄出設定信。
 
 同時執行時只有一個會寫入。若兩邊用不同 Email，另一個只會留下沒有權限的停用帳號。
+
+Email 已屬於其他員工時（不是可沿用的停用使用者），以非 0 結束，不改動該帳號。審計的 `action` 與開帳相同，用 `STAFF_ACCOUNT_CREATE`。
 
 ### 5.6 登出與改密碼
 
@@ -618,6 +621,7 @@ P0 使用 Keycloak 頁面加後端 API，不做自製 SPA。Keycloak theme 只�
   | 指派、移除角色 | `ROLE_ASSIGN`、`ROLE_REVOKE` |
   | 建立角色、修改角色權限 | `ROLE_CREATE`、`ROLE_PERMISSIONS_REPLACE` |
 
+* **開帳的 `resource_id`**：成功時填新帳號的 ID。Email 已存在而回 `409` 時，寫 `DENIED` 並填既有使用者的 ID，查不到 ID 時填 `unknown`；不放 Email。
 * **建立角色的 `resource_id`**：被拒時角色還不存在，填 `roleCode`；成功時填 `roleId`。
 * **查詢**：排序、`from`（含）／`to`（不含）篩選與游標都用同一個時間 `COALESCE(occurred_at, created_at)`，由新到舊，同時間再比 `audit_id`。`before_state`、`after_state`、`metadata` 以 JSON 物件回傳，不是字串；IP 與 User-Agent 不經 API 提供。
 
@@ -746,7 +750,7 @@ P0 使用 Keycloak 頁面加後端 API，不做自製 SPA。Keycloak theme 只�
 * 停用、啟用、停權、解封先檢查帳號類型，再判斷是否為重複操作。`enable` 用在買家、`unsuspend` 用在員工，一律回 `409`。
 * 買家的 `BUYER` 角色不能移除，回 `409 INVALID_STATUS_TRANSITION`。
 * 已停用的員工仍可指派或移除角色，重新啟用後生效。
-* 開帳的 `displayName` 選填，`roles[]` 至少一筆。
+* 開帳的 `displayName` 選填，`roles[]` 至少一筆，含重複的角色回 `400`。
 * `permissionCodes[]` 含不存在或重複的權限點回 `400`。建立角色至少要有一個權限點；修改時可以清空。
 * `roleCode` 格式為 `^[A-Z][A-Z0-9_]{2,63}$`。`ADMIN`、`OPERATOR`、`SYSTEM`、`NONE`、`KEYCLOAK_ADMIN` 不可使用，回 `400`，避免與舊角色或審計的特殊值混淆。
 * 帳號清單的 `realmType` 必填，沒帶回 `400`。`email` 篩選是不分大小寫的完整比對。存取日誌與追蹤資料必須遮罩這個參數。

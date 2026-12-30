@@ -11,6 +11,7 @@ import io.github.joe830507.mercato.iam.internal.account.InvalidFieldException;
 import io.github.joe830507.mercato.iam.internal.security.CorrelationIdFilter;
 import io.github.joe830507.mercato.iam.internal.security.LogSanitizer;
 import io.github.joe830507.mercato.iam.internal.security.MercatoAccessDeniedHandler;
+import io.github.joe830507.mercato.iam.internal.sync.KeycloakUnavailableException;
 import io.github.joe830507.mercato.libs.outbox.OutboxEventNotFoundException;
 import io.github.joe830507.mercato.libs.outbox.OutboxReplayNotAllowedException;
 import io.micrometer.core.instrument.Counter;
@@ -214,6 +215,24 @@ public class IamExceptionHandler {
                 "SERVICE_UNAVAILABLE",
                 "Service Unavailable",
                 "Another change is still in progress. Nothing was changed; try again",
+                CorrelationIdFilter.resolve(request)
+        );
+        return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
+                .contentType(MediaType.APPLICATION_PROBLEM_JSON)
+                .body(problem);
+    }
+
+    /** Only creating staff waits for Keycloak; everything else is left to the sync worker. */
+    @ExceptionHandler(KeycloakUnavailableException.class)
+    public ResponseEntity<ProblemDetail> handleKeycloakUnavailable(
+            KeycloakUnavailableException ex,
+            HttpServletRequest request
+    ) {
+        ProblemDetail problem = ProblemDetails.of(
+                HttpStatus.SERVICE_UNAVAILABLE,
+                "SERVICE_UNAVAILABLE",
+                "Service Unavailable",
+                "The identity provider is not available. Nothing was saved; try again",
                 CorrelationIdFilter.resolve(request)
         );
         return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)

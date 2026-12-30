@@ -43,6 +43,12 @@ class RoleRepository {
         return find(ROLES.ROLE_ID.eq(roleId), 1).stream().findFirst();
     }
 
+    /** Empty unless staff can hold the role for the whole platform. */
+    Optional<Role> findStaffRole(UUID roleId) {
+        return findRole(roleId).filter(role ->
+                role.realmType() == ActorRealm.STAFF && role.scopeType().equals(SCOPE_PLATFORM));
+    }
+
     /** One statement, so that the permissions always belong to the version next to them. */
     private List<Role> find(Condition condition, int limit) {
         Field<String[]> permissionCodes = field(select(arrayAgg(ROLE_PERMISSIONS.PERMISSION_CODE))
@@ -71,13 +77,21 @@ class RoleRepository {
                 .fetch(row -> new Permission(row.value1(), row.value2(), row.value3()));
     }
 
+    /** Whether any account holds the role, whatever its status. */
+    boolean isHeld(String roleCode) {
+        return dsl.fetchExists(dsl.selectOne()
+                .from(ACCOUNT_ROLES)
+                .join(ROLES).on(ROLES.ROLE_ID.eq(ACCOUNT_ROLES.ROLE_ID))
+                .where(ROLES.ROLE_CODE.eq(roleCode)));
+    }
+
     boolean isHeldBy(UUID roleId, String accountId) {
         return dsl.fetchExists(ACCOUNT_ROLES,
                 ACCOUNT_ROLES.ROLE_ID.eq(roleId).and(ACCOUNT_ROLES.ACCOUNT_ID.eq(accountId)));
     }
 
     /**
-     * Only reliable while {@link AccountLocks} holds the lock for adding roles. {@code ON CONFLICT} would not do:
+     * Only reliable while {@link AccountLocks} holds the {@code SUPER_ADMIN} role. {@code ON CONFLICT} would not do:
      * PostgreSQL checks {@code chk_roles_allows_reserved} first, which fails for the code {@code SUPER_ADMIN}.
      */
     boolean codeExists(String roleCode) {
