@@ -128,6 +128,9 @@ public class DefaultAuditLogWriter implements AuditLogWriter {
         List<String> blockedFields = new ArrayList<>();
         AuditTextSanitizer.Result reason = AuditTextSanitizer.sanitizeReason(entry.reason());
         blockedFields.addAll(Collections.nCopies(reason.redactions(), "reason"));
+        AuditTextSanitizer.Result resourceId =
+                AuditTextSanitizer.redactTokens(AuditTextSanitizer.stripControlCharacters(entry.resourceId()));
+        blockedFields.addAll(Collections.nCopies(resourceId.redactions(), "resource_id"));
         AuditLogRecord auditLog = new AuditLogRecord(
                 uuidGenerator.generate(),
                 sanitizeRequired(entry.actorId(), MAX_ACTOR_ID_LENGTH, "unknown"),
@@ -135,7 +138,7 @@ public class DefaultAuditLogWriter implements AuditLogWriter {
                 sanitizeRequired(entry.actorRealm(), MAX_ACTOR_REALM_LENGTH, "unknown"),
                 sanitizeRequired(entry.action(), MAX_ACTION_LENGTH, "UNKNOWN"),
                 sanitizeRequired(entry.resourceType(), MAX_RESOURCE_TYPE_LENGTH, "unknown"),
-                sanitizeRequired(entry.resourceId(), MAX_RESOURCE_ID_LENGTH, "unknown"),
+                sanitizeRequired(resourceId.text(), MAX_RESOURCE_ID_LENGTH, "unknown"),
                 outcome,
                 fieldFilter.filterState(entry.beforeState(), blockedFields),
                 fieldFilter.filterState(entry.afterState(), blockedFields),

@@ -456,7 +456,7 @@ P0 種子：
 * 既有資料**不能回填**，trigger 會擋 `UPDATE`。`source` 靠預設值補上，`occurred_at` 保持空值，符合新的 CHECK。
 * `source` 有預設值 `MERCATO`，寫入 Keycloak 事件時必須明確填 `KEYCLOAK`，漏填會被 CHECK 擋下。
 * `AUDIT_EVENT_GAP` 由我們的程式產生，但 `source` 一律填 `KEYCLOAK`，`occurred_at` 填缺口起點。
-* 命中敏感鍵名時剔除該欄；`reason` 與 `metadata` 文字中的憑證改為 `[REDACTED]`。兩者都照常寫入，並遞增計數、寫 `ERROR`、發告警，不擋下整筆紀錄。完整規則與限制見設計第六節。
+* 命中敏感鍵名時剔除該欄；`reason`、`resource_id` 與 `metadata` 文字中的憑證改為 `[REDACTED]`。兩者都照常寫入，並遞增計數、寫 `ERROR`、發告警，不擋下整筆紀錄。完整規則與限制見設計第六節。
 * 文字欄位一律移除控制字元，`reason` 的換行與 Tab 改成空白；`metadata` 只移除 NUL。
 * `source_event_key` 的唯一索引有條件，`ON CONFLICT` 必須寫出同樣的條件才能對上：
 

@@ -48,6 +48,17 @@ class AuditTextSanitizerTest {
         assertThat(AuditTextSanitizer.sanitizeReason(reason)).isEqualTo(new AuditTextSanitizer.Result(reason, 0));
     }
 
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            GET /x/eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2ln/y | GET /x/[REDACTED]/y
+            GET /x/eyJhbGciOiJIUzI1NiJ9.eyJzdW                 | GET /x/[REDACTED]
+            GET /x/eyJhbGciOiJI                                | GET /x/[REDACTED]
+            GET /x/Bearer%20abc.def                            | GET /x/Bearer%20[REDACTED]
+            """)
+    void redactsTokensInPathsEvenWhenCutOff(String path, String expected) {
+        assertThat(AuditTextSanitizer.redactTokens(path)).isEqualTo(new AuditTextSanitizer.Result(expected, 1));
+    }
+
     @Test
     void redactsEveryCredentialAndCountsThem() {
         assertThat(AuditTextSanitizer.sanitizeReason("password=a token: b 4111111111111111 Bearer c"))

@@ -29,8 +29,8 @@ public final class AuditTextSanitizer {
             "(?:\"[^\"]*\"|'[^']*'|\\d+(?:[ -]\\d+)*+" + END + "|(?:Bearer\\s+|Basic\\s+)?" + WORD + ")";
     private static final String NOT_REDACTED_YET = "(?!(?:(?:Bearer|Basic)\\s+)?\\[REDACTED\\]" + END + ")";
 
-    /** The last part may be missing or cut off, as in a truncated path. */
-    private static final Pattern JWT = Pattern.compile("eyJ[A-Za-z0-9_-]{5,}+(?:\\.[A-Za-z0-9_-]*+){1,4}");
+    /** The last parts may be missing or cut off, even inside the first one, as in a truncated path. */
+    private static final Pattern JWT = Pattern.compile("eyJ[A-Za-z0-9_-]{5,}+(?:(?:\\.[A-Za-z0-9_-]*+){1,4}|\\z)");
     private static final Pattern BEARER = authorizationScheme("Bearer");
     private static final Pattern BEARER_OR_BASIC = authorizationScheme("Bearer|Basic");
     private static final Pattern NAMED_LIST = namedValue(
@@ -72,7 +72,8 @@ public final class AuditTextSanitizer {
         return new Result(sanitizer.text, sanitizer.redactions);
     }
 
-    static Result redactMetadataText(String value) {
+    /** For metadata text and resource ids: only tokens, because other values may be plain identifiers. */
+    static Result redactTokens(String value) {
         AuditTextSanitizer sanitizer = new AuditTextSanitizer(value);
         sanitizer.redact(JWT, "");
         sanitizer.redact(BEARER, "$1");
@@ -137,9 +138,10 @@ public final class AuditTextSanitizer {
         return sum % 10 == 0;
     }
 
+    /** The credential may follow an encoded space, as in a URL. */
     private static Pattern authorizationScheme(String schemes) {
         return Pattern.compile(
-                "(\\b(?:" + schemes + ")\\s+)" + NOT_REDACTED_YET + WORD, Pattern.CASE_INSENSITIVE);
+                "(\\b(?:" + schemes + ")(?:\\s|%20|\\+)++)" + NOT_REDACTED_YET + WORD, Pattern.CASE_INSENSITIVE);
     }
 
     /** Matches {@code name=value} and {@code name: value}, with separators inside the name as in {@code card-number}. */

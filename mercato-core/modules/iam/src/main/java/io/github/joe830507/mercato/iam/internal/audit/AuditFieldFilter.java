@@ -81,7 +81,7 @@ final class AuditFieldFilter {
     private static Object filterValue(String name, Object value, List<String> blockedFields) {
         return switch (value) {
             case String text -> {
-                AuditTextSanitizer.Result result = AuditTextSanitizer.redactMetadataText(stripNul(text));
+                AuditTextSanitizer.Result result = AuditTextSanitizer.redactTokens(stripNul(text));
                 blockedFields.addAll(Collections.nCopies(result.redactions(), name));
                 yield result.text();
             }

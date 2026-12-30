@@ -264,6 +264,36 @@ class AuditLogIntegrationTest {
     }
 
     @Test
+    void rejectedRequestsLeaveNoTokenFromThePath() throws Exception {
+        String admin = token(STAFF_REALM, "mercato-staff", "ADMIN");
+        String buyer = token(BUYER_REALM, "mercato-buyer", "BUYER");
+        // The padding puts the 128-character limit of resource_id inside the token's first and second part.
+        for (String padding : List.of("x", "x".repeat(80), "x".repeat(100))) {
+            String path = "/api/v1/admin/" + padding + "/" + admin + "/tail";
+            assertNoTokenStored(path, buyer, 403, admin);
+            assertNoTokenStored(path, admin, 404, admin);
+        }
+    }
+
+    private void assertNoTokenStored(String path, String caller, int status, String tokenInPath) throws Exception {
+        double before = meterRegistry.counter(DefaultAuditLogWriter.SENSITIVE_FIELD_BLOCKED_METRIC).count();
+        String correlationId = "corr-" + UUID.randomUUID();
+
+        assertThat(send("GET", path, caller, correlationId).statusCode()).isEqualTo(status);
+
+        Map<String, Object> stored = jdbcTemplate.queryForMap("""
+                SELECT resource_id, metadata ->> 'path' AS path FROM mercato_iam.audit_logs WHERE correlation_id = ?
+                """, correlationId);
+        assertThat(stored.values()).allSatisfy(value -> assertThat((String) value)
+                .startsWith(value == stored.get("path") ? "/api/v1/admin/" : "GET /api/v1/admin/")
+                .contains("/[RED")
+                .doesNotContain("eyJ", tokenInPath.split("\\.")[1].substring(0, 8), tokenInPath.split("\\.")[2]));
+        assertThat((String) stored.get("path")).endsWith("/[REDACTED]/tail");
+        assertThat(meterRegistry.counter(DefaultAuditLogWriter.SENSITIVE_FIELD_BLOCKED_METRIC).count())
+                .isEqualTo(before + 2);
+    }
+
+    @Test
     void cleansClientInfo() {
         String zoned = "corr-" + UUID.randomUUID();
         auditLogWriter.recordDenied(entry().correlationId(zoned)

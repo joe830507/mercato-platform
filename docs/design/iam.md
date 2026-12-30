@@ -593,7 +593,7 @@ P0 使用 Keycloak 頁面加後端 API，不做自製 SPA。Keycloak theme 只�
   | ----- | ----- |
   | 鍵名（各層都檢查） | 轉小寫並去掉符號後，含 `password`、`token`、`secret`、`cookie`、`authorization`、`totp`、`otpcode`、`recoverycode`、`cardnumber`、`cvv`、`cvc` 就剔除該欄 |
   | `reason` | 遮蔽 JWT、`Bearer` 或 `Basic` 後面的內容、「敏感鍵名=值」與「敏感鍵名：值」（半形與全形都算），以及通過 Luhn 檢查的 13 至 19 位卡號（可用空格或連字號分隔） |
-  | `metadata` 與前後狀態的文字值 | 只遮蔽 JWT 與 `Bearer` 後面的內容，不查卡號，避免誤傷各種編號 |
+  | `resource_id`、`metadata` 與前後狀態的文字值 | 只遮蔽 JWT 與 `Bearer` 後面的內容，不查卡號，避免誤傷各種編號 |
 
   * 遮蔽處改為 `[REDACTED]`，並且先遮蔽再裁切長度，否則被切斷的憑證會認不出來。
   * **限制**：一般文句中的密碼或復原碼（例如「密碼是 abc123」）無法可靠辨識，只能靠畫面與 API 說明提醒不要填寫。反過來，`Basic` 後面若只是一般英文單字，也會被遮蔽。
