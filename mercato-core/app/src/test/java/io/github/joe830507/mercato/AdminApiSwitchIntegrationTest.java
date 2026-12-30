@@ -46,6 +46,8 @@ class AdminApiSwitchIntegrationTest {
             assertThat(TestTokens.get(port, "/api/v1/admin/me", TestTokens.staff(admin)).statusCode()).isEqualTo(200);
             assertThat(TestTokens.get(port, "/api/v1/admin/iam/accounts?realmType=STAFF", TestTokens.staff(admin))
                     .statusCode()).isEqualTo(404);
+            assertThat(TestTokens.get(port, "/api/v1/admin/iam/roles", TestTokens.staff(admin)).statusCode())
+                    .isEqualTo(404);
         }
     }
 

@@ -1,5 +1,7 @@
 package io.github.joe830507.mercato.iam.internal.web;
 
+import io.github.joe830507.mercato.iam.internal.account.InvalidFieldException;
+
 /** Body of admin operations that only need a reason. */
 record ReasonRequest(String reason) {
 

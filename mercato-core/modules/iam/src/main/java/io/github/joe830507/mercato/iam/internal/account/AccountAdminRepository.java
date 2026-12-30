@@ -84,7 +84,7 @@ class AccountAdminRepository {
                         null));
     }
 
-    private List<RoleAssignment> findRoleAssignments(String accountId) {
+    List<RoleAssignment> findRoleAssignments(String accountId) {
         return dsl.select(ACCOUNT_ROLES.ASSIGNMENT_ID, ACCOUNT_ROLES.ROLE_ID, ROLES.ROLE_CODE,
                         ACCOUNT_ROLES.SCOPE_TYPE, ACCOUNT_ROLES.SCOPE_ID, ACCOUNT_ROLES.CREATED_AT)
                 .from(ACCOUNT_ROLES)
