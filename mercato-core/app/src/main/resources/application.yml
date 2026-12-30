@@ -43,6 +43,13 @@ mercato:
       enabled: ${MERCATO_STAFF_IMPORT_ENABLED:false}
       client-id: mercato-iam-sync
       client-secret: ${MERCATO_STAFF_IAM_SYNC_SECRET:}
+    sync:
+      # Applies account changes to Keycloak and offers "sign out on all devices" (mercato-infra/local/IAM.md).
+      # The application refuses to start with this unless authorization-source is database.
+      enabled: ${MERCATO_IAM_SYNC_ENABLED:false}
+      client-id: mercato-iam-sync
+      buyer-client-secret: ${MERCATO_BUYER_IAM_SYNC_SECRET:}
+      staff-client-secret: ${MERCATO_STAFF_IAM_SYNC_SECRET:}
   sample-data:
     # Demo products for local use; never enable in production
     enabled: ${MERCATO_SAMPLE_DATA_ENABLED:false}

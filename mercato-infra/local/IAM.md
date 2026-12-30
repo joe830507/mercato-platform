@@ -130,6 +130,22 @@ at zero while mercato_iam_authz_lookup_seconds keeps counting. Run the import on
 switching to database: it must report different=0. The other conditions are in step 4 of
 docs/design/iam.md, section 8.
 
+## Keycloak sync (transition step 5)
+
+Applies account status to Keycloak and enables both "sign out on all devices" endpoints. It is off by
+default. Set MERCATO_IAM_SYNC_ENABLED=true, MERCATO_BUYER_IAM_SYNC_SECRET and
+MERCATO_STAFF_IAM_SYNC_SECRET. The application refuses to start unless MERCATO_AUTHORIZATION_SOURCE
+is database. Turn it off before switching the source back, and only once nothing is pending:
+
+```sql
+SELECT account_id, pending_since, attempt_count, next_attempt_at, last_error
+FROM mercato_iam.keycloak_sync_tasks WHERE requested_version > synced_version ORDER BY pending_since;
+```
+
+Failed tasks are retried forever, at most 30 seconds apart. HTTP_401 or HTTP_403 in last_error points
+to the client's secret, scope or role, HTTP_404 to a user missing in Keycloak. Watch
+mercato_iam_keycloak_sync_oldest_pending_seconds and mercato_iam_keycloak_sync_failed_total.
+
 ## Browser and monitoring checks
 
 1. Check /health/ready on port 9000 and both realms' /.well-known/openid-configuration.
