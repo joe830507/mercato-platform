@@ -59,17 +59,25 @@ class AccountRepository {
      */
     Optional<AccountAuthorization> findAuthorization(String accountId, ActorRealm realm) {
         var rows = dsl.connectionResult(connection -> {
+            int previousTimeout = connection.getNetworkTimeout();
             limitNetworkWait(connection);
-            return DSL.using(dsl.configuration().derive(connection))
-                    .select(ACCOUNTS.STATUS, ACCOUNTS.DISPLAY_NAME, ROLES.ROLE_CODE,
-                            ACCOUNT_ROLES.SCOPE_TYPE, ACCOUNT_ROLES.SCOPE_ID, ROLE_PERMISSIONS.PERMISSION_CODE)
-                    .from(ACCOUNTS)
-                    .leftJoin(ACCOUNT_ROLES).on(ACCOUNT_ROLES.ACCOUNT_ID.eq(ACCOUNTS.ACCOUNT_ID))
-                    .leftJoin(ROLES).on(ROLES.ROLE_ID.eq(ACCOUNT_ROLES.ROLE_ID))
-                    .leftJoin(ROLE_PERMISSIONS).on(ROLE_PERMISSIONS.ROLE_ID.eq(ACCOUNT_ROLES.ROLE_ID))
-                    .where(ACCOUNTS.ACCOUNT_ID.eq(accountId), ACCOUNTS.REALM_TYPE.eq(realm))
-                    .queryTimeout(AUTHORIZATION_TIMEOUT_SECONDS)
-                    .fetch();
+            try {
+                return DSL.using(dsl.configuration().derive(connection))
+                        .select(ACCOUNTS.STATUS, ACCOUNTS.DISPLAY_NAME, ROLES.ROLE_CODE,
+                                ACCOUNT_ROLES.SCOPE_TYPE, ACCOUNT_ROLES.SCOPE_ID, ROLE_PERMISSIONS.PERMISSION_CODE)
+                        .from(ACCOUNTS)
+                        .leftJoin(ACCOUNT_ROLES).on(ACCOUNT_ROLES.ACCOUNT_ID.eq(ACCOUNTS.ACCOUNT_ID))
+                        .leftJoin(ROLES).on(ROLES.ROLE_ID.eq(ACCOUNT_ROLES.ROLE_ID))
+                        .leftJoin(ROLE_PERMISSIONS).on(ROLE_PERMISSIONS.ROLE_ID.eq(ACCOUNT_ROLES.ROLE_ID))
+                        .where(ACCOUNTS.ACCOUNT_ID.eq(accountId), ACCOUNTS.REALM_TYPE.eq(realm))
+                        .queryTimeout(AUTHORIZATION_TIMEOUT_SECONDS)
+                        .fetch();
+            } finally {
+                // The caller may be in a transaction, whose later statements must not keep this limit.
+                if (!connection.isClosed()) {
+                    connection.setNetworkTimeout(Runnable::run, previousTimeout);
+                }
+            }
         });
         if (rows.isEmpty()) {
             return Optional.empty();
@@ -100,13 +108,13 @@ class AccountRepository {
 
     /**
      * Makes the rest of the current transaction fail if the database stops answering. Only for requests that
-     * wait for authorization; must run inside a transaction, which keeps its connection until it ends.
+     * wait for authorization; must run inside a transaction, which keeps its connection until it ends. The pool
+     * then restores its own setting.
      */
     void limitNetworkWaitInTransaction() {
         dsl.connection(AccountRepository::limitNetworkWait);
     }
 
-    /** The pool restores its own setting when the connection is returned. */
     private static void limitNetworkWait(Connection connection) throws SQLException {
         connection.setNetworkTimeout(Runnable::run, AUTHORIZATION_NETWORK_TIMEOUT_MILLIS);
     }
