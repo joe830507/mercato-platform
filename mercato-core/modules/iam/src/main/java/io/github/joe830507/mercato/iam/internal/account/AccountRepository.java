@@ -9,6 +9,8 @@ import static org.jooq.impl.DSL.val;
 
 import io.github.joe830507.mercato.iam.api.ActorRealm;
 import io.github.joe830507.mercato.libs.eventenvelope.UuidV7Generator;
+import java.sql.Connection;
+import java.sql.SQLException;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.HashMap;
@@ -17,6 +19,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import org.jooq.DSLContext;
+import org.jooq.impl.DSL;
 import org.springframework.stereotype.Repository;
 
 /**
@@ -34,6 +37,12 @@ class AccountRepository {
     /** Every protected request waits for this query, so a stuck database must fail it quickly. */
     private static final int AUTHORIZATION_TIMEOUT_SECONDS = 2;
 
+    /**
+     * Longest wait for bytes from the database. The query timeout above needs a server that still answers; this
+     * one also works when it does not, but it breaks the connection. So it must be the longer of the two.
+     */
+    private static final int AUTHORIZATION_NETWORK_TIMEOUT_MILLIS = 3_000;
+
     private final DSLContext dsl;
     private final Clock clock;
     private final UuidV7Generator uuidGenerator;
@@ -49,16 +58,19 @@ class AccountRepository {
      * still show a withdrawn role.
      */
     Optional<AccountAuthorization> findAuthorization(String accountId, ActorRealm realm) {
-        var rows = dsl
-                .select(ACCOUNTS.STATUS, ACCOUNTS.DISPLAY_NAME, ROLES.ROLE_CODE,
-                        ACCOUNT_ROLES.SCOPE_TYPE, ACCOUNT_ROLES.SCOPE_ID, ROLE_PERMISSIONS.PERMISSION_CODE)
-                .from(ACCOUNTS)
-                .leftJoin(ACCOUNT_ROLES).on(ACCOUNT_ROLES.ACCOUNT_ID.eq(ACCOUNTS.ACCOUNT_ID))
-                .leftJoin(ROLES).on(ROLES.ROLE_ID.eq(ACCOUNT_ROLES.ROLE_ID))
-                .leftJoin(ROLE_PERMISSIONS).on(ROLE_PERMISSIONS.ROLE_ID.eq(ACCOUNT_ROLES.ROLE_ID))
-                .where(ACCOUNTS.ACCOUNT_ID.eq(accountId), ACCOUNTS.REALM_TYPE.eq(realm))
-                .queryTimeout(AUTHORIZATION_TIMEOUT_SECONDS)
-                .fetch();
+        var rows = dsl.connectionResult(connection -> {
+            limitNetworkWait(connection);
+            return DSL.using(dsl.configuration().derive(connection))
+                    .select(ACCOUNTS.STATUS, ACCOUNTS.DISPLAY_NAME, ROLES.ROLE_CODE,
+                            ACCOUNT_ROLES.SCOPE_TYPE, ACCOUNT_ROLES.SCOPE_ID, ROLE_PERMISSIONS.PERMISSION_CODE)
+                    .from(ACCOUNTS)
+                    .leftJoin(ACCOUNT_ROLES).on(ACCOUNT_ROLES.ACCOUNT_ID.eq(ACCOUNTS.ACCOUNT_ID))
+                    .leftJoin(ROLES).on(ROLES.ROLE_ID.eq(ACCOUNT_ROLES.ROLE_ID))
+                    .leftJoin(ROLE_PERMISSIONS).on(ROLE_PERMISSIONS.ROLE_ID.eq(ACCOUNT_ROLES.ROLE_ID))
+                    .where(ACCOUNTS.ACCOUNT_ID.eq(accountId), ACCOUNTS.REALM_TYPE.eq(realm))
+                    .queryTimeout(AUTHORIZATION_TIMEOUT_SECONDS)
+                    .fetch();
+        });
         if (rows.isEmpty()) {
             return Optional.empty();
         }
@@ -84,6 +96,19 @@ class AccountRepository {
         var first = rows.getFirst();
         return Optional.of(new AccountAuthorization(
                 first.value1(), first.value2(), roleCodes, permissions, sellerPermissions));
+    }
+
+    /**
+     * Makes the rest of the current transaction fail if the database stops answering. Only for requests that
+     * wait for authorization; must run inside a transaction, which keeps its connection until it ends.
+     */
+    void limitNetworkWaitInTransaction() {
+        dsl.connection(AccountRepository::limitNetworkWait);
+    }
+
+    /** The pool restores its own setting when the connection is returned. */
+    private static void limitNetworkWait(Connection connection) throws SQLException {
+        connection.setNetworkTimeout(Runnable::run, AUTHORIZATION_NETWORK_TIMEOUT_MILLIS);
     }
 
     /**

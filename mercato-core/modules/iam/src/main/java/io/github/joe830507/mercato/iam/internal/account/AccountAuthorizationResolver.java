@@ -8,6 +8,8 @@ import io.micrometer.core.instrument.Timer;
 import java.util.List;
 import java.util.Optional;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 /**
  * Finds the caller's account with one query. A buyer without an account gets one on the first request, after
@@ -21,11 +23,18 @@ public class AccountAuthorizationResolver {
 
     private final AccountRepository accounts;
     private final AccountCreator accountCreator;
+    private final TransactionTemplate transactions;
     private final Timer lookupTimer;
 
-    AccountAuthorizationResolver(AccountRepository accounts, AccountCreator accountCreator, MeterRegistry meterRegistry) {
+    AccountAuthorizationResolver(
+            AccountRepository accounts,
+            AccountCreator accountCreator,
+            PlatformTransactionManager transactionManager,
+            MeterRegistry meterRegistry
+    ) {
         this.accounts = accounts;
         this.accountCreator = accountCreator;
+        this.transactions = new TransactionTemplate(transactionManager);
         this.lookupTimer = Timer.builder(LOOKUP_METRIC)
                 .description("Time to read an account's status and permissions")
                 .publishPercentileHistogram()
@@ -44,19 +53,22 @@ public class AccountAuthorizationResolver {
             return found;
         }
         // A concurrent first request waits for the other transaction here, then finds its account below.
-        accountCreator.createIfAbsent(
-                new AccountCreator.NewAccount(
-                        actor.accountId(),
-                        ActorRealm.BUYER,
-                        AccountRepository.STATUS_ACTIVE,
-                        displayName,
-                        email,
-                        List.of(MercatoRole.BUYER.roleCode())
-                ),
-                BUYER_ACCOUNT_CREATE,
-                actor.correlationId(),
-                actor.traceId()
-        );
+        transactions.executeWithoutResult(transaction -> {
+            accounts.limitNetworkWaitInTransaction();
+            accountCreator.createIfAbsent(
+                    new AccountCreator.NewAccount(
+                            actor.accountId(),
+                            ActorRealm.BUYER,
+                            AccountRepository.STATUS_ACTIVE,
+                            displayName,
+                            email,
+                            List.of(MercatoRole.BUYER.roleCode())
+                    ),
+                    BUYER_ACCOUNT_CREATE,
+                    actor.correlationId(),
+                    actor.traceId()
+            );
+        });
         return lookup(actor);
     }
 

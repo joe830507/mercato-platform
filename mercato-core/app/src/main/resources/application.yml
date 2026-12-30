@@ -13,6 +13,13 @@ spring:
     hikari:
       # Milliseconds. Requests that need the database fail after this long when it is down (default: 30000).
       connection-timeout: 3000
+      # Milliseconds for the check before an idle connection is handed out; must be below connection-timeout.
+      # It never limits the queries that follow (default: 5000).
+      validation-timeout: 1000
+      data-source-properties:
+        # Seconds. After a query timeout the driver waits this long for its cancel request, which an unresponsive
+        # database never answers. It never limits the queries themselves (default: 10).
+        cancelSignalTimeout: 1
   flyway:
     # Disabled in favor of per-module Flyway migrations in ModuleFlywayConfiguration
     enabled: false
