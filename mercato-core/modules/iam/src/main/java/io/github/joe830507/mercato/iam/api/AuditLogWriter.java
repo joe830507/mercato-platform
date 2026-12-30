@@ -11,7 +11,12 @@ package io.github.joe830507.mercato.iam.api;
  *     <li>{@link #recordDenied(AuditLogEntry)} executes in an independent transaction
  *         ({@code Propagation.REQUIRES_NEW}) so denied attempts survive HTTP 403 responses
  *         or caller transaction rollbacks.</li>
+ *     <li>{@link #recordFailed(AuditLogEntry)} also uses an independent transaction, for actions that
+ *         were allowed but did not succeed.</li>
  * </ul>
+ *
+ * <p>Only allowlisted fields of the before and after states are stored, and fields named like a
+ * credential are dropped everywhere. The rest of the row is still written.
  */
 public interface AuditLogWriter {
 
@@ -24,4 +29,12 @@ public interface AuditLogWriter {
      * Appends a {@link AuditOutcome#DENIED} audit row in an independent transaction.
      */
     AuditLogRecord recordDenied(AuditLogEntry entry);
+
+    /**
+     * Appends a {@link AuditOutcome#FAILED} audit row in an independent transaction.
+     *
+     * <p>Do not call this until every running instance can read {@code FAILED}: older versions fail on
+     * such rows, and the rows can never be deleted.
+     */
+    AuditLogRecord recordFailed(AuditLogEntry entry);
 }

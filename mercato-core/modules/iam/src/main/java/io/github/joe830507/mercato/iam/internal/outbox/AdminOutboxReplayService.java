@@ -53,11 +53,7 @@ public class AdminOutboxReplayService {
                 .resourceType(RESOURCE_TYPE_OUTBOX_EVENT)
                 .resourceId(eventId.toString())
                 .beforeState(Map.of("status", OutboxStatus.FAILED.name()))
-                .afterState(Map.of(
-                        "status", replayed.status().name(),
-                        "retryCount", replayed.retryCount(),
-                        "nextRetryAt", replayed.nextRetryAt().toString()
-                ))
+                .afterState(Map.of("status", replayed.status().name()))
                 .reason(reason)
                 .metadata(Map.of(
                         "topic", replayed.topic(),

@@ -29,6 +29,10 @@ mercato:
     poll-interval: 500ms
     # Partition claim lease duration (computed from injected Clock)
     lease-duration: 30s
+  iam:
+    audit:
+      # Deletes client IP addresses and User-Agents of audit logs once their 180 days are over
+      client-info-purge-enabled: ${MERCATO_AUDIT_CLIENT_INFO_PURGE_ENABLED:true}
   sample-data:
     # Demo products for local use; never enable in production
     enabled: ${MERCATO_SAMPLE_DATA_ENABLED:false}
