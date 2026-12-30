@@ -130,6 +130,17 @@ at zero while mercato_iam_authz_lookup_seconds keeps counting. Run the import on
 switching to database: it must report different=0. The other conditions are in step 4 of
 docs/design/iam.md, section 8.
 
+## Admin API (transition step 5)
+
+MERCATO_IAM_ADMIN_API_ENABLED=true opens /api/v1/admin/iam/accounts. It is off by default, and the
+application refuses to start with it unless MERCATO_AUTHORIZATION_SOURCE is database.
+
+Disabling or suspending an account blocks its API requests at once. Keycloak follows only while the
+sync worker runs; until then the account's keycloakSync stays PENDING, then DELAYED.
+
+**Never go back to shadow or token while accounts are disabled or suspended: they would regain
+access.** First turn the admin API off, then wait until all Keycloak syncs are done.
+
 ## Browser and monitoring checks
 
 1. Check /health/ready on port 9000 and both realms' /.well-known/openid-configuration.

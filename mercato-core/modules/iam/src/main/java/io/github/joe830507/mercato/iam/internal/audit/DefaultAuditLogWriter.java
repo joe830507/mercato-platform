@@ -142,7 +142,7 @@ public class DefaultAuditLogWriter implements AuditLogWriter {
                 outcome,
                 fieldFilter.filterState(entry.beforeState(), blockedFields),
                 fieldFilter.filterState(entry.afterState(), blockedFields),
-                truncate(reason.text(), MAX_REASON_LENGTH),
+                truncateReason(reason.text()),
                 fieldFilter.filterMetadata(entry.metadata(), blockedFields),
                 sanitizeRequired(entry.correlationId(), MAX_CORRELATION_ID_LENGTH, "req_unknown"),
                 sanitizeNullable(entry.traceId(), MAX_TRACE_ID_LENGTH),
@@ -216,6 +216,13 @@ public class DefaultAuditLogWriter implements AuditLogWriter {
 
     private static String sanitizeNullable(String raw, int maxLength) {
         return raw == null ? null : truncate(AuditTextSanitizer.stripControlCharacters(raw), maxLength);
+    }
+
+    /** Counts code points like PostgreSQL does, so the 500 characters the API accepts always fit. */
+    private static String truncateReason(String text) {
+        return text == null || text.codePointCount(0, text.length()) <= MAX_REASON_LENGTH
+                ? text
+                : text.substring(0, text.offsetByCodePoints(0, MAX_REASON_LENGTH));
     }
 
     private static String truncate(String text, int maxLength) {
