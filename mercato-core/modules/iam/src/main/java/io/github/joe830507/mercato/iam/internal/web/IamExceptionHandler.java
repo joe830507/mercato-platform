@@ -7,6 +7,7 @@ import io.github.joe830507.mercato.iam.api.AuthenticatedActor;
 import io.github.joe830507.mercato.iam.api.ResourceNotFoundException;
 import io.github.joe830507.mercato.iam.internal.account.AccountLockTimeoutException;
 import io.github.joe830507.mercato.iam.internal.account.AccountOperationRejectedException;
+import io.github.joe830507.mercato.iam.internal.account.InvalidFieldException;
 import io.github.joe830507.mercato.iam.internal.security.CorrelationIdFilter;
 import io.github.joe830507.mercato.iam.internal.security.LogSanitizer;
 import io.github.joe830507.mercato.iam.internal.security.MercatoAccessDeniedHandler;

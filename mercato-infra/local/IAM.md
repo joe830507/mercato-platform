@@ -132,7 +132,7 @@ docs/design/iam.md, section 8.
 
 ## Admin API (transition step 5)
 
-MERCATO_IAM_ADMIN_API_ENABLED=true opens /api/v1/admin/iam/accounts. It is off by default, and the
+MERCATO_IAM_ADMIN_API_ENABLED=true opens the account and role API under /api/v1/admin/iam. It is off by default, and the
 application refuses to start with it unless MERCATO_AUTHORIZATION_SOURCE is database.
 
 Disabling or suspending an account blocks its API requests at once. Keycloak follows only while the

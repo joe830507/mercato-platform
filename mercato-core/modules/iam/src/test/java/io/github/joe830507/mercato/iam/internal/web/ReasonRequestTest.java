@@ -3,7 +3,8 @@ package io.github.joe830507.mercato.iam.internal.web;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowableOfType;
 
-import io.github.joe830507.mercato.iam.internal.web.InvalidFieldException.Code;
+import io.github.joe830507.mercato.iam.internal.account.InvalidFieldException;
+import io.github.joe830507.mercato.iam.internal.account.InvalidFieldException.Code;
 import org.junit.jupiter.api.Test;
 
 class ReasonRequestTest {

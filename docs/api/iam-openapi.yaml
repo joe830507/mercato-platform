@@ -554,7 +554,7 @@ paths:
         * 成功時回傳該筆指派。
       security: [{staffBearer: []}]
       x-required-permissions: ['iam:role:manage']
-      x-implementation-status: planned
+      x-implementation-status: existing
       requestBody:
         required: true
         content:
@@ -617,7 +617,7 @@ paths:
         * 成功時只回 `assignmentId`、`accountId` 與必要時的 `warnings`。
       security: [{staffBearer: []}]
       x-required-permissions: ['iam:role:manage']
-      x-implementation-status: planned
+      x-implementation-status: existing
       requestBody: {$ref: '#/components/requestBodies/Reason'}
       responses:
         '200':
@@ -666,7 +666,7 @@ paths:
       description: 每個角色含完整權限點與 `version`；修改權限時把 `version` 帶入 `expectedVersion`。
       security: [{staffBearer: []}]
       x-required-permissions: ['iam:role:read']
-      x-implementation-status: planned
+      x-implementation-status: existing
       parameters:
         - $ref: '#/components/parameters/Size'
         - $ref: '#/components/parameters/Cursor'
@@ -702,12 +702,14 @@ paths:
       description: |
         只能建立 `STAFF`、`PLATFORM` 的角色，因此請求不含這兩個欄位。
 
+        同時違反多項時，依下列順序只回第一個：`400 INVALID_REQUEST` → `409 RESERVED_PERMISSION` → `409 ROLE_CODE_EXISTS`。
+
         * 至少要有一個權限點；權限點不存在或重複回 `400 INVALID_REQUEST`。
         * `roleCode` 格式不符，或使用 `ADMIN`、`OPERATOR`、`SYSTEM`、`NONE`、`KEYCLOAK_ADMIN`，回 `400 INVALID_REQUEST`。
         * `permissionCodes` 含任何保留權限就整筆拒絕，並留下 `DENIED` 審計。
       security: [{staffBearer: []}]
       x-required-permissions: ['iam:role:manage']
-      x-implementation-status: planned
+      x-implementation-status: existing
       requestBody:
         required: true
         content:
@@ -774,7 +776,7 @@ paths:
         * 含任何保留權限就整筆拒絕，並留下 `DENIED` 審計。
       security: [{staffBearer: []}]
       x-required-permissions: ['iam:role:manage']
-      x-implementation-status: planned
+      x-implementation-status: existing
       requestBody:
         required: true
         content:
@@ -829,7 +831,7 @@ paths:
       description: 權限點只能由 migration 新增，沒有新增或修改的 API。P0 的全部權限點見 `PermissionCode`。
       security: [{staffBearer: []}]
       x-required-permissions: ['iam:role:read']
-      x-implementation-status: planned
+      x-implementation-status: existing
       parameters:
         - $ref: '#/components/parameters/Size'
         - $ref: '#/components/parameters/Cursor'

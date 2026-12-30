@@ -20,8 +20,8 @@ import org.springframework.transaction.annotation.Transactional;
  * <p>Whatever a change depends on must be read after the lock is held, in a separate statement. PostgreSQL would
  * otherwise show the data as it was before the wait.
  *
- * <p>From here until the transaction ends, no statement waits longer than {@value #LOCK_TIMEOUT} for a lock. Callers
- * turn the resulting {@code PessimisticLockingFailureException} into {@link AccountLockTimeoutException}.
+ * <p>From here until the transaction ends, no statement waits longer than {@value #LOCK_TIMEOUT} for a lock. Open the
+ * transaction with {@link AdminChanges#inTransaction}, which turns a timeout into {@link AccountLockTimeoutException}.
  */
 @Component
 @Transactional(propagation = Propagation.MANDATORY)
@@ -48,13 +48,37 @@ class AccountLocks {
      * makes those changes run one after another.
      */
     StaffLock lockForStaffChange(String accountId) {
+        return new StaffLock(lockSuperAdminRole(), lockAccount(accountId));
+    }
+
+    /** For assigning the role to the account, or withdrawing it. */
+    StaffLock lockForAssignmentChange(UUID roleId, String accountId) {
+        return new StaffLock(lockForRoleChange(roleId), lockAccount(accountId));
+    }
+
+    /**
+     * For changing what the role permits.
+     *
+     * @return the id of {@code SUPER_ADMIN}
+     */
+    UUID lockForRoleChange(UUID roleId) {
+        UUID superAdminRoleId = lockSuperAdminRole();
+        dsl.select(ROLES.ROLE_ID).from(ROLES).where(ROLES.ROLE_ID.eq(roleId)).forUpdate().fetch();
+        return superAdminRoleId;
+    }
+
+    /** For adding a role. */
+    void lockForRoleCreation() {
+        lockSuperAdminRole();
+    }
+
+    private UUID lockSuperAdminRole() {
         limitLockWaits();
-        UUID superAdminRoleId = dsl.select(ROLES.ROLE_ID)
+        return dsl.select(ROLES.ROLE_ID)
                 .from(ROLES)
                 .where(ROLES.ROLE_CODE.eq(MercatoRole.ADMIN.roleCode()))
                 .forUpdate()
                 .fetchSingle(ROLES.ROLE_ID);
-        return new StaffLock(superAdminRoleId, lockAccount(accountId));
     }
 
     /** Buyers never count as {@code SUPER_ADMIN}, so only their own row is locked. */

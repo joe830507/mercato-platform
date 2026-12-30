@@ -618,6 +618,7 @@ P0 使用 Keycloak 頁面加後端 API，不做自製 SPA。Keycloak theme 只�
   | 指派、移除角色 | `ROLE_ASSIGN`、`ROLE_REVOKE` |
   | 建立角色、修改角色權限 | `ROLE_CREATE`、`ROLE_PERMISSIONS_REPLACE` |
 
+* **建立角色的 `resource_id`**：被拒時角色還不存在，填 `roleCode`；成功時填 `roleId`。
 * **查詢**：排序、`from`（含）／`to`（不含）篩選與游標都用同一個時間 `COALESCE(occurred_at, created_at)`，由新到舊，同時間再比 `audit_id`。`before_state`、`after_state`、`metadata` 以 JSON 物件回傳，不是字串；IP 與 User-Agent 不經 API 提供。
 
 ### 登入類事件
@@ -761,6 +762,8 @@ P0 使用 Keycloak 頁面加後端 API，不做自製 SPA。Keycloak theme 只�
 * 指派角色：同一角色與範圍已存在時回 `200` 與既有指派，不重複寫審計。移除已不存在的指派回 `404`。
 * 開帳：以 Email 為自然鍵。回應遺失後重送會得到 `409`，管理員改用 Email 查詢確認。
 * 修改角色權限：整組取代，以 `expectedVersion` 防止覆蓋別人的修改。同時違反多項時，檢查順序為 `400` → `404` → `SELF_ROLE_CHANGE_FORBIDDEN` → `SYSTEM_ROLE_IMMUTABLE` → `RESERVED_PERMISSION` → `VERSION_CONFLICT`。
+* 修改角色權限時，送出與現況相同的權限仍算一次異動，`version` 加 1 並寫審計。
+* 建立角色：同時違反多項時，檢查順序為 `400` → `RESERVED_PERMISSION` → `ROLE_CODE_EXISTS`。
 * 帳號與角色的 `version` 從 1 開始。
 * 建立角色與修改角色權限：`permissionCodes[]` 含任何保留權限就整筆拒絕，不會略過後繼續，並以獨立交易寫入 `DENIED` 審計。
 * `202` 代表已記錄並會執行，不代表 Keycloak 已完成；用帳號詳情的 `keycloakSync`（`PENDING`、`DELAYED`、`SYNCED`）查看。帳號沒有待同步工作時回 `SYNCED`；從 `pending_since` 起等待超過 2 分鐘回 `DELAYED`，代表仍在自動重試，不是失敗。
