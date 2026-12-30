@@ -220,7 +220,10 @@ class KeycloakEventRecorder {
         }
 
         Matcher user = USER_PATH.matcher(path);
-        if (user.find()) {
+        if (text(event, "resourceType").equals("USER_PROFILE")) {
+            // Which fields users have. Its path "users/profile" looks like that of a user.
+            entry.resourceType("keycloak_user_profile").resourceId(realm.realmName());
+        } else if (user.find()) {
             entry.resourceType("account").resourceId(user.group(1));
         } else {
             String[] segments = path.split("/");

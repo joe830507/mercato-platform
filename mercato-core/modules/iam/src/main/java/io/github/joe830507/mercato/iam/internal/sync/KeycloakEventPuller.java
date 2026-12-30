@@ -221,8 +221,8 @@ class KeycloakEventPuller implements DisposableBean {
      * Stores all events of a period, page by page.
      *
      * <p>Each page starts at the time of the last event of the page before instead of skipping a number of events:
-     * Keycloak deletes expired events meanwhile, which would shift all others and hide some. If a page holds nothing but one millisecond, it is read again in
-     * twice the size.
+     * Keycloak deletes expired events meanwhile, which would shift all others and hide some. If a page holds
+     * nothing but one millisecond, it is read again in twice the size.
      *
      * @return how many events were new
      */

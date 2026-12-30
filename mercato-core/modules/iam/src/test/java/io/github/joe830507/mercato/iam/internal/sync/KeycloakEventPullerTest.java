@@ -259,6 +259,7 @@ class KeycloakEventPullerTest {
         adminEvent("sync", "realm-1", "sync-user", "USER", "users/user-2");
         adminEvent("role", "realm-1", "admin-1", "REALM_ROLE", "roles/tmp");
         adminEvent("action", "realm-1", "admin-1", "REALM", "logout-all");
+        adminEvent("profile", "realm-1", "admin-1", "USER_PROFILE", "users/profile");
 
         puller.pull(ActorRealm.STAFF, KeycloakEventStream.ADMIN);
 
@@ -271,7 +272,9 @@ class KeycloakEventPullerTest {
                 Arrays.asList("SYSTEM", "SYSTEM", "SYSTEM", "account", "user-2", "users/user-2"),
                 Arrays.asList("admin-1", "KEYCLOAK_ADMIN", "mercato-staff", "keycloak_realm_role", "tmp", "roles/tmp"),
                 Arrays.asList("admin-1", "KEYCLOAK_ADMIN", "mercato-staff", "keycloak_realm", "mercato-staff",
-                        "logout-all"));
+                        "logout-all"),
+                Arrays.asList("admin-1", "KEYCLOAK_ADMIN", "mercato-staff", "keycloak_user_profile", "mercato-staff",
+                        "users/profile"));
         assertThat(auditLogs()).allSatisfy(row -> {
             assertThat(row.get("action")).isEqualTo("KEYCLOAK_ADMIN_CHANGE");
             assertThat(row.get("ip_address")).isEqualTo("192.0.2.2");

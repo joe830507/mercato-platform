@@ -659,7 +659,7 @@ P0 使用 Keycloak 頁面加後端 API，不做自製 SPA。Keycloak theme 只�
 | 管理事件，操作者是同步 client | `SYSTEM` | `SYSTEM` | `SYSTEM` | 見下 |
 | `AUDIT_EVENT_GAP` | `SYSTEM` | `SYSTEM` | `SYSTEM` | `keycloak_event_stream`／`<realm 名稱>:<USER 或 ADMIN>` |
 
-* **管理事件的對象**：`resourcePath` 含 `users/<id>` 時填 `account` 與該 ID。其他填 `keycloak_` 加小寫的 `resourceType`，ID 取路徑第二段；實測修改 realm 設定的事件沒有 `resourcePath`，改填 realm 名稱；路徑只有一段時（例如 `logout-all`）也填 realm 名稱。`metadata` 保留 `operationType` 與 `resourcePath`。
+* **管理事件的對象**：`resourcePath` 含 `users/<id>` 時填 `account` 與該 ID。其他填 `keycloak_` 加小寫的 `resourceType`，ID 取路徑第二段；實測修改 realm 設定的事件沒有 `resourcePath`，改填 realm 名稱；路徑只有一段時（例如 `logout-all`）也填 realm 名稱。修改使用者欄位設定（`USER_PROFILE`）的路徑是 `users/profile`，不是帳號，填 `keycloak_user_profile` 與 realm 名稱。`metadata` 保留 `operationType` 與 `resourcePath`。
 * **同步 client 的判斷**：比對 `authDetails.userId` 與它自己 Token 的 `sub`。因此開啟拉取時，兩個 realm 的同步 client Secret 也必填；少了它會把系統操作誤記成人，而且無法更正。這些事件也要保存，Secret 外洩時才看得到異常操作；對應的業務審計仍由管理服務寫入。
 * **`correlation_id`**：填 `kc_<事件 ID>`，`source_event_key` 填同一個值。缺口紀錄兩欄都填 `gap:<realm 名稱>:<USER 或 ADMIN>:<缺口起點毫秒>`，重做時不會重複。`trace_id` 為空。
 * **`metadata.realm`** 一律填拉取的 realm 名稱，操作者是 `SYSTEM` 時才查得到來源。

@@ -26,8 +26,8 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 /**
- * Changes users and reads events of one realm through the Keycloak Admin API. Tokens and Admin calls must use the same host name as
- * the issuer, or Keycloak rejects the token's audience.
+ * Changes users and reads events of one realm through the Keycloak Admin API. Tokens and Admin calls must
+ * use the same host name as the issuer, or Keycloak rejects the token's audience.
  */
 class KeycloakAdminClient {
 

@@ -35,6 +35,7 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 /** Pulls the events of a real Keycloak, most of them caused on its own login pages. */
 @Testcontainers
@@ -192,11 +193,18 @@ class KeycloakEventPullIntegrationTest {
         assertThat(KEYCLOAK.masterAdmin(STAFF, "PUT", "/users/" + userId, "{\"enabled\": false}").statusCode())
                 .isEqualTo(204);
         assertThat(KEYCLOAK.masterAdmin(STAFF, "PUT", "", "{\"displayName\": \"Test\"}").statusCode()).isEqualTo(204);
+        ObjectNode profile = (ObjectNode) JSON.readTree(
+                KEYCLOAK.masterAdmin(STAFF, "GET", "/users/profile", null).body());
+        profile.put("unmanagedAttributePolicy", "ADMIN_EDIT");
+        assertThat(KEYCLOAK.masterAdmin(STAFF, "PUT", "/users/profile", profile.toString()).statusCode())
+                .isEqualTo(200);
 
         await().atMost(PATIENCE).untilAsserted(() -> {
             assertThat(adminChanges("account", userId)).containsExactly(
                     "SYSTEM SYSTEM CREATE users/" + userId, "KEYCLOAK_ADMIN master UPDATE users/" + userId);
             assertThat(adminChanges("keycloak_realm", STAFF)).containsExactly("KEYCLOAK_ADMIN master UPDATE -");
+            assertThat(adminChanges("keycloak_user_profile", STAFF))
+                    .containsExactly("KEYCLOAK_ADMIN master UPDATE users/profile");
         });
     }
 
