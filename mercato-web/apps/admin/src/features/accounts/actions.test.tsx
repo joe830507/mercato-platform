@@ -285,6 +285,73 @@ describe('結果無法確認', () => {
     expect(requests).toHaveLength(1);
   });
 
+  it.each([
+    ['停用帳號', '確認停用', {}, { status: 'DISABLED' }, '目前狀態：已停用'],
+    ['重新啟用帳號', '確認啟用', { status: 'DISABLED' }, { status: 'ACTIVE' }, '目前狀態：使用中'],
+    ['停權帳號', '確認停權', { realmType: 'BUYER' }, { status: 'SUSPENDED' }, '目前狀態：已停權'],
+    ['解除停權', '確認解除停權', { realmType: 'BUYER', status: 'SUSPENDED' }, { status: 'ACTIVE' }, '目前狀態：使用中'],
+    ['移除 OPS_ADMIN', '確認移除', {}, { roleAssignments: [] }, '目前狀態：沒有 OPS_ADMIN 角色'],
+  ] as const)(
+    '%s斷線但其實已完成：直接顯示目前狀態',
+    async (button, confirm, before, after, message) => {
+      const { state, user } = await start(before as Partial<AccountDetail>);
+      const requests: string[] = [];
+      server.use(
+        http.post('*/api/v1/admin/iam/accounts/:accountId/*', ({ request }) => {
+          requests.push(request.url);
+          state.account = detail({ ...before, ...after } as Partial<AccountDetail>);
+          return HttpResponse.error();
+        }),
+      );
+
+      await openDialog(user, button);
+      await fillReason(user);
+      await user.click(screen.getByRole('button', { name: confirm }));
+
+      expect(await screen.findByRole('status')).toHaveTextContent(message);
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+      expect(screen.queryByText(/無法確認是否完成/)).not.toBeInTheDocument();
+      expect(requests).toHaveLength(1);
+    },
+  );
+
+  it('指派角色斷線但其實已完成：直接顯示目前狀態', async () => {
+    const { state, user } = await start();
+    server.use(http.get(ROLES, () => rolePage()));
+    const requests = capture('*/api/v1/admin/iam/accounts/:accountId/roles', () => {
+      state.account = detail({
+        roleAssignments: [assignment(), assignment('SUPER_ADMIN', SUPER_ROLE, '11')],
+      });
+      return HttpResponse.error();
+    });
+
+    const dialog = await openDialog(user, '指派角色');
+    await within(dialog).findByRole('option', { name: /SUPER_ADMIN/ });
+    await user.selectOptions(screen.getByRole('combobox', { name: '選擇角色' }), SUPER_ROLE);
+    await fillReason(user);
+    await user.click(screen.getByRole('button', { name: '確認指派' }));
+
+    expect(await screen.findByRole('status')).toHaveTextContent('目前狀態：已具有 SUPER_ADMIN 角色');
+    expect(requests).toHaveLength(1);
+  });
+
+  it('重讀失敗後手動重新載入，發現已完成也顯示目前狀態', async () => {
+    const { user } = await start();
+    capture(ACTION, () => HttpResponse.error());
+    server.use(http.get(DETAIL, () => problem(503, 'SERVICE_UNAVAILABLE')));
+
+    await openDialog(user, '停用帳號');
+    await fillReason(user);
+    await user.click(screen.getByRole('button', { name: '確認停用' }));
+    const reload = await screen.findByRole('button', { name: '重新載入' });
+
+    server.use(http.get(DETAIL, () => HttpResponse.json(detail({ status: 'DISABLED' }))));
+    await user.click(reload);
+
+    expect(await screen.findByRole('status')).toHaveTextContent('目前狀態：已停用');
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+
   it('重讀也失敗時，載入成功前不提供送出', async () => {
     const { user } = await start();
     capture(ACTION, () => new HttpResponse('<html>', { status: 504 }));

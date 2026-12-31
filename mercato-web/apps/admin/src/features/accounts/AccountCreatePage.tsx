@@ -6,7 +6,7 @@ import { Link, useNavigate } from 'react-router';
 import { pages } from '../../app/pages';
 import { useApi } from '../../api/context';
 import { useCurrentStaff } from '../../auth/currentStaff';
-import { ApiErrorAlert } from '../../shared/ApiErrorAlert';
+import { ApiErrorAlert, LoadErrorAlert } from '../../shared/ApiErrorAlert';
 import { reasonSchema } from '../../shared/reason';
 import { ReasonField } from '../../shared/ReasonField';
 import {
@@ -18,7 +18,6 @@ import {
   useStaffRoles,
   write,
 } from './api';
-import { LoadError } from './LoadError';
 import { failureMessage } from './messages';
 import { handOffSearchEmail } from './searchHandoff';
 import { displayNameError, emailError, reasonError } from './validation';
@@ -232,7 +231,7 @@ export function AccountCreatePage() {
             onBlur={() => blur('displayName', displayName)}
           />
           {roleQuery.isError && (
-            <LoadError
+            <LoadErrorAlert
               title="無法載入角色清單。"
               error={roleQuery.error}
               retrying={roleQuery.isFetching}

@@ -1,13 +1,19 @@
 import { Alert, Button, Group, Modal, NativeSelect, Stack, Text } from '@mantine/core';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { useId, useState, type FormEvent } from 'react';
+import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 
 import { useApi } from '../../api/context';
-import { ApiErrorAlert } from '../../shared/ApiErrorAlert';
+import { ApiErrorAlert, LoadErrorAlert } from '../../shared/ApiErrorAlert';
 import { reasonSchema } from '../../shared/reason';
 import { ReasonField } from '../../shared/ReasonField';
 import { isAvailable, performAction, type AccountAction, type ActionResult, type Can } from './actions';
-import { actionErrors, actionText, assignWarning, successMessage } from './actionText';
+import {
+  actionErrors,
+  actionText,
+  assignWarning,
+  completedState,
+  successMessage,
+} from './actionText';
 import {
   accountDetailKey,
   accountListsKey,
@@ -17,7 +23,6 @@ import {
   useStaffRoles,
   type AccountDetail,
 } from './api';
-import { LoadError } from './LoadError';
 import { failureMessage } from './messages';
 import { reasonError } from './validation';
 
@@ -39,8 +44,8 @@ export function ActionDialog({
   selfId: string | undefined;
   onClose: () => void;
   onDone: (message: string) => void;
-  /** 重新讀取帳號詳情；回傳是否成功。 */
-  reload: () => Promise<boolean>;
+  /** 重新讀取帳號詳情；失敗時回傳 `undefined`。 */
+  reload: () => Promise<AccountDetail | undefined>;
 }) {
   const api = useApi();
   const queryClient = useQueryClient();
@@ -56,11 +61,29 @@ export function ActionDialog({
   // 開啟時的文字固定下來，避免操作中資料更新而換掉標題。
   const [text] = useState(() => actionText(action, account));
 
-  async function verify() {
+  // 重讀途中可能已關閉對話框，這時不可關掉之後開的另一個。
+  const open = useRef(false);
+  useEffect(() => {
+    open.current = true;
+    return () => {
+      open.current = false;
+    };
+  }, []);
+
+  /** 重讀後若操作其實已完成，直接顯示目前狀態，不讓人以為失敗。 */
+  async function verify(roleId: string) {
     setReloading(true);
-    const ok = await reload();
+    const latest = await reload();
+    if (!open.current) {
+      return;
+    }
     setReloading(false);
-    setUnverified(!ok);
+    setUnverified(!latest);
+    const state = latest && completedState(action, latest, roleId);
+    if (state) {
+      void queryClient.invalidateQueries({ queryKey: accountListsKey });
+      onDone(state);
+    }
   }
 
   const mutation = useMutation({
@@ -70,13 +93,13 @@ export function ActionDialog({
       await applyResult(result);
       onDone(successMessage(action, account, result));
     },
-    onError: (error) => {
+    onError: (error, input) => {
       if (action.kind === 'revoke' && errorCode(error) === 'NOT_FOUND') {
         void reload();
         onDone('角色指派狀態已更新，已為你重新載入。');
       } else if (isUnconfirmed(error)) {
         setUnverified(true);
-        void verify();
+        void verify(input.roleId);
       } else if (STALE_CODES.includes(errorCode(error) ?? '')) {
         void reload();
       }
@@ -202,7 +225,7 @@ export function ActionDialog({
             <Alert color="yellow">
               <Stack align="flex-start" gap="xs">
                 <Text size="sm">無法重新載入最新狀態，載入成功後才能再次送出。</Text>
-                <Button variant="default" onClick={() => void verify()}>
+                <Button variant="default" onClick={() => void verify(roleId)}>
                   重新載入
                 </Button>
               </Stack>
@@ -251,7 +274,7 @@ function RoleSelect({
   return (
     <Stack gap="xs">
       {query.isError && (
-        <LoadError
+        <LoadErrorAlert
           title="無法載入角色清單。"
           error={query.error}
           retrying={query.isFetching}

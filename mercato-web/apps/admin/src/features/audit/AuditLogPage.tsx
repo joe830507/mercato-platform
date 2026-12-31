@@ -3,10 +3,10 @@ import { useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
 
 import { pages } from '../../app/pages';
+import { LoadErrorAlert } from '../../shared/ApiErrorAlert';
 import { ErrorPage } from '../../shared/ErrorPage';
 import { auditLogsKey, isDenied, useAuditLogs, type AuditApiError, type AuditFilter } from './api';
 import { AuditFilterForm } from './AuditFilterForm';
-import { AuditLoadError } from './AuditLoadError';
 import { AuditLogTable } from './AuditLogTable';
 
 export function AuditLogPage() {
@@ -56,7 +56,8 @@ export function AuditLogPage() {
         onClear={clearSearch}
       />
       {error && (
-        <AuditLoadError
+        <LoadErrorAlert
+          title="無法載入審計紀錄。"
           error={error}
           retrying={query.isFetching}
           onRetry={() =>

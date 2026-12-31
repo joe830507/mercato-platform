@@ -40,4 +40,9 @@ describe('路由與權限', () => {
     open('/accounts/new', ['iam:account:create']);
     expect(screen.getByText('你沒有權限檢視這個頁面。')).toBeInTheDocument();
   });
+
+  it('建立內部帳號需要讀取角色清單的權限', () => {
+    open('/accounts/new', ['iam:account:create', 'iam:role:manage']);
+    expect(screen.getByText('你沒有權限檢視這個頁面。')).toBeInTheDocument();
+  });
 });

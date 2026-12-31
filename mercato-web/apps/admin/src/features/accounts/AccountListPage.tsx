@@ -5,6 +5,7 @@ import { Link, useSearchParams } from 'react-router';
 
 import { pages } from '../../app/pages';
 import { useCurrentStaff } from '../../auth/currentStaff';
+import { LoadErrorAlert } from '../../shared/ApiErrorAlert';
 import { AccountSearchForm, type SearchValues } from './AccountSearchForm';
 import {
   accountListKey,
@@ -16,7 +17,6 @@ import {
   type RealmType,
 } from './api';
 import { maskEmail, realmLabels, statusLabels } from './format';
-import { LoadError } from './LoadError';
 import { clearSearchEmail, peekSearchEmail } from './searchHandoff';
 
 export function AccountListPage() {
@@ -108,7 +108,7 @@ function AccountList({ realmType }: { realmType: RealmType }) {
         </Stack>
       )}
       {listError && (
-        <LoadError
+        <LoadErrorAlert
           title="無法載入帳號清單。"
           error={listError}
           retrying={query.isFetching}
@@ -131,7 +131,7 @@ function AccountList({ realmType }: { realmType: RealmType }) {
       )}
       {!denied && accounts.length > 0 && <AccountTable accounts={accounts} />}
       {!denied && query.isFetchNextPageError && error && (
-        <LoadError
+        <LoadErrorAlert
           title="無法載入更多帳號。"
           error={error}
           retrying={query.isFetching}

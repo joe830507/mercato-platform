@@ -21,7 +21,7 @@ import { z } from 'zod';
 
 import { pages } from '../../app/pages';
 import { useCurrentStaff } from '../../auth/currentStaff';
-import { ApiErrorAlert } from '../../shared/ApiErrorAlert';
+import { ApiErrorAlert, LoadErrorAlert } from '../../shared/ApiErrorAlert';
 import { ApiError, errorMessage } from '../../shared/apiError';
 import { reasonSchema } from '../../shared/reason';
 import { ReasonField } from '../../shared/ReasonField';
@@ -33,7 +33,6 @@ import {
   type Permission,
   type Role,
 } from './api';
-import { LoadError } from './LoadError';
 
 export function RoleMatrixPage() {
   const current = useCurrentStaff();
@@ -72,7 +71,7 @@ export function RoleMatrixPage() {
         </Stack>
       )}
       {roles.isError && (
-        <LoadError
+        <LoadErrorAlert
           title="無法載入角色清單。"
           error={roles.error}
           retrying={roles.isFetching}
@@ -80,7 +79,7 @@ export function RoleMatrixPage() {
         />
       )}
       {(permissions.isError || permissionList?.length === 0) && (
-        <LoadError
+        <LoadErrorAlert
           title="無法載入權限清單。"
           error={permissions.error}
           retrying={permissions.isFetching}

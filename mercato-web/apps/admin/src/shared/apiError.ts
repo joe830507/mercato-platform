@@ -32,3 +32,30 @@ export function errorMessage(error: unknown): string {
   }
   return messages[error.code ?? ''] ?? '系統發生錯誤，請稍後再試。';
 }
+
+/** 共用訊息是為寫入操作寫的，或沒有涵蓋的情況，讀取改用這些文字。 */
+const readMessages: Record<string, string> = {
+  UNAUTHENTICATED: '登入已逾時，請重新登入。',
+  ACCOUNT_NOT_ACTIVE: '這個帳號目前無法使用，請聯絡管理員。',
+  INTERNAL_ERROR: '系統發生錯誤，請稍後再試。',
+  NETWORK: '連線中斷，請稍後再試。',
+};
+
+/** 讀取失敗的訊息；`overrides` 放各畫面的專屬文案。 */
+export function readErrorMessage(
+  error: unknown,
+  overrides: Record<string, string | undefined> = {},
+): string {
+  // 閘道的 `429` 不一定帶 `code`。
+  const code = !(error instanceof ApiError)
+    ? 'NETWORK'
+    : error.status === 429
+      ? 'RATE_LIMITED'
+      : (error.code ?? '');
+  return overrides[code] ?? readMessages[code] ?? messages[code] ?? '系統發生錯誤，請稍後再試。';
+}
+
+/** `400`、`401`、`403`、`404` 重試也不會成功。 */
+export function isRetryableRead(error: unknown): boolean {
+  return !(error instanceof ApiError && [400, 401, 403, 404].includes(error.status ?? 0));
+}
