@@ -6,7 +6,7 @@
 | --- | --- |
 | 已合併實作 | 商品交易寫入 Outbox，Relay 在單體內投遞 `mercato.product.changed`。Inbox 去重、商品版本比對、分類異動事件與墓碑、catalog／search V3、分類優先的分批重建、依 topic 的失敗計數、失敗清單與授權重送、積壓與索引延遲指標、搜尋耗時直方圖，後台分類與商品 API（建立、修改、上架、下架、封存）及其審計，後台 SKU 新增、修改、改價、啟用與停售（停用）API、改價次數與降幅分布，以及上下架與停售計數 `mercato_catalog_status_changes_total{action}`（含 `sku_deactivate`）。 |
 | 尚未實作 | P1 前台事件清除與 P0b OpenSearch。 |
-| 維運建議，待定案 | 下列告警數字、觀察窗口與解除條件供試跑。本機 Grafana 已載入試跑規則，以平日、促銷與批次作業流量校準，再由業務與值班負責人定案。 |
+| 已同意試跑 | 2026-12-31，owner 同意同步、搜尋、大量改價或下架三組採用下列試跑門檻。依壓力測試與平日、促銷及批次作業的實際流量校準後才定案。正式通知對象與促銷例外仍待上線前確認。 |
 
 實作入口見 [SearchService](../../mercato-core/modules/search/src/main/java/io/github/joe830507/mercato/search/internal/SearchService.java) 與 [OutboxRelay](../../mercato-core/libs/outbox-core/src/main/java/io/github/joe830507/mercato/libs/outbox/OutboxRelay.java)。新增能力與交接順序見[模組設計第 5、7、8、9、12 節](../design/catalog-search.md)。
 
@@ -22,19 +22,19 @@
 
 P0a 觀察 `mercato.catalog.events.v1` 的 Relay 與 PostgreSQL 寫入；商品以商品 ID、分類事件以分類 ID 分區。用 Grafana 對齊指標（Prometheus／Mimir）、Loki 錯誤日誌與 Tempo trace。個案以 `eventId`、分區鍵、`correlationId`、`traceparent` 查日誌與審計；避免將商品、SKU 或操作者 ID 當指標標籤。
 
-[本機規則](../../mercato-infra/local/grafana/catalog.yaml)每分鐘評估，寄到 Mailpit 的 `catalog@example.invalid`，尚未接正式通知。表內解除條件供人工結案；Grafana 條件消失或一般規則無資料會自行恢復。從 repo 根目錄執行 `python -B mercato-infra/local/grafana/test_catalog.py`（需 Docker）；修改同目錄 `catalog_rules.py` 後以 Python 執行該檔重新產生 YAML。
+[本機規則](../../mercato-infra/local/grafana/catalog.yaml)每分鐘評估，寄到 Mailpit 的 `catalog@example.invalid`，尚未接正式通知。表內通知對象僅供討論，解除條件供人工結案；Grafana 條件消失或一般規則無資料會自行恢復。從 repo 根目錄執行 `python -B mercato-infra/local/grafana/test_catalog.py`（需 Docker）；修改同目錄 `catalog_rules.py` 後以 Python 執行該檔重新產生 YAML。
 
 - OTLP 每 15 秒送累計值，Prometheus 選 `job="mercato-core"`、非空 `instance`。依 JVM 取窗末值減窗首前一分鐘內最後一筆，再跨實例加總；變小視為重置，採末值。新 JVM 以 `process_start_time_seconds` 判斷，首筆從零算。缺基準的舊實例取窗內最小值作基準；HTTP 狀態序列按需產生，窗首有 JVM 心跳時視首次出現為新序列。缺流、短命實例與匯出間隔可能造成計數誤差，請用審計與日誌核實。
 - `catalog-missing` 檢查最近 1 分鐘。全體無啟動時間，或仍有心跳的任一實例缺少下列常駐訊號、最新值為 NaN、無限或負數時進入等待。檢查範圍含兩個積壓 gauge、失敗計數、索引 5 秒桶、改價雙向、降幅總數與兩個相減桶、四種狀態。沒有搜尋流量時可無 HTTP 序列；單一 JVM 完全消失須另核部署副本數。
 - `catalog-missing` 首次評估異常時進入 pending，之後每分鐘評估一次，持續異常滿 2 分鐘才轉為 firing。等待期間若評估恢復正常即取消計時，短暫啟動缺流不通知。最新 NaN 不必等舊樣本退出缺流窗，從 Prometheus 收到 NaN 到 firing 通常約 2–3 分鐘；從資料庫斷線起算還要加上採樣過期及 OTLP 匯出時間。若完全停止送樣，最後一筆需先退出 1 分鐘查詢窗，從最後樣本到 firing 通常約 3–4 分鐘。實際收信另受通知分組等待（新群組 5 秒）與傳送延遲影響。
 - 本機隔離演練中，停止測試 PostgreSQL 後最後成功採樣超過 15 秒，JVM 兩個 gauge 回傳 NaN，Prometheus 查詢仍有序列且值為字串 `"NaN"`。Grafana 從正常轉為 firing；重啟該庫後核對新採樣、兩個值與告警恢復。值班先查 `Sampling the outbox backlog failed`、連線池及 OTLP，再查積壓，切勿把 NaN 當作零。
 
-| 訊號與量測方式 | 建議觸發條件 | 建議解除條件 |
+| 訊號與量測方式 | 試跑觸發條件 | 建議解除條件 |
 | --- | --- | --- |
 | 已有 `mercato_outbox_failed_total{topic}`。以失敗清單與消費者 ERROR 核實事件及分區 | 5 分鐘內新增 ≥ 1 筆即通知值班；查到 catalog 分區被擋即開同步事故 | 確認受影響事件已投遞、同鍵後續事件已前進，且 10 分鐘無新增失敗 |
 | 已有 `mercato_outbox_pending_events{topic}`、`mercato_outbox_oldest_pending_seconds{topic}`。每 5 秒按 topic 統計所有待處理事件（含退避中、被 `FAILED` 擋住的），快取採樣值；年齡自事件寫入 Outbox 起算，空佇列為 0；距最後成功採樣超過三個週期即為 NaN。每個實例回報同一份全表數字，跨實例取 `max`，不可加總 | 筆數 ≥ 100 持續 5 分鐘或最舊年齡 > 5 秒持續 2 分鐘先警示；年齡 > 30 秒持續 5 分鐘升級值班 | 筆數 < 100 且最舊年齡 ≤ 5 秒持續 10 分鐘，確認實際仍有成功投遞或佇列已清空 |
 | 已有 `mercato_search_index_delay_seconds`（直方圖，以 `_bucket` 增量按 `le` 加總計算 p95），自事件 `occurredAt` 量至索引寫入提交；重建、重複與過期事件不計，重送的舊事件會是很大的值 | 有樣本時，5 分鐘 p95 > 5 秒即警示；積壓上升且無新寫入樣本時按積壓告警處理 | 新事件寫入成功且 p95 ≤ 5 秒持續 10 分鐘；低流量時抽核最近事件的時間與版本 |
-| 搜尋路徑 `/api/v1/search/products` 的 HTTP 請求計數、5xx 比率（`http_server_requests_seconds_count` 的 `status=~"5.."` 增量占比）及耗時；直方圖 `http_server_requests_seconds_bucket` 只有這個路徑開啟，含 300 ms 邊界 | 建議每 5 分鐘至少 100 次請求時，5xx ≥ 1% 或 p95 ≥ 300 ms 連續兩窗警示；P0b 百萬 SKU 的驗收目標為 p95 < 300 ms | 同等流量連續兩窗低於觸發值，抽查受影響查詢可用 |
+| 搜尋路徑 `/api/v1/search/products` 的 HTTP 請求計數、5xx 比率（`http_server_requests_seconds_count` 的 `status=~"5.."` 增量占比）及耗時；直方圖 `http_server_requests_seconds_bucket` 只有這個路徑開啟，含 300 ms 邊界 | 每 5 分鐘至少 100 次請求時，5xx ≥ 1% 或 p95 ≥ 300 ms 連續兩窗警示；P0b 百萬 SKU 的驗收目標為 p95 < 300 ms | 同等流量連續兩窗低於觸發值，抽查受影響查詢可用 |
 
 **值班處置**
 
@@ -57,7 +57,7 @@ P0a 觀察 `mercato.catalog.events.v1` 的 Relay 與 PostgreSQL 寫入；商品�
 
 降幅直方圖有限桶上界依序為 0.1、0.3、0.499999、0.7、0.899999。每個實例用 `mercato_catalog_price_drop_ratio_count` 增量減 `_bucket{le="0.499999"}` 或 `_bucket{le="0.899999"}` 的增量，再加總，恰好 50% 與 90% 均納入。上界與目標間不足百萬分之一的降幅也可能計入，須回查原價與新價。
 
-| 監看項目 | 建議告警窗口與門檻 |
+| 監看項目 | 試跑告警窗口與門檻 |
 | --- | --- |
 | `mercato_catalog_price_changes_total{direction}`，調漲與調降合計，按方向查核 | 5 分鐘內改價 ≥ 50 次通知營運；核對是否為核准批次及其範圍 |
 | `mercato_catalog_price_drop_ratio`，按同一 SKU 的（舊價 − 新價）／舊價計算降幅分布 | 5 分鐘內降幅 ≥ 50% 達 5 次，或單次降幅 ≥ 90%，立即通知營運與值班 |
