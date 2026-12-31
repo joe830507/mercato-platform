@@ -70,7 +70,8 @@ public class IamSecurityConfiguration {
     private static final RequestMatcher BUYER_API = PathPatternRequestMatcher.withDefaults().matcher("/api/v1/**");
     private static final RequestMatcher PUBLIC_API = new OrRequestMatcher(
             PathPatternRequestMatcher.withDefaults().matcher(HttpMethod.GET, "/api/v1/products/**"),
-            PathPatternRequestMatcher.withDefaults().matcher(HttpMethod.GET, "/api/v1/search/**")
+            PathPatternRequestMatcher.withDefaults().matcher(HttpMethod.GET, "/api/v1/search/**"),
+            PathPatternRequestMatcher.withDefaults().matcher(HttpMethod.GET, "/api/v1/inventory/availability")
     );
 
     @Bean

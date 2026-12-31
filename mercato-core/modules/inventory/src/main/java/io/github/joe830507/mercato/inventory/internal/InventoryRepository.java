@@ -1,5 +1,7 @@
 package io.github.joe830507.mercato.inventory.internal;
 
+import static io.github.joe830507.mercato.inventory.internal.jooq.Tables.STOCK;
+
 import io.github.joe830507.mercato.inventory.api.ReservationLine;
 import io.github.joe830507.mercato.inventory.api.ReservationStatus;
 import io.github.joe830507.mercato.inventory.api.StockAdjustment;
@@ -7,6 +9,9 @@ import io.github.joe830507.mercato.inventory.api.StockLevel;
 import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
+import org.jooq.DSLContext;
+import org.jooq.impl.DSL;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
 
@@ -16,8 +21,11 @@ class InventoryRepository {
 
     private final JdbcClient jdbc;
 
-    InventoryRepository(JdbcClient jdbc) {
+    private final DSLContext dsl;
+
+    InventoryRepository(JdbcClient jdbc, DSLContext dsl) {
         this.jdbc = jdbc;
+        this.dsl = dsl;
     }
 
     /**
@@ -70,6 +78,15 @@ class InventoryRepository {
                         rs.getInt("available_qty"),
                         rs.getInt("reserved_qty")))
                 .optional();
+    }
+
+    /** One array parameter, so that the statement is the same for any number of SKUs. */
+    Set<String> findInStockSkuIds(String[] skuIds) {
+        return dsl.select(STOCK.SKU_ID)
+                .from(STOCK)
+                .where(STOCK.SKU_ID.eq(DSL.any(skuIds)))
+                .and(STOCK.AVAILABLE_QTY.gt(0))
+                .fetchSet(STOCK.SKU_ID);
     }
 
     /** Waits for a concurrent insert of the same checkout to finish; false means the row exists. */

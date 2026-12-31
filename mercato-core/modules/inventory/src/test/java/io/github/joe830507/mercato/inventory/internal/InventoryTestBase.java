@@ -23,6 +23,8 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import org.flywaydb.core.Flyway;
+import org.jooq.SQLDialect;
+import org.jooq.impl.DSL;
 import org.junit.jupiter.api.AfterEach;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.jdbc.support.JdbcTransactionManager;
@@ -59,7 +61,7 @@ abstract class InventoryTestBase {
     static final JdbcClient JDBC = JdbcClient.create(DATA_SOURCE);
 
     final InventoryService inventory = new InventoryService(
-            new InventoryRepository(JDBC), TRANSACTIONS, Clock.fixed(NOW, ZoneOffset.UTC));
+            new InventoryRepository(JDBC, DSL.using(DATA_SOURCE, SQLDialect.POSTGRES)), TRANSACTIONS, Clock.fixed(NOW, ZoneOffset.UTC));
 
     @AfterEach
     void invariantsHold() {
