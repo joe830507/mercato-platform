@@ -1,0 +1,49 @@
+2026-12-31 10:14:24.132 UTC [1101] LOG:  duration: 0.019 ms  plan:
+	Query Text: SELECT * FROM (
+	SELECT product_id, category_id, title, brand, primary_image_url, min_price_minor, max_price_minor,
+	       currency, active_sku_ids, listed_at, 0 AS rank
+	  FROM mercato_search.product_index
+	 WHERE visible
+	   AND brand_key = $1
+	) matches
+	 ORDER BY listed_at DESC, product_id
+	 LIMIT $2
+	Query Parameters: $1 = 'needle%end', $2 = '21'
+	Limit  (cost=0.27..8.29 rows=1 width=171) (actual time=0.014..0.015 rows=1.00 loops=1)
+	  Buffers: shared hit=3
+	  ->  Index Scan using idx_product_index_brand on product_index  (cost=0.27..8.29 rows=1 width=171) (actual time=0.013..0.013 rows=1.00 loops=1)
+	        Index Cond: (brand_key = 'needle%end'::text)
+	        Index Searches: 1
+	        Buffers: shared hit=3
+
+2026-12-31 10:14:24.158 UTC [1099] LOG:  duration: 0.070 ms  plan:
+	Query Text: SELECT * FROM (
+	SELECT product_id, category_id, title, brand, primary_image_url, min_price_minor, max_price_minor,
+	       currency, active_sku_ids, listed_at, CASE WHEN title_text = $1 THEN 3
+	            WHEN strpos(title_text, $2) > 0 AND strpos(title_text, $3) > 0 THEN 2
+	            WHEN strpos(base_text, $4) > 0 AND strpos(base_text, $5) > 0 THEN 1
+	            ELSE 0 END AS rank
+	  FROM mercato_search.product_index
+	 WHERE visible
+	   AND tokens @> CAST($6 AS text[]) AND strpos(search_text, $7) > 0
+	   AND tokens @> CAST($8 AS text[]) AND strpos(search_text, $9) > 0
+	OFFSET 0
+	) matches
+	 ORDER BY rank DESC, listed_at DESC, product_id
+	 LIMIT $10
+	Query Parameters: $1 = 'needle end', $2 = 'needle', $3 = 'end', $4 = 'needle', $5 = 'end', $6 = '{ne,ee,ed,dl,le}', $7 = 'needle', $8 = '{en,nd}', $9 = 'end', $10 = '21'
+	Limit  (cost=39.12..39.13 rows=1 width=171) (actual time=0.060..0.060 rows=7.00 loops=1)
+	  Buffers: shared hit=17
+	  ->  Sort  (cost=39.12..39.13 rows=1 width=171) (actual time=0.059..0.059 rows=7.00 loops=1)
+	        Sort Key: (CASE WHEN (product_index.title_text = 'needle end'::text) THEN 3 WHEN ((strpos(product_index.title_text, 'needle'::text) > 0) AND (strpos(product_index.title_text, 'end'::text) > 0)) THEN 2 WHEN ((strpos(product_index.base_text, 'needle'::text) > 0) AND (strpos(product_index.base_text, 'end'::text) > 0)) THEN 1 ELSE 0 END) DESC, product_index.listed_at DESC, product_index.product_id COLLATE "C"
+	        Sort Method: quicksort  Memory: 26kB
+	        Buffers: shared hit=17
+	        ->  Bitmap Heap Scan on product_index  (cost=35.07..39.11 rows=1 width=171) (actual time=0.032..0.035 rows=7.00 loops=1)
+	              Recheck Cond: ((tokens @> '{ne,ee,ed,dl,le}'::text[]) AND (tokens @> '{en,nd}'::text[]) AND visible)
+	              Filter: ((strpos(search_text, 'needle'::text) > 0) AND (strpos(search_text, 'end'::text) > 0))
+	              Heap Blocks: exact=2
+	              Buffers: shared hit=17
+	              ->  Bitmap Index Scan on idx_product_index_tokens_category  (cost=0.00..35.07 rows=1 width=0) (actual time=0.021..0.022 rows=7.00 loops=1)
+	                    Index Cond: ((tokens @> '{ne,ee,ed,dl,le}'::text[]) AND (tokens @> '{en,nd}'::text[]))
+	                    Index Searches: 1
+	                    Buffers: shared hit=15
