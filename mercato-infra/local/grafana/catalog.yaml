@@ -18,7 +18,7 @@ groups:
       - uid: catalog-missing
         title: Catalog missing
         condition: B
-        for: 0s
+        for: 2m
         noDataState: OK
         execErrState: Error
         labels: {severity: critical}

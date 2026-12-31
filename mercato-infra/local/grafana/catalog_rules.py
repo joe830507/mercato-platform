@@ -76,7 +76,7 @@ def search(latency, previous):
 
 
 def rules():
-    yield 'missing', 'Required catalog telemetry missing or invalid for a replica', missing(), '0s', 'critical'
+    yield 'missing', 'Required catalog telemetry missing or invalid for a replica', missing(), '2m', 'critical'
     yield 'failed', 'New catalog delivery failure in 5m', f'sum({delta(FAILED)}) >= bool 1', '0s', 'critical'
     yield 'pending', 'At least 100 pending events for 5m', f'max({valid(PENDING)}) >= bool 100', '5m', 'warning'
     for limit, duration, severity in [(5, '2m', 'warning'), (30, '5m', 'critical')]:

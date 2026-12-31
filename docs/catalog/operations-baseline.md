@@ -4,8 +4,8 @@
 
 | 狀態 | 值班可使用或部署前需補齊的能力 |
 | --- | --- |
-| 已合併實作 | 商品交易寫入 Outbox，Relay 在單體內投遞 `mercato.product.changed`。Inbox 去重、商品版本比對、分類異動事件與墓碑、catalog／search V3、分類優先的分批重建、依 topic 的失敗計數、失敗清單與授權重送、積壓與索引延遲指標、搜尋耗時直方圖，後台分類與商品 API（建立、修改、上架、下架、封存）及其審計，以及上下架計數 `mercato_catalog_status_changes_total{action}` 已有實作。 |
-| 已合併實作 | 後台 SKU 新增、修改、改價、啟用與停用 API、改價次數與降幅分布、`sku_deactivate`。P1 前台事件清除與 P0b OpenSearch 另有部署依賴。 |
+| 已合併實作 | 商品交易寫入 Outbox，Relay 在單體內投遞 `mercato.product.changed`。Inbox 去重、商品版本比對、分類異動事件與墓碑、catalog／search V3、分類優先的分批重建、依 topic 的失敗計數、失敗清單與授權重送、積壓與索引延遲指標、搜尋耗時直方圖，後台分類與商品 API（建立、修改、上架、下架、封存）及其審計，後台 SKU 新增、修改、改價、啟用與停售（停用）API、改價次數與降幅分布，以及上下架與停售計數 `mercato_catalog_status_changes_total{action}`（含 `sku_deactivate`）。 |
+| 尚未實作 | P1 前台事件清除與 P0b OpenSearch。 |
 | 維運建議，待定案 | 下列告警數字、觀察窗口與解除條件供試跑。本機 Grafana 已載入試跑規則，以平日、促銷與批次作業流量校準，再由業務與值班負責人定案。 |
 
 實作入口見 [SearchService](../../mercato-core/modules/search/src/main/java/io/github/joe830507/mercato/search/internal/SearchService.java) 與 [OutboxRelay](../../mercato-core/libs/outbox-core/src/main/java/io/github/joe830507/mercato/libs/outbox/OutboxRelay.java)。新增能力與交接順序見[模組設計第 5、7、8、9、12 節](../design/catalog-search.md)。
@@ -25,7 +25,8 @@ P0a 觀察 `mercato.catalog.events.v1` 的 Relay 與 PostgreSQL 寫入；商品�
 [本機規則](../../mercato-infra/local/grafana/catalog.yaml)每分鐘評估，寄到 Mailpit 的 `catalog@example.invalid`，尚未接正式通知。表內解除條件供人工結案；Grafana 條件消失或一般規則無資料會自行恢復。從 repo 根目錄執行 `python -B mercato-infra/local/grafana/test_catalog.py`（需 Docker）；修改同目錄 `catalog_rules.py` 後以 Python 執行該檔重新產生 YAML。
 
 - OTLP 每 15 秒送累計值，Prometheus 選 `job="mercato-core"`、非空 `instance`。依 JVM 取窗末值減窗首前一分鐘內最後一筆，再跨實例加總；變小視為重置，採末值。新 JVM 以 `process_start_time_seconds` 判斷，首筆從零算。缺基準的舊實例取窗內最小值作基準；HTTP 狀態序列按需產生，窗首有 JVM 心跳時視首次出現為新序列。缺流、短命實例與匯出間隔可能造成計數誤差，請用審計與日誌核實。
-- `catalog-missing` 檢查最近 1 分鐘。全體無啟動時間，或仍有心跳的任一實例缺少下列常駐訊號、最新值為 NaN、無限或負數即告警。檢查範圍含兩個積壓 gauge、失敗計數、索引 5 秒桶、改價雙向、降幅總數與兩個相減桶、四種狀態。沒有搜尋流量時可無 HTTP 序列；單一 JVM 完全消失須另核部署副本數。
+- `catalog-missing` 檢查最近 1 分鐘。全體無啟動時間，或仍有心跳的任一實例缺少下列常駐訊號、最新值為 NaN、無限或負數時進入等待。檢查範圍含兩個積壓 gauge、失敗計數、索引 5 秒桶、改價雙向、降幅總數與兩個相減桶、四種狀態。沒有搜尋流量時可無 HTTP 序列；單一 JVM 完全消失須另核部署副本數。
+- `catalog-missing` 首次評估異常時進入 pending，之後每分鐘評估一次，持續異常滿 2 分鐘才轉為 firing。等待期間若評估恢復正常即取消計時，短暫啟動缺流不通知。最新 NaN 不必等舊樣本退出缺流窗，從 Prometheus 收到 NaN 到 firing 通常約 2–3 分鐘；從資料庫斷線起算還要加上採樣過期及 OTLP 匯出時間。若完全停止送樣，最後一筆需先退出 1 分鐘查詢窗，從最後樣本到 firing 通常約 3–4 分鐘。實際收信另受通知分組等待（新群組 5 秒）與傳送延遲影響。
 - 本機隔離演練中，停止測試 PostgreSQL 後最後成功採樣超過 15 秒，JVM 兩個 gauge 回傳 NaN，Prometheus 查詢仍有序列且值為字串 `"NaN"`。Grafana 從正常轉為 firing；重啟該庫後核對新採樣、兩個值與告警恢復。值班先查 `Sampling the outbox backlog failed`、連線池及 OTLP，再查積壓，切勿把 NaN 當作零。
 
 | 訊號與量測方式 | 建議觸發條件 | 建議解除條件 |

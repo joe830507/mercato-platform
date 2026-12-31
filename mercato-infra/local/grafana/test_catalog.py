@@ -8,6 +8,9 @@ from catalog_rules import DROP, INDEX, OUTPUT, PRICE, REQUEST, STATUS, render, r
 assert OUTPUT.read_text(encoding='utf-8') == render(), 'Run catalog_rules.py'
 expressions = {uid: expr for uid, _, expr, _, _ in rules()}
 assert len(expressions) == 13
+assert {uid: duration for uid, _, _, duration, _ in rules() if duration != '0s'} == {
+    'missing': '2m', 'pending': '5m', 'age-warning': '2m', 'age-critical': '5m',
+}
 cases = []
 topic = dict(topic='mercato.catalog.events.v1')
 path = dict(uri='/api/v1/search/products')
