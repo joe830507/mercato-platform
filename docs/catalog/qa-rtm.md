@@ -1,6 +1,20 @@
 # 商品目錄與搜尋需求追蹤矩陣
 
-本表逐條對應 [PRD／SRS §三、四及 §7.1](prd-srs.md) 與[驗收計畫](qa-test-plan.md)。基準 `17f1718`，10/10 條功能需求、5/5 條非功能需求均已配置案例；**15/15 為規劃覆蓋，所有案例尚未實測**。後續階段子條件按表內標示執行。
+本表逐條對應 [PRD／SRS §三、四及 §7.1](prd-srs.md) 與[驗收計畫](qa-test-plan.md)。原計畫基準 `17f1718`，10 條功能與 5 條非功能需求均已配置案例。
+
+## 2026-12-31 後端驗收
+
+[632170d 逐案結果、測試名稱與證據](../qa/catalog-632170d/README.md)｜[main CI](https://github.com/joe830507/mercato-platform/actions/runs/52943254487/job/163914623862)。結果只計當期後端子條件。
+
+| 案例 | 判定 | 適用範圍與待驗項目 |
+|---|---|---|
+| CAT-QA-01～20 | 通過 | FR-001～010、NFR-001、002、004 的當期 API、交易、資料與架構檢核。05 畫面換算、舊單及新結帳，08～10 圖片、庫存及篩選畫面，13 購物車與結帳，16 衝突 UI，19 購物車與訂單，20 頁面權限均未到階段。 |
+| CAT-QA-21、22、24 | 未到階段 | HTML 快取與清除、NFR-003 百萬 SKU 與 OpenSearch、後續媒體、審核、促銷和賣家功能。 |
+| CAT-QA-23 | 失敗 | FR-008 的重試、阻塞、授權重送及收斂通過。NFR-005 指標與告警演練見[紀錄](../qa/catalog-632170d/alerts.md)。以下兩項獨立失敗。 |
+| CAT-NFR-005 事件追蹤 | 失敗 | Outbox 7/7 缺 traceparent，改價 correlationId `29127716-4195-43ab-a948-48187c384e80` 可對應審計與 Tempo。Relay 失敗與重試缺原事件關聯欄位。Kafka 消費端接續追蹤未到階段。 |
+| CAT-NFR-005 Loki | 失敗 | 已知日誌匯出缺口。相同 OTLP 端點的 qa-canary 控制訊息可見，mercato-core 查無紀錄。stdout、Tempo、Prometheus 各自列證。 |
+
+## 需求對照
 
 來源欄的「設計」指[系統分析與設計](../design/catalog-search.md)，「ADR」指[ADR-0011](../adr/ADR-0011-product-aggregate-boundary.md)，「API」指[OpenAPI](../api/catalog-search-openapi.yaml)，「DB」指[資料庫設計](db-schema.md)，「UI」指[前後台規格](ui-spec.md)，「平台」指[mercato.md](../mercato.md)。每列另以同編號的 PRD 條文為依據。
 
