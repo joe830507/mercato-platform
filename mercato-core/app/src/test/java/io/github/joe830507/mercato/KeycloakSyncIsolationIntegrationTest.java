@@ -53,7 +53,7 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
                 "mercato.iam.event-pull.staff-client-secret=test-only",
                 "management.otlp.metrics.export.enabled=false",
                 "management.tracing.export.otlp.enabled=false",
-                "management.opentelemetry.logging.export.otlp.enabled=false"
+                "management.logging.export.otlp.enabled=false"
         }
 )
 // Stops the worker with the containers; a cached context would keep polling a database that is gone.

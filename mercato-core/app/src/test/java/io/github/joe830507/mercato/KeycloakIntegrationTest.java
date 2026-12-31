@@ -36,7 +36,7 @@ import tools.jackson.databind.json.JsonMapper;
                 "mercato.outbox.relay-scheduling-enabled=false",
                 "management.otlp.metrics.export.enabled=false",
                 "management.tracing.export.otlp.enabled=false",
-                "management.opentelemetry.logging.export.otlp.enabled=false",
+                "management.logging.export.otlp.enabled=false",
                 "mercato.security.authorization-source=database"
         }
 )
@@ -132,7 +132,7 @@ class KeycloakIntegrationTest {
                         "--mercato.outbox.relay-scheduling-enabled=false",
                         "--management.otlp.metrics.export.enabled=false",
                         "--management.tracing.export.otlp.enabled=false",
-                        "--management.opentelemetry.logging.export.otlp.enabled=false"
+                        "--management.logging.export.otlp.enabled=false"
                 );
         assertThat(MercatoApplication.ranOneOffCommand(context)).isTrue();
         assertThat(SpringApplication.exit(context)).isZero();

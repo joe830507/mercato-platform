@@ -104,6 +104,36 @@ docker compose -f mercato-infra/local/compose.yaml down
 
 ```
 
+## Application logs in Loki
+
+`mercato-core` sends its `INFO`, `WARN` and `ERROR` log events over OTLP to
+`MERCATO_OTLP_LOGS_ENDPOINT` (default `http://localhost:4318/v1/logs`); console output
+is unchanged. Turn the export off with `MANAGEMENT_LOGGING_EXPORT_OTLP_ENABLED=false`.
+
+In Grafana, open **Explore**, choose the **Loki** data source and query:
+
+```logql
+{service_name="mercato-core"}
+{service_name="mercato-core"} | severity_text="ERROR"
+{service_name="mercato-core"} | correlation_id="<value of the X-Correlation-Id header>"
+{service_name="mercato-core"} |= "Outbox event" | logger_name=~".*OutboxRelay"
+```
+
+Fields other than `service_name` are structured metadata: `severity_text`, `logger_name`,
+`thread_name`, `trace_id`, `span_id`, `correlation_id`, `exception_type`, `exception_message`
+and `exception_stacktrace`. Expand a log line to see them.
+
+A line's `trace_id` can be looked up in the **Tempo** data source only if that trace was
+sampled. Spring Boot samples 10% of traces by default; set
+`MANAGEMENT_TRACING_SAMPLING_PROBABILITY=1.0` to keep all of them while investigating locally.
+
+Export never waits on the calling thread. Records queue in memory (2048 at most, set by
+`management.opentelemetry.logging.export.max-queue-size`) and are dropped while the queue is
+full, so lines written during a long outage are missing from Loki; the console still has them.
+The same holds for lines written before the application context has built the OpenTelemetry SDK
+and after it has closed it. Passwords, tokens, cookies, e-mail addresses and database row values
+are masked by pattern matching before export, which cannot recognize every secret: do not log them.
+
 ## Health Verification
 
 ```bash

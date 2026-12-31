@@ -104,7 +104,7 @@ import tools.jackson.databind.ObjectMapper;
                 "mercato.outbox.relay-scheduling-enabled=false",
                 "management.otlp.metrics.export.enabled=false",
                 "management.tracing.export.otlp.enabled=false",
-                "management.opentelemetry.logging.export.otlp.enabled=false",
+                "management.logging.export.otlp.enabled=false",
                 "mercato.security.buyer.issuer-uri=" + IamSecurityAndAuditIntegrationTest.BUYER_ISSUER,
                 "mercato.security.buyer.expected-audience=" + IamSecurityAndAuditIntegrationTest.BUYER_AUDIENCE,
                 "mercato.security.staff.issuer-uri=" + IamSecurityAndAuditIntegrationTest.STAFF_ISSUER,
