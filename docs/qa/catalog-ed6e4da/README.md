@@ -56,7 +56,7 @@
 | 6 | 11:22:07.404 | POST {productId}/skus/{skuId}/price | 200 | bd363dc8-7f3d-425f-ae3c-e463416471aa | 01a2cbd5-f8a0-7000-9fdd-f8dca9b7ff53 | 00-30350994b0654561aee8d2dee6d9a0cb-1762e5cb4e1f31b1-01 | 902f95dd7d9d66fc |
 | 7 | 11:22:07.437 | POST {productId}/skus/{skuId}/deactivate | 200 | b635a9a9-092e-4928-b1ad-757e49e49f4f | 01a2cbd5-f8c2-7000-b32b-92c01a7a222d | 00-a8592eb074c5bdc0289e6aa936e11b60-f84a0c63d1577c2f-03 | 73fa7775ff984881 |
 | 8 | 11:22:07.461 | POST {productId}/skus/{skuId}/activate | 200 | bd077433-f6bf-4aa3-b97d-109729960e36 | 01a2cbd5-f8de-7000-8b8a-72e257cbcc19 | 00-b44d037d6ab148b3918ba1f5ed314597-ef13f143f3251a42-01 | cf367fec1f523578 |
-| 9 | 11:22:07.508 | POST {productId}/unpublish | 200 | e2c688e9-8ae2-4af4-9470-b904b6767d74 | 01a2cbd5-f90c-7000-90c-c1bb694c8bdf | 00-20342bdf2908db44f9fbd4731adf3dc1-44ec408b3ac4063d-03 | 1c6b1ddaad905b0f |
+| 9 | 11:22:07.508 | POST {productId}/unpublish | 200 | e2c688e9-8ae2-4af4-9470-b904b6767d74 | 01a2cbd5-f90c-7000-b90c-c1bb694c8bdf | 00-20342bdf2908db44f9fbd4731adf3dc1-44ec408b3ac4063d-03 | 1c6b1ddaad905b0f |
 | 10 | 11:22:07.543 | POST {productId}/archive | 200 | cc7c1a2f-a0ce-43b5-bf4e-c9fb20f880ef | 01a2cbd5-f92d-7000-815e-a12fe2132766 | 00-c1955f0ae5bb4f9d9665ca461db5df51-231370e1323669bc-01 | 0cb9eec20e104189 |
 
 ### ② 無請求脈絡通過

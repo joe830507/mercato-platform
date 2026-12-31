@@ -121,7 +121,9 @@ In Grafana, open **Explore**, choose the **Loki** data source and query:
 
 Fields other than `service_name` are structured metadata: `severity_text`, `logger_name`,
 `thread_name`, `trace_id`, `span_id`, `correlation_id`, `exception_type`, `exception_message`
-and `exception_stacktrace`. Expand a log line to see them.
+and `exception_stacktrace`. Expand a log line to see them. `| correlation_id="<id>"` only
+matches HTTP request logs; scheduled threads (such as `OutboxRelay`) include `correlation_id`
+in the log message body, so query them with `|= "<id>"`.
 
 A line's `trace_id` can be looked up in the **Tempo** data source only if that trace was
 sampled. Spring Boot samples 10% of traces by default; set
