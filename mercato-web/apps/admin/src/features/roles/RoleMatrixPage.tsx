@@ -43,6 +43,8 @@ export function RoleMatrixPage() {
   const roleList = isDenied(roles.error) ? undefined : roles.data;
   const permissionList = isDenied(permissions.error) ? undefined : permissions.data;
   const { notice } = (location.state ?? {}) as { notice?: string };
+  /** 開始編輯後收掉該次導覽帶來的訊息。 */
+  const [dismissed, setDismissed] = useState<string>();
 
   if (current.status !== 'ready') {
     return null;
@@ -58,7 +60,7 @@ export function RoleMatrixPage() {
           </Button>
         )}
       </Group>
-      {notice && (
+      {notice && dismissed !== location.key && (
         <Alert color="green" role="status">
           {notice}
         </Alert>
@@ -91,6 +93,7 @@ export function RoleMatrixPage() {
           roles={roleList}
           permissions={permissionList}
           reloading={roles.isFetching || permissions.isFetching}
+          onEdit={() => setDismissed(location.key)}
         />
       )}
     </Stack>
@@ -101,10 +104,12 @@ function Matrix({
   roles,
   permissions,
   reloading,
+  onEdit,
 }: {
   roles: Role[];
   permissions: Permission[];
   reloading: boolean;
+  onEdit: () => void;
 }) {
   const [searchParams, setSearchParams] = useSearchParams();
   // 沒指定角色時固定第一次挑到的那個，重讀後清單順序改變也不換掉編輯中的角色。
@@ -133,6 +138,7 @@ function Matrix({
         )}
         permissions={permissions}
         reloading={reloading}
+        onEdit={onEdit}
       />
     </Stack>
   );
@@ -166,11 +172,13 @@ function RoleEditor({
   references,
   permissions,
   reloading,
+  onEdit,
 }: {
   role: Role;
   references: Role[];
   permissions: Permission[];
   reloading: boolean;
+  onEdit: () => void;
 }) {
   const current = useCurrentStaff();
   const mutation = useReplacePermissions(role.roleId);
@@ -269,7 +277,7 @@ function RoleEditor({
   const errorCode = (mutation.error as Partial<ApiError> | null)?.code ?? '';
 
   return (
-    <form onSubmit={submit} noValidate>
+    <form onSubmit={submit} onChange={onEdit} noValidate>
       <Stack>
         <Table.ScrollContainer minWidth={520}>
           <Table withTableBorder withColumnBorders>

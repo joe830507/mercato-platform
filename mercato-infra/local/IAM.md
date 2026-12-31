@@ -69,9 +69,8 @@ This command does not manage containers or volumes. Run launcher tests with
 ### First admin sign-in
 
 The admin frontend lives in [mercato-web](../../mercato-web/README.md), which
-lists its Node.js and pnpm requirements. Sign-in, the admin layout, the account
-list and detail views, the role permission matrix and role creation are
-available. Pages that are not built yet say so on screen.
+lists its Node.js and pnpm requirements. It covers sign-in, account management,
+role permissions and the audit log.
 
 1. With the backend healthy, start the admin frontend in another terminal and
    open http://localhost:5173 (not 127.0.0.1). It takes you to the Keycloak

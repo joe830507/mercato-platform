@@ -2,7 +2,7 @@ import { onlineManager } from '@tanstack/react-query';
 import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { FakeCurrentStaffProvider } from '../../test/FakeCurrentStaffProvider';
 import { fakeStaff } from '../../test/fakeStaff';
@@ -108,7 +108,38 @@ function reconnect() {
   });
 }
 
+/** 讓寫入的 30 秒上限改由測試觸發。 */
+function controlTimeout() {
+  const controller = new AbortController();
+  const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(controller.signal);
+  return {
+    timeout,
+    expire: () => act(() => controller.abort(new DOMException('timeout', 'TimeoutError'))),
+  };
+}
+
+const never = () => new Promise<Response>(() => {});
+
 describe('角色權限矩陣', () => {
+  it('儲存超過 30 秒視為無法確認：重新載入、保留原因、不重送', async () => {
+    const state = serve();
+    const bodies = captureWrite('put', REPLACE, never);
+    const { timeout, expire } = controlTimeout();
+    const user = open();
+    await editAndSave(user);
+    await waitFor(() => expect(bodies).toHaveLength(1));
+    expect(timeout).toHaveBeenCalledWith(30_000);
+    const reads = state.reads;
+
+    expire();
+
+    expect(await screen.findByText('連線中斷，無法確認是否完成。')).toBeInTheDocument();
+    await waitFor(() => expect(state.reads).toBeGreaterThan(reads));
+    expect(reasonInput()).toHaveValue('出貨需要權限');
+    expect(box('OPS_ADMIN order:ship')).toBeChecked();
+    expect(bodies).toHaveLength(1);
+  });
+
   it('讀完所有分頁；保留權限與系統角色不可勾選', async () => {
     server.use(
       http.get(ROLES, ({ request }) =>
@@ -332,6 +363,9 @@ describe('新增角色', () => {
 
     expect(await screen.findByText('角色已建立。')).toBeInTheDocument();
     expect(await screen.findByRole('checkbox', { name: 'PACKER order:ship' })).toBeChecked();
+    // 開始編輯後收掉建立成功的訊息。
+    await user.click(box('PACKER order:read'));
+    expect(screen.queryByText('角色已建立。')).not.toBeInTheDocument();
     expect(bodies).toEqual([
       {
         roleCode: 'PACKER',
@@ -355,6 +389,34 @@ describe('新增角色', () => {
 
     expect(await screen.findByText(message)).toBeInTheDocument();
     expect(screen.getByRole('textbox', { name: '角色代碼' })).toHaveValue('PACKER');
+    expect(box('order:ship')).toBeChecked();
+    expect(bodies).toHaveLength(1);
+  });
+
+  it('建立超過 30 秒視為無法確認：重新載入、保留表單、不重送', async () => {
+    let reads = 0;
+    server.use(
+      http.get(PERMISSIONS, () => {
+        reads += 1;
+        return page(permissions);
+      }),
+    );
+    const bodies = captureWrite('post', ROLES, never);
+    const { timeout, expire } = controlTimeout();
+    const user = open('/roles/new');
+    await fill(user);
+    await user.click(submit());
+    await waitFor(() => expect(bodies).toHaveLength(1));
+    expect(timeout).toHaveBeenCalledWith(30_000);
+    expect(reads).toBe(1);
+
+    expire();
+
+    expect(
+      await screen.findByText('連線中斷，無法確認角色是否已建立。請先回角色清單查看。'),
+    ).toBeInTheDocument();
+    await waitFor(() => expect(reads).toBe(2));
+    expect(screen.getByRole('textbox', { name: '原因' })).toHaveValue('新增包裝角色');
     expect(box('order:ship')).toBeChecked();
     expect(bodies).toHaveLength(1);
   });

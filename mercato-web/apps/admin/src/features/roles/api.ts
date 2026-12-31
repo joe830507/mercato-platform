@@ -55,6 +55,9 @@ async function readAll<T>(read: (cursor: string | undefined) => Promise<Page<T>>
   return items;
 }
 
+/** 寫入請求逾時後與斷線相同：無法確認是否完成，不自動重送（ADR-0013）。 */
+const WRITE_TIMEOUT_MS = 30_000;
+
 const rolesKey = ['roles', 'list'];
 
 export function useRoles() {
@@ -89,6 +92,7 @@ export function useReplacePermissions(roleId: string) {
         api.PUT('/api/v1/admin/iam/roles/{roleId}/permissions', {
           params: { path: { roleId } },
           body,
+          signal: AbortSignal.timeout(WRITE_TIMEOUT_MS),
         }),
       ),
     onSuccess: (role) =>
@@ -104,7 +108,12 @@ export function useCreateRole() {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (body: CreateRoleRequest) =>
-      unwrap(api.POST('/api/v1/admin/iam/roles', { body })),
+      unwrap(
+        api.POST('/api/v1/admin/iam/roles', {
+          body,
+          signal: AbortSignal.timeout(WRITE_TIMEOUT_MS),
+        }),
+      ),
     onSuccess: (role) =>
       queryClient.setQueryData<Role[]>(rolesKey, (roles) => roles && [...roles, role]),
     onSettled: () => void queryClient.invalidateQueries({ queryKey: ['roles'] }),
