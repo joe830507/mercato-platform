@@ -100,6 +100,24 @@ public class OutboxAutoConfiguration {
 
     @Bean
     @ConditionalOnMissingBean
+    public OutboxBacklogMetrics outboxBacklogMetrics(
+            NamedParameterJdbcTemplate jdbcTemplate,
+            ObjectProvider<Clock> clockProvider,
+            ObjectProvider<MeterRegistry> meterRegistryProvider,
+            ObjectProvider<InProcessEventPublisher> publisherProvider,
+            OutboxProperties properties
+    ) {
+        return new OutboxBacklogMetrics(
+                jdbcTemplate,
+                clockProvider.getIfAvailable(Clock::systemUTC),
+                meterRegistryProvider.getIfAvailable(SimpleMeterRegistry::new),
+                publisherProvider,
+                properties
+        );
+    }
+
+    @Bean
+    @ConditionalOnMissingBean
     public OutboxReplayService outboxReplayService(
             NamedParameterJdbcTemplate jdbcTemplate,
             PlatformTransactionManager transactionManager,

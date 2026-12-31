@@ -23,6 +23,7 @@ public class OutboxProperties {
     private Duration leaseDuration = Duration.ofSeconds(30);
     private Duration idleRecheckDelay = Duration.ofMillis(200);
     private Duration reconcileInterval = Duration.ofMinutes(5);
+    private Duration metricsSampleInterval = Duration.ofSeconds(5);
 
     public String getSchema() {
         return schema;
@@ -142,5 +143,16 @@ public class OutboxProperties {
             throw new IllegalArgumentException("reconcileInterval must be positive");
         }
         this.reconcileInterval = reconcileInterval;
+    }
+
+    public Duration getMetricsSampleInterval() {
+        return metricsSampleInterval;
+    }
+
+    public void setMetricsSampleInterval(Duration metricsSampleInterval) {
+        if (metricsSampleInterval == null || metricsSampleInterval.isNegative() || metricsSampleInterval.isZero()) {
+            throw new IllegalArgumentException("metricsSampleInterval must be positive");
+        }
+        this.metricsSampleInterval = metricsSampleInterval;
     }
 }

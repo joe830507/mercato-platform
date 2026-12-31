@@ -1,5 +1,8 @@
 # Defaults for every test in this module; the main application.yml still applies.
 mercato:
+  outbox:
+    # One sample at startup only: cached contexts would log warnings once their database has stopped
+    metrics-sample-interval: 1d
   iam:
     audit:
       # Spring caches the contexts of finished test classes, whose database is already stopped. A purge there

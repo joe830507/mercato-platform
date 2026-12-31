@@ -49,6 +49,8 @@ mercato:
     batch-size: 50
     relay-scheduling-enabled: ${MERCATO_OUTBOX_RELAY_ENABLED:true}
     poll-interval: 500ms
+    # How often the backlog gauges (mercato_outbox_pending_events, ..._oldest_pending_seconds) query the database
+    metrics-sample-interval: 5s
     # Partition claim lease duration (computed from injected Clock)
     lease-duration: 30s
   iam:
@@ -146,3 +148,5 @@ management:
         url: ${MERCATO_OTLP_METRICS_ENDPOINT:http://localhost:4318/v1/metrics}
         step: 15s
         aggregation-temporality: cumulative
+        # So that timers are named ..._seconds in Prometheus, as the runbooks write them
+        base-time-unit: seconds

@@ -29,12 +29,15 @@ class CategoryIndexer implements EventConsumer {
     private final CategoryIndexRepository repository;
     private final InboxGuard inbox;
     private final ObjectMapper objectMapper;
+    private final IndexDelayMetrics delay;
 
     CategoryIndexer(
             CategoryIndexRepository repository,
             InboxGuard inbox,
             ObjectMapper objectMapper,
-            InProcessEventPublisher events) {
+            InProcessEventPublisher events,
+            IndexDelayMetrics delay) {
+        this.delay = delay;
         this.repository = repository;
         this.inbox = inbox;
         this.objectMapper = objectMapper;
@@ -48,7 +51,10 @@ class CategoryIndexer implements EventConsumer {
         }
         inbox.executeOnce(CONSUMER_GROUP, event, () -> {
             CategorySnapshot category = readCategory(event);
-            repository.upsertIfNewer(category.categoryId(), category.version(), category.name(), category.deleted());
+            if (repository.upsertIfNewer(
+                    category.categoryId(), category.version(), category.name(), category.deleted())) {
+                delay.recordOnCommit(event.occurredAt());
+            }
         });
     }
 

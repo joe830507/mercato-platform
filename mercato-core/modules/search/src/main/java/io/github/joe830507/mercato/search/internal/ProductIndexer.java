@@ -29,12 +29,15 @@ class ProductIndexer implements EventConsumer {
     private final ProductIndexRepository repository;
     private final InboxGuard inbox;
     private final ObjectMapper objectMapper;
+    private final IndexDelayMetrics delay;
 
     ProductIndexer(
             ProductIndexRepository repository,
             InboxGuard inbox,
             ObjectMapper objectMapper,
-            InProcessEventPublisher events) {
+            InProcessEventPublisher events,
+            IndexDelayMetrics delay) {
+        this.delay = delay;
         this.repository = repository;
         this.inbox = inbox;
         this.objectMapper = objectMapper;
@@ -46,7 +49,11 @@ class ProductIndexer implements EventConsumer {
         if (!CatalogEvents.PRODUCT_CHANGED.equals(event.eventType())) {
             return; // other catalog events are none of this module's business
         }
-        inbox.executeOnce(CONSUMER_GROUP, event, () -> repository.upsertIfNewer(readProduct(event)));
+        inbox.executeOnce(CONSUMER_GROUP, event, () -> {
+            if (repository.upsertIfNewer(readProduct(event))) {
+                delay.recordOnCommit(event.occurredAt());
+            }
+        });
     }
 
     /**
