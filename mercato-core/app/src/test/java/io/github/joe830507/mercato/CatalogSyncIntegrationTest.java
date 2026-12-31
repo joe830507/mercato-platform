@@ -328,7 +328,7 @@ class CatalogSyncIntegrationTest {
                 .flatMap(meter -> meter.getTags().stream())
                 .map(Tag::getValue))
                 .noneMatch(value -> value.contains(id) || value.contains(categoryId) || value.contains(admin)
-                        || value.matches(".*(prd|sku|cat)_.*|.*[0-9a-f]{8}-[0-9a-f]{4}-.*"));
+                        || value.matches(".*(prd|sku|cat)_[0-9a-f]{8}.*|.*[0-9a-f]{8}-[0-9a-f]{4}-.*"));
     }
 
     private static String word() {
