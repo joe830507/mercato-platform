@@ -141,6 +141,6 @@ class KeycloakStaffUsersTest {
         security.setStaff(new RealmProperties(
                 "http://localhost:" + server.getAddress().getPort() + "/realms/mercato-staff", "mercato-staff"));
         return new KeycloakStaffUsers(JsonMapper.builder().build(), security,
-                new KeycloakSyncProperties(false, "mercato-iam-sync", null, secret, Duration.ofMillis(500)));
+                new KeycloakSyncProperties(false, "mercato-iam-sync", null, secret, Duration.ofMillis(500), null));
     }
 }

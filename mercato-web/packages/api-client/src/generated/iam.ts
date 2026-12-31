@@ -193,7 +193,7 @@ export interface paths {
         put?: never;
         /**
          * 開立員工帳號
-         * @description 建立帳號並指派角色，再由背景工作啟用 Keycloak 帳號並寄出設定信。不產生臨時密碼；設定連結 12 小時內有效，由本人設定密碼並綁定 TOTP。
+         * @description 建立帳號並指派角色，再由背景工作啟用 Keycloak 帳號並寄出設定信。不產生臨時密碼；設定連結 1 小時內有效，由本人設定密碼並綁定 TOTP。
          *
          *     * Email 是自然鍵。回應遺失後重送會得到 `409 ACCOUNT_ALREADY_EXISTS`，請改用 Email 查詢確認。
          *     * Keycloak 無法使用時回 `503`，不寫入任何資料，可以重試。

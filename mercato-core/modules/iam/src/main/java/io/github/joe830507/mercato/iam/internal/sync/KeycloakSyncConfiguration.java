@@ -44,6 +44,7 @@ class KeycloakSyncConfiguration {
                                 properties.clientId(), properties.staffClientSecret())
                 ),
                 properties.pollInterval(),
+                properties.staffSetupRedirectUri(),
                 clock,
                 meterRegistry
         );

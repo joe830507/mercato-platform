@@ -24,6 +24,8 @@ the frontend.
    docker compose ps
    ```
 
+   To receive mail, such as setup links, also start Mailpit: `docker compose up -d --wait mailpit`.
+
 2. Build the executable application once and after backend changes. In PowerShell
    use `.\mvnw.cmd -DskipTests package` for the second command.
 
@@ -51,6 +53,8 @@ as needed in the launcher's process environment. Compose .env is not read.
 Use private process settings for credentials. Never put them in shell history or files.
 Use a clean shell without endpoint overrides. Only decimal ports 1 through 65535
 are accepted. Keep localhost mapped exclusively to loopback.
+If you change the Keycloak port, also set VITE_OIDC_AUTHORITY for the admin frontend to the staff
+issuer on that port.
 
 The local master administrator authenticates to Admin REST to read the four existing
 generated secrets in memory. The launcher connects to 127.0.0.1 directly and rejects
@@ -292,6 +296,23 @@ is database. Turn it off before switching the source back, and only once nothing
 SELECT account_id, pending_since, attempt_count, next_attempt_at, last_error
 FROM mercato_iam.keycloak_sync_tasks WHERE requested_version > synced_version ORDER BY pending_since;
 ```
+
+The last page of a staff setup link leads back to MERCATO_STAFF_SETUP_REDIRECT_URI, by default
+http://localhost:5173/. Set it to the admin frontend's address elsewhere, and add that address to Valid redirect
+URIs of the client mercato-admin in realm mercato-staff; otherwise no setup email is sent and last_error shows
+HTTP_400 setup-email. The realm template already allows the default, so an imported realm needs no change for it.
+If an existing realm lacks it: Admin Console → mercato-staff → Clients → mercato-admin → Settings → Valid redirect
+URIs, add http://localhost:5173/* and save. Restarting with --import-realm does not update existing realms.
+Links sent before the change keep ending without a link; resend the setup email if needed.
+
+Setup links last 1 hour. **Older setup links keep working.** Keycloak invalidates only the link that was used. Any other unexpired one,
+such as the first after a resend, can still replace the password and add an authenticator, without knowing the old
+ones (seen with 26.8.4). Signing the user out, disabling and enabling, and notBefore do not revoke it. If a setup
+mail may have reached someone else, disable the account and leave it disabled for the hour the link lasts
+(12 hours for mail sent before the lifetime was shortened). This will be dealt with before going live. To
+revoke all outstanding links at once, delete the hmac-generated provider under mercato-staff → Realm settings →
+Keys → Add providers; Keycloak creates a new key. Expect this to sign all staff out, and resend the setup emails
+of those who had not finished.
 
 Failed tasks are retried forever, at most 30 seconds apart. HTTP_401 or HTTP_403 in last_error points
 to the client's secret, scope or role, HTTP_404 to a user missing in Keycloak. Watch

@@ -33,6 +33,8 @@ class KeycloakAdminClient {
 
     private static final Duration CALL_TIMEOUT = Duration.ofSeconds(5);
     private static final String REALMS_PATH = "/realms/";
+    /** Short, because an unused link stays usable after the setup is done (section 5.4 of the IAM design). */
+    private static final Duration SETUP_LINK_LIFESPAN = Duration.ofHours(1);
 
     private final HttpClient http = HttpClient.newBuilder()
             .version(HttpClient.Version.HTTP_1_1)
@@ -251,9 +253,19 @@ class KeycloakAdminClient {
                     .collect(Collectors.toUnmodifiableSet());
         }
 
-        /** Sends a link with which the user completes the given required actions. */
-        void sendActionsEmail(List<String> actions) {
-            call("setup-email", request(usersUri + id + "/execute-actions-email")
+        /**
+         * Sends a link with which the user completes the given required actions. It lasts
+         * {@link #SETUP_LINK_LIFESPAN}.
+         *
+         * @param redirectUri where the last page leads back to, registered for {@code clientId}; Keycloak shows no
+         *                    link if it is blank
+         */
+        void sendActionsEmail(List<String> actions, String clientId, String redirectUri) {
+            String query = "?lifespan=" + SETUP_LINK_LIFESPAN.toSeconds();
+            if (redirectUri != null && !redirectUri.isBlank()) {
+                query += "&client_id=" + encode(clientId) + "&redirect_uri=" + encode(redirectUri);
+            }
+            call("setup-email", request(usersUri + id + "/execute-actions-email" + query)
                     .PUT(BodyPublishers.ofString(json.writeValueAsString(actions))));
         }
 

@@ -4,7 +4,6 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
 
 import io.github.joe830507.mercato.libs.testsupport.MercatoContainers;
-import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
@@ -12,8 +11,6 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
-import javax.crypto.Mac;
-import javax.crypto.spec.SecretKeySpec;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Tag;
@@ -176,7 +173,7 @@ class KeycloakEventPullIntegrationTest {
         TestBrowser browser = new TestBrowser().open(loginPage(STAFF, "mercato-admin", "http://localhost:5173/"));
         browser.submit("username", email, "password", PASSWORD);
         String secret = browser.hidden("totpSecret");
-        browser.submit("totp", totp(secret), "userLabel", "test");
+        browser.submit("totp", TestBrowser.totp(secret), "userLabel", "test");
         assertThat(browser.isSignedIn()).as(browser.toString()).isTrue();
 
         String credentials = KEYCLOAK.admin(STAFF, "GET", "/users/" + userId + "/credentials", null).body();
@@ -340,15 +337,6 @@ class KeycloakEventPullIntegrationTest {
 
     private static String password() {
         return "{\"type\": \"password\", \"value\": \"" + PASSWORD + "\"}";
-    }
-
-    /** RFC 6238 with the defaults: SHA-1, 30 seconds, 6 digits. */
-    private static String totp(String secret) throws Exception {
-        Mac mac = Mac.getInstance("HmacSHA1");
-        mac.init(new SecretKeySpec(secret.getBytes(StandardCharsets.UTF_8), "HmacSHA1"));
-        byte[] hash = mac.doFinal(ByteBuffer.allocate(8).putLong(System.currentTimeMillis() / 30_000).array());
-        int code = ByteBuffer.wrap(hash, hash[hash.length - 1] & 0xf, 4).getInt() & 0x7fffffff;
-        return "%06d".formatted(code % 1_000_000);
     }
 
     private List<String> actions(String userId) {

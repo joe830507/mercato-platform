@@ -90,8 +90,9 @@ class KeycloakSyncWorkerTest {
         server.createContext("/admin/", exchange -> {
             String path = exchange.getRequestURI().getPath();
             String body = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
-            calls.add((exchange.getRequestMethod() + " " + path.substring(path.indexOf("/users/") + 7) + " " + body)
-                    .strip());
+            String query = exchange.getRequestURI().getRawQuery();
+            calls.add((exchange.getRequestMethod() + " " + path.substring(path.indexOf("/users/") + 7)
+                    + (query == null ? "" : "?" + query) + " " + body).strip());
             duringCall.run();
             if (status == 204 && exchange.getRequestMethod().equals("GET")) {
                 byte[] user = "{\"enabled\":true}".getBytes(StandardCharsets.UTF_8);
@@ -107,7 +108,7 @@ class KeycloakSyncWorkerTest {
         KeycloakAdminClient keycloak = new KeycloakAdminClient(JsonMapper.builder().build(),
                 "http://localhost:" + server.getAddress().getPort() + "/realms/test", "sync", "test-only");
         worker = new KeycloakSyncWorker(tasks, Map.of(ActorRealm.BUYER, keycloak, ActorRealm.STAFF, keycloak),
-                Duration.ofMillis(500), clock, meters);
+                Duration.ofMillis(500), "", clock, meters);
     }
 
     @AfterEach
@@ -309,6 +310,18 @@ class KeycloakSyncWorkerTest {
         assertThat(row().getLastError()).isEqualTo("TIMEOUT read-user");
         assertThat(row().getLeaseOwner()).isNull();
         finished.countDown();
+    }
+
+    @Test
+    void setupLinkLastsOneHourAlsoWithoutARedirectUri() {
+        account(ACCOUNT, "STAFF", "ACTIVE");
+        requestLogout(ACCOUNT);
+        dsl.execute("UPDATE mercato_iam.keycloak_sync_tasks SET setup_email_requested = TRUE");
+
+        worker.runNext();
+
+        assertThat(calls).contains("PUT " + ACCOUNT
+                + "/execute-actions-email?lifespan=3600 [\"UPDATE_PASSWORD\",\"CONFIGURE_TOTP\"]");
     }
 
     @Test

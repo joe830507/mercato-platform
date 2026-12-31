@@ -169,6 +169,7 @@ class KeycloakSyncIntegrationTest {
     void suspendedBuyerIsLockedOutAndOldSessionsStayDeadAfterwards() throws Exception {
         String buyerId = createUser(BUYERS, true, PASSWORD);
         JsonNode session = login(BUYERS, "openid");
+        JsonNode offline = login(BUYERS, "openid offline_access");
         assertThat(TestTokens.get(port, "/api/v1/me", accessToken(session)).statusCode()).isEqualTo(200);
         JsonNode before = user(BUYERS, buyerId);
 
@@ -182,6 +183,7 @@ class KeycloakSyncIntegrationTest {
         changeStatus(buyerId, "ACTIVE");
         awaitSynced(buyerId);
         assertThat(refresh(BUYERS, session)).isEqualTo(400);
+        assertThat(refresh(BUYERS, offline)).isEqualTo(400);
         assertThat(refresh(BUYERS, login(BUYERS, "openid"))).isEqualTo(200);
         JsonNode after = user(BUYERS, buyerId);
         for (String property : List.of(

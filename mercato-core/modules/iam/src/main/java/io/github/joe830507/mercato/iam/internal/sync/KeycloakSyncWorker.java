@@ -40,12 +40,15 @@ class KeycloakSyncWorker implements DisposableBean {
     private static final long MAX_BACKOFF_MILLIS = 30_000;
     private static final int THREADS = 4;
     private static final Duration GAUGE_INTERVAL = Duration.ofSeconds(5);
+    /** The client of the admin frontend in the staff realm. */
+    private static final String STAFF_CLIENT_ID = "mercato-admin";
 
     private static final Logger log = LoggerFactory.getLogger(KeycloakSyncWorker.class);
 
     private final KeycloakSyncTaskRepository tasks;
     private final Map<ActorRealm, KeycloakAdminClient> keycloak;
     private final Duration pollInterval;
+    private final String staffSetupRedirectUri;
     private final Clock clock;
     private final Counter failedCounter;
     private final ThreadPoolTaskScheduler scheduler = new ThreadPoolTaskScheduler();
@@ -56,12 +59,14 @@ class KeycloakSyncWorker implements DisposableBean {
             KeycloakSyncTaskRepository tasks,
             Map<ActorRealm, KeycloakAdminClient> keycloak,
             Duration pollInterval,
+            String staffSetupRedirectUri,
             Clock clock,
             MeterRegistry meterRegistry
     ) {
         this.tasks = tasks;
         this.keycloak = keycloak;
         this.pollInterval = pollInterval;
+        this.staffSetupRedirectUri = staffSetupRedirectUri;
         this.clock = clock;
         this.failedCounter = Counter.builder(FAILED_METRIC)
                 .description("Failed attempts to sync an account to Keycloak; each is retried")
@@ -167,7 +172,7 @@ class KeycloakSyncWorker implements DisposableBean {
     }
 
     /** Asks only for what is missing, so nobody has to replace a credential that works. */
-    private static void sendSetupEmail(KeycloakAdminClient.User user, ActorRealm realm, String accountId) {
+    private void sendSetupEmail(KeycloakAdminClient.User user, ActorRealm realm, String accountId) {
         if (realm != ActorRealm.STAFF) {
             log.error("Ignored a setup email request, which is for staff only: account={}",
                     LogSanitizer.sanitize(accountId));
@@ -182,7 +187,7 @@ class KeycloakSyncWorker implements DisposableBean {
             actions.add("CONFIGURE_TOTP");
         }
         if (!actions.isEmpty()) {
-            user.sendActionsEmail(actions);
+            user.sendActionsEmail(actions, STAFF_CLIENT_ID, staffSetupRedirectUri);
         }
     }
 

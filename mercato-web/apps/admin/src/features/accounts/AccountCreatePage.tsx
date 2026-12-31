@@ -162,7 +162,7 @@ export function AccountCreatePage() {
         {back}
         <Title order={2}>帳號已建立：{account.email}</Title>
         <Text>
-          設定信會寄到這個 Email，連結 12 小時內有效。對方完成設定密碼與綁定 MFA 後才能登入。
+          設定信會寄到這個 Email，連結 1 小時內有效。對方完成設定密碼與綁定 MFA 後才能登入。
           沒有收到時，可在帳號詳情重寄設定信。
         </Text>
         {canSearch && (

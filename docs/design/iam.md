@@ -497,7 +497,8 @@ sequenceDiagram
 * 殘留的停用帳號沒有 `accounts` 列，不具任何權限，可以留著等下次開帳沿用。
 * 不可改成「刪掉殘留再重建」：另一位管理員可能剛建立它、正要寫入資料庫。
 * 兩位管理員同時開同一個 Email 時，後寫入的一方違反 `accounts` 主鍵，回 `409 ACCOUNT_ALREADY_EXISTS`。
-* 設定連結預設 12 小時有效，完成後不能再用（實測再開回 `400`）。過期用「重寄設定信」API。
+* 設定連結 1 小時有效（寄信時帶 `lifespan=3600`）。過期用「重寄設定信」API。
+* **只有用過的那一封會失效**（實測再開回 `400`）。重寄或用另一封完成設定都不會讓它失效，舊連結在到期前仍可重設密碼並加綁 TOTP。懷疑信件外流時停用帳號直到連結過期。這是 Keycloak 的限制，上線前會處理。
 * 重寄前由 worker 先查 Keycloak 上的憑證：密碼與 TOTP 都有就不寄，直接視為完成；只缺一項就只要求補那一項，避免已設定好的憑證被要求重設。API 不等查詢結果，一律回 `202`。因此前端可以對所有 `ACTIVE` 的員工顯示「重寄設定信」，不必先知道是否已完成設定。
 * 姓名只存在 `mercato_iam`，不送 Keycloak。staff realm 的 `firstName`、`lastName` 因此設為選填、使用者不可見；若維持預設的必填，沒有姓名的員工登入會被擋下（實測回 `Account is not fully set up`）。
 * 強制 TOTP 不能只靠設定信：staff realm 的 Browser flow 要把 OTP 設為 `REQUIRED`，沒有綁定的人登入時會被要求綁定（[官方說明](https://www.keycloak.org/docs/26.8.4/server_admin/#_authentication-flows)）。
@@ -912,7 +913,7 @@ P0 使用 Keycloak 頁面加後端 API，不做自製 SPA。Keycloak theme 只�
 | 重寄驗證信 | 無限制 | 有冷卻時間 | D4 |
 | 失敗計數 | 依原始碼，紀錄不會自動消失 | 紀錄只保留 `maxDeltaTimeSeconds` | D2 的參數 |
 | 改密碼畫面 | 「登出其他裝置」預設勾選 | 預設不勾選 | D7，theme 必須處理 |
-| 設定信連結 | 未實測 | 完成後即失效 | [5.4](#54-員工開帳) |
+| 設定信連結 | 未實測 | 只有用過的那一封失效，其他封到期前仍有效 | [5.4](#54-員工開帳) |
 
 ## 十一、下一步
 

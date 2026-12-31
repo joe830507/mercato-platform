@@ -18,6 +18,8 @@ import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Tag;
@@ -414,6 +416,23 @@ class StaffOnboardingIntegrationTest {
         assertThat(post(completeId, "setup-email").statusCode()).isEqualTo(202);
         awaitSynced(completeId);
         assertThat(MAILPIT.messagesTo(completeEmail)).isEmpty();
+    }
+
+    @Test
+    void theSetupLinkEndsOnAPageThatLeadsBackToTheAdminFrontend() throws Exception {
+        awaitSynced(created(create(body(email, null, OPS_ADMIN))));
+        Matcher link = Pattern.compile("http\\S+action-token\\S+").matcher(MAILPIT.messagesTo(email).getFirst());
+        assertThat(link.find()).isTrue();
+        String key = link.group().replaceFirst(".*[?&]key=([^&]+).*", "$1");
+        JsonNode claims = TestKeycloak.claims(key);
+        assertThat(claims.get("exp").asLong() - claims.get("iat").asLong()).as("lifespan of the link").isEqualTo(3600);
+
+        TestBrowser browser = new TestBrowser().open(link.group()).click("action-token");
+        String secret = browser.hidden("totpSecret");
+        browser.submit("totp", TestBrowser.totp(secret), "userLabel", "test");
+        browser.submit("password-new", PASSWORD, "password-confirm", PASSWORD);
+
+        assertThat(browser.hasLinkTo("http://localhost:5173/")).as(browser.toString()).isTrue();
     }
 
     @ParameterizedTest

@@ -7,6 +7,7 @@ import java.net.URLEncoder;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -14,6 +15,8 @@ import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
 
 /**
  * Just enough of a browser for Keycloak's login pages: cookies, redirects and one form per page. It stops at a
@@ -67,6 +70,19 @@ final class TestBrowser {
         Matcher input = Pattern.compile("<input[^>]*name=\"" + name + "\"[^>]*>").matcher(page);
         assertThat(input.find()).as("field %s at %s: %s", name, address, page).isTrue();
         return attribute(input.group(), "value");
+    }
+
+    boolean hasLinkTo(String uri) {
+        return unescape(page).contains("href=\"" + uri + "\"");
+    }
+
+    /** The code an authenticator app shows for the secret: RFC 6238 with SHA-1, 30 seconds and 6 digits. */
+    static String totp(String secret) throws Exception {
+        Mac mac = Mac.getInstance("HmacSHA1");
+        mac.init(new SecretKeySpec(secret.getBytes(StandardCharsets.UTF_8), "HmacSHA1"));
+        byte[] hash = mac.doFinal(ByteBuffer.allocate(8).putLong(System.currentTimeMillis() / 30_000).array());
+        int code = ByteBuffer.wrap(hash, hash[hash.length - 1] & 0xf, 4).getInt() & 0x7fffffff;
+        return "%06d".formatted(code % 1_000_000);
     }
 
     /** Whether Keycloak has sent the user back to the frontend with an authorization code. */
