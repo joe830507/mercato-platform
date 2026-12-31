@@ -682,7 +682,7 @@ LIMIT :size_plus_one
 | `category` | `CATEGORY_CREATE`、`CATEGORY_UPDATE`、`CATEGORY_DELETE` | `name`、`parentId`、`version` |
 
 * 描述與圖片清單不存全文，只在 `metadata` 記 `descriptionChanged`、`imagesChanged`。SKU 另記 `metadata.productId`。
-* 建立商品時連同 SKU 只寫一筆 `PRODUCT_CREATE`。建立被拒時還沒有 ID，`resource_id` 填 `unknown`。
+* 建立商品時連同 SKU 只寫一筆 `PRODUCT_CREATE`。建立被拒時還沒有 ID，`resource_id` 填 `unknown`。分類建立被拒，以及網址 ID 格式不符時，`resource_id` 也填 `unknown`。
 * **`iam` 的欄位白名單要一併擴充**上表欄位（[IAM 第六節](iam.md#六審計)），否則會被剔除。
 
 ### 8.2 指標

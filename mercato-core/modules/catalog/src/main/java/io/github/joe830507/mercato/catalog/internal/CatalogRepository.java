@@ -17,11 +17,14 @@ import io.github.joe830507.mercato.catalog.api.SkuStatus;
 import io.github.joe830507.mercato.catalog.internal.jooq.tables.records.CategoryRecord;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import org.jooq.Condition;
 import org.jooq.DSLContext;
 import org.jooq.JSONB;
 import org.jooq.impl.DSL;
@@ -290,6 +293,85 @@ class CatalogRepository {
                 .orderBy(PRODUCT.PRODUCT_ID)
                 .limit(limit)
                 .fetch(PRODUCT.PRODUCT_ID);
+    }
+
+    /** When a product and each of its SKUs were created and last changed, which snapshots do not carry. */
+    record Timestamps(Instant createdAt, Instant updatedAt, Map<String, Timestamps> skus) {
+    }
+
+    /** The product must exist. The caller's transaction decides whether this matches an earlier read. */
+    Timestamps findTimestamps(String productId) {
+        Map<String, Timestamps> skus = dsl.select(SKU.SKU_ID, SKU.CREATED_AT, SKU.UPDATED_AT)
+                .from(SKU)
+                .where(SKU.PRODUCT_ID.eq(productId))
+                .fetchMap(SKU.SKU_ID, row -> new Timestamps(row.value2(), row.value3(), Map.of()));
+        return dsl.select(PRODUCT.CREATED_AT, PRODUCT.UPDATED_AT)
+                .from(PRODUCT)
+                .where(PRODUCT.PRODUCT_ID.eq(productId))
+                .fetchSingle(row -> new Timestamps(row.value1(), row.value2(), skus));
+    }
+
+    /**
+     * @param status, categoryId, skuCode filters; {@code null} for no condition
+     * @param categoryId also matches the products of its subcategories
+     * @param skuCode matches a whole code of any SKU, ignoring case
+     */
+    record ProductFilter(ProductStatus status, String categoryId, String skuCode) {
+    }
+
+    /** The place of a product in the list, which is newest first. */
+    record ListPosition(Instant createdAt, String productId) {
+    }
+
+    /** Price range and currency are those of the active SKUs; {@code null} without any. */
+    record ProductSummary(
+            String productId, String title, ProductStatus status, String categoryId, String brand,
+            String primaryImageUrl, int skuCount, Long minPriceMinor, Long maxPriceMinor, String currency,
+            long version, Instant createdAt) {
+    }
+
+    /** One statement, so that each summary is of one moment. */
+    List<ProductSummary> listProducts(ProductFilter filter, ListPosition after, int limit) {
+        Condition condition = DSL.noCondition();
+        if (filter.status() != null) {
+            condition = condition.and(PRODUCT.STATUS.eq(filter.status()));
+        }
+        if (filter.categoryId() != null) {
+            if (!Fields.isId(filter.categoryId())) {
+                return List.of();
+            }
+            condition = condition.and(PRODUCT.CATEGORY_ID.in(DSL.select(CATEGORY.CATEGORY_ID)
+                    .from(CATEGORY)
+                    .where(CATEGORY.PATH.contains(new String[] {filter.categoryId()}))));
+        }
+        if (filter.skuCode() != null) {
+            condition = condition.and(DSL.exists(DSL.selectOne()
+                    .from(SKU)
+                    .where(SKU.PRODUCT_ID.eq(PRODUCT.PRODUCT_ID))
+                    .and(DSL.lower(SKU.SKU_CODE).eq(DSL.lower(DSL.val(filter.skuCode(), SKU.SKU_CODE))))));
+        }
+        if (after != null) {
+            condition = condition.and(PRODUCT.CREATED_AT.lt(after.createdAt())
+                    .or(PRODUCT.CREATED_AT.eq(after.createdAt()).and(PRODUCT.PRODUCT_ID.gt(after.productId()))));
+        }
+        var active = SKU.PRODUCT_ID.eq(PRODUCT.PRODUCT_ID).and(SKU.STATUS.eq(SkuStatus.ACTIVE));
+        var primaryImageUrl = DSL.field(DSL.select(PRODUCT_IMAGE.URL)
+                .from(PRODUCT_IMAGE)
+                .where(PRODUCT_IMAGE.PRODUCT_ID.eq(PRODUCT.PRODUCT_ID))
+                .and(PRODUCT_IMAGE.IS_PRIMARY.isTrue()));
+        var skuCount = DSL.field(DSL.selectCount().from(SKU).where(SKU.PRODUCT_ID.eq(PRODUCT.PRODUCT_ID)));
+        var minPrice = DSL.field(DSL.select(DSL.min(SKU.PRICE_MINOR)).from(SKU).where(active));
+        var maxPrice = DSL.field(DSL.select(DSL.max(SKU.PRICE_MINOR)).from(SKU).where(active));
+        var currency = DSL.field(DSL.select(DSL.max(SKU.CURRENCY)).from(SKU).where(active));
+        return dsl.select(PRODUCT.PRODUCT_ID, PRODUCT.TITLE, PRODUCT.STATUS, PRODUCT.CATEGORY_ID, PRODUCT.BRAND,
+                        primaryImageUrl, skuCount, minPrice, maxPrice, currency, PRODUCT.VERSION, PRODUCT.CREATED_AT)
+                .from(PRODUCT)
+                .where(condition)
+                .orderBy(PRODUCT.CREATED_AT.desc(), PRODUCT.PRODUCT_ID)
+                .limit(limit)
+                .fetch(row -> new ProductSummary(
+                        row.value1(), row.value2(), row.value3(), row.value4(), row.value5(), row.value6(),
+                        row.value7(), row.value8(), row.value9(), row.value10(), row.value11(), row.value12()));
     }
 
     List<SkuOffer> findSkus(Collection<String> skuIds) {
