@@ -46,7 +46,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
-import org.springframework.dao.DataAccessException;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.jdbc.support.JdbcTransactionManager;
@@ -88,7 +87,7 @@ class CatalogServiceTest {
 
     private static CatalogService catalogAt(Clock clock) {
         return new CatalogService(
-                new CatalogRepository(JDBC, JSON),
+                new CatalogRepository(JDBC, TestDsl.of(DATA_SOURCE), JSON),
                 new OutboxWriter(new NamedParameterJdbcTemplate(DATA_SOURCE), JSON, clock, new OutboxProperties()),
                 new UuidV7Generator(clock),
                 TRANSACTIONS,
@@ -362,7 +361,7 @@ class CatalogServiceTest {
                 """).update();
         SampleDataLoader loader = new SampleDataLoader(catalog, JSON, TRANSACTIONS);
 
-        assertThatThrownBy(() -> loader.run(null)).isInstanceOf(DataAccessException.class);
+        assertThatThrownBy(() -> loader.run(null)).hasMessageContaining("refused");
         assertThat(catalog.listCategories()).isEmpty();
         assertThat(JDBC.sql("SELECT count(*) FROM mercato_outbox.outbox_events").query(Long.class).single()).isZero();
 

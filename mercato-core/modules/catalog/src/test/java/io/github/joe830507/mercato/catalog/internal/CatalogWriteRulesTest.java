@@ -67,7 +67,7 @@ class CatalogWriteRulesTest {
     private static final ObjectMapper JSON = new ObjectMapper();
 
     private final CatalogService catalog = new CatalogService(
-            new CatalogRepository(JDBC, JSON),
+            new CatalogRepository(JDBC, TestDsl.of(DATA_SOURCE), JSON),
             new OutboxWriter(new NamedParameterJdbcTemplate(DATA_SOURCE), JSON, Clock.systemUTC(),
                     new OutboxProperties()),
             new UuidV7Generator(Clock.systemUTC()),
@@ -314,6 +314,25 @@ class CatalogWriteRulesTest {
                             (SELECT spec_key FROM mercato_catalog.sku WHERE sku_id = ?) WHERE sku_id = ?
                         """)
                 .param(first).param(second).update()).isInstanceOf(DataIntegrityViolationException.class);
+    }
+
+    @Test
+    void malformedIdsAreUnknownAndNeverReachTheDatabase() {
+        for (String id : List.of("a\u0000", "not an id", "x".repeat(65))) {
+            assertRefused(Reason.CATEGORY_NOT_FOUND, () -> newCategory(id));
+            assertRefused(Reason.CATEGORY_NOT_FOUND, () -> newProduct(id));
+            assertRefused(Reason.CATEGORY_NOT_FOUND, () -> catalog.renameCategory(id, 1, "x"));
+            assertRefused(Reason.CATEGORY_NOT_FOUND, () -> catalog.deleteCategory(id, 1));
+            assertRefused(Reason.CATEGORY_NOT_FOUND,
+                    () -> catalog.updateProduct("prd_x", 1, id, "x", "", null, IMAGES));
+            assertRefused(Reason.PRODUCT_NOT_FOUND, () -> catalog.changeStatus(id, 1, ACTIVE));
+            assertRefused(Reason.PRODUCT_NOT_FOUND, () -> catalog.addSku(id, 1, sku("黑")));
+            assertRefused(Reason.SKU_NOT_FOUND, () -> catalog.updateSku(id, 1, "x", color("黑"), null));
+            assertRefused(Reason.SKU_NOT_FOUND, () -> catalog.changePrice(id, 1, Money.twd(100)));
+            assertRefused(Reason.SKU_NOT_FOUND, () -> catalog.changeSkuStatus(id, 1, SkuStatus.ACTIVE));
+            assertThat(catalog.findProducts(List.of(id))).isEmpty();
+            assertThat(catalog.findSkus(List.of(id))).isEmpty();
+        }
     }
 
     /** Starts both at the same moment and returns what went wrong. */
