@@ -1,15 +1,17 @@
 package io.github.joe830507.mercato.catalog.internal;
 
-import io.github.joe830507.mercato.catalog.api.CatalogException;
 import io.github.joe830507.mercato.catalog.api.CatalogModuleApi;
 import io.github.joe830507.mercato.catalog.api.NewCategory;
 import io.github.joe830507.mercato.catalog.api.NewProduct;
 import io.github.joe830507.mercato.catalog.api.NewSku;
+import io.github.joe830507.mercato.catalog.api.ProductImage;
 import io.github.joe830507.mercato.catalog.api.ProductStatus;
+import io.github.joe830507.mercato.catalog.api.SkuAttribute;
 import io.github.joe830507.mercato.catalog.api.SkuStatus;
 import io.github.joe830507.mercato.libs.eventenvelope.Money;
 import java.io.IOException;
 import java.io.InputStream;
+import java.util.Comparator;
 import java.util.List;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -24,7 +26,8 @@ import tools.jackson.databind.ObjectMapper;
 
 /**
  * Loads demo products through the module API, so they reach the search index as ordinary events.
- * Off unless {@code mercato.sample-data.enabled=true}. Entries that already exist are left alone.
+ * Off unless {@code mercato.sample-data.enabled=true}. Loads only into a catalog without categories,
+ * all in one transaction: either everything or nothing is there.
  */
 @Component
 @ConditionalOnProperty(name = "mercato.sample-data.enabled", havingValue = "true")
@@ -37,11 +40,12 @@ class SampleDataLoader implements ApplicationRunner {
     }
 
     record SampleProduct(
-            String productId, String categoryId, String title, String description,
-            ProductStatus status, List<SampleSku> skus) {
+            String productId, String categoryId, String title, String description, String brand,
+            List<ProductImage> images, ProductStatus status, List<SampleSku> skus) {
     }
 
-    record SampleSku(String skuId, String specName, long priceMinor, SkuStatus status) {
+    record SampleSku(
+            String skuId, String skuCode, List<SkuAttribute> attributes, long priceMinor, SkuStatus status) {
     }
 
     private final CatalogModuleApi catalog;
@@ -60,41 +64,37 @@ class SampleDataLoader implements ApplicationRunner {
         try (InputStream json = new ClassPathResource("sample-data/catalog.json").getInputStream()) {
             data = objectMapper.readValue(json, SampleData.class);
         }
-        int created = 0;
-        for (NewCategory category : data.categories()) {
-            created += createIfAbsent(() -> catalog.createCategory(category));
+        transaction.executeWithoutResult(tx -> load(data));
+    }
+
+    private void load(SampleData data) {
+        if (!catalog.listCategories().isEmpty()) {
+            log.info("Sample catalog data skipped: there are categories already");
+            return;
         }
-        for (SampleProduct product : data.products()) {
-            created += createIfAbsent(() -> create(product));
-        }
-        log.info("Sample catalog data loaded: created={}, total={}",
-                created, data.categories().size() + data.products().size());
+        data.categories().forEach(catalog::createCategory);
+        // In product ID order, as the transaction keeps every product locked.
+        data.products().stream()
+                .sorted(Comparator.comparing(SampleProduct::productId))
+                .forEach(this::create);
+        log.info("Sample catalog data loaded: categories={}, products={}",
+                data.categories().size(), data.products().size());
     }
 
     private void create(SampleProduct product) {
-        catalog.createProduct(new NewProduct(
-                product.productId(), product.categoryId(), product.title(), product.description(),
+        long version = catalog.createProduct(new NewProduct(
+                product.productId(), SELLER, product.categoryId(), product.title(), product.description(),
+                product.brand(), product.images(),
                 product.skus().stream()
-                        .map(sku -> new NewSku(sku.skuId(), SELLER, sku.specName(), Money.twd(sku.priceMinor())))
-                        .toList()));
-        product.skus().forEach(sku -> catalog.changeSkuStatus(sku.skuId(), sku.status()));
+                        .map(sku -> new NewSku(sku.skuId(), sku.skuCode(), sku.attributes(), null, sku.status(),
+                                Money.twd(sku.priceMinor())))
+                        .toList()))
+                .version();
         if (product.status() != ProductStatus.DRAFT) {
-            catalog.changeStatus(product.productId(), ProductStatus.ACTIVE);
+            version = catalog.changeStatus(product.productId(), version, ProductStatus.ACTIVE).version();
         }
         if (product.status() == ProductStatus.INACTIVE) {
-            catalog.changeStatus(product.productId(), ProductStatus.INACTIVE);
-        }
-    }
-
-    private int createIfAbsent(Runnable creation) {
-        try {
-            transaction.executeWithoutResult(tx -> creation.run());
-            return 1;
-        } catch (CatalogException ex) {
-            if (ex.reason() != CatalogException.Reason.DUPLICATE_ID) {
-                throw ex;
-            }
-            return 0;
+            catalog.changeStatus(product.productId(), version, ProductStatus.INACTIVE);
         }
     }
 }

@@ -1,14 +1,20 @@
 package io.github.joe830507.mercato.catalog.internal;
 
+import static io.github.joe830507.mercato.catalog.internal.jooq.Tables.CATEGORY;
+import static io.github.joe830507.mercato.catalog.internal.jooq.Tables.PRODUCT;
+import static io.github.joe830507.mercato.catalog.internal.jooq.Tables.PRODUCT_IMAGE;
+import static io.github.joe830507.mercato.catalog.internal.jooq.Tables.SKU;
+
 import io.github.joe830507.mercato.catalog.api.Category;
-import io.github.joe830507.mercato.catalog.api.NewCategory;
-import io.github.joe830507.mercato.catalog.api.NewProduct;
 import io.github.joe830507.mercato.catalog.api.NewSku;
+import io.github.joe830507.mercato.catalog.api.ProductImage;
 import io.github.joe830507.mercato.catalog.api.ProductSnapshot;
 import io.github.joe830507.mercato.catalog.api.ProductStatus;
+import io.github.joe830507.mercato.catalog.api.SkuAttribute;
 import io.github.joe830507.mercato.catalog.api.SkuOffer;
 import io.github.joe830507.mercato.catalog.api.SkuSnapshot;
 import io.github.joe830507.mercato.catalog.api.SkuStatus;
+import io.github.joe830507.mercato.catalog.internal.jooq.tables.records.CategoryRecord;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.OffsetDateTime;
@@ -16,213 +22,274 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
+import org.jooq.DSLContext;
+import org.jooq.JSONB;
+import org.jooq.impl.DSL;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 
-/** SQL for the {@code mercato_catalog} schema. Callers own transactions, validation and time. */
+/**
+ * SQL for the {@code mercato_catalog} schema. Callers own transactions, validation and time.
+ * Lookups treat a malformed ID as unknown without asking the database, which would fail on some of them.
+ */
 @Repository
 class CatalogRepository {
 
-    private static final String SKU_COLUMNS =
-            "s.sku_id, s.seller_id, s.spec_name, s.status AS sku_status, s.price_minor, s.currency, s.price_version";
+    private static final String SKU_COLUMNS = "s.sku_id, s.seller_id AS sku_seller_id, s.sku_code, s.attributes,"
+            + " s.image_url, s.status AS sku_status, s.price_minor, s.currency, s.price_version";
+
+    private static final TypeReference<List<SkuAttribute>> ATTRIBUTES = new TypeReference<>() { };
+    private static final TypeReference<List<ProductImage>> IMAGES = new TypeReference<>() { };
 
     private final JdbcClient jdbc;
+    private final DSLContext dsl;
+    private final ObjectMapper json;
 
-    CatalogRepository(JdbcClient jdbc) {
+    CatalogRepository(JdbcClient jdbc, DSLContext dsl, ObjectMapper json) {
         this.jdbc = jdbc;
+        this.dsl = dsl;
+        this.json = json;
     }
 
     Optional<Category> findCategory(String categoryId) {
-        return jdbc.sql("SELECT * FROM mercato_catalog.category WHERE category_id = :categoryId")
-                .param("categoryId", categoryId)
-                .query((rs, row) -> category(rs))
-                .optional();
+        return Fields.isId(categoryId)
+                ? dsl.selectFrom(CATEGORY).where(CATEGORY.CATEGORY_ID.eq(categoryId))
+                        .fetchOptional(CatalogRepository::category)
+                : Optional.empty();
+    }
+
+    /** Lets others attach products to the category meanwhile, but not change it. */
+    Optional<Category> lockCategoryShared(String categoryId) {
+        return Fields.isId(categoryId)
+                ? dsl.selectFrom(CATEGORY).where(CATEGORY.CATEGORY_ID.eq(categoryId)).forShare()
+                        .fetchOptional(CatalogRepository::category)
+                : Optional.empty();
+    }
+
+    Optional<Category> lockCategory(String categoryId) {
+        return Fields.isId(categoryId)
+                ? dsl.selectFrom(CATEGORY).where(CATEGORY.CATEGORY_ID.eq(categoryId)).forUpdate()
+                        .fetchOptional(CatalogRepository::category)
+                : Optional.empty();
     }
 
     List<Category> listCategories() {
-        return jdbc.sql("SELECT * FROM mercato_catalog.category ORDER BY cardinality(path), category_id")
-                .query((rs, row) -> category(rs))
-                .list();
+        return dsl.selectFrom(CATEGORY)
+                .orderBy(DSL.cardinality(CATEGORY.PATH), CATEGORY.CATEGORY_ID)
+                .fetch(CatalogRepository::category);
+    }
+
+    boolean hasSubcategories(String categoryId) {
+        return dsl.fetchExists(CATEGORY, CATEGORY.PARENT_ID.eq(categoryId));
+    }
+
+    /** Products in any status. */
+    boolean hasProducts(String categoryId) {
+        return dsl.fetchExists(PRODUCT, PRODUCT.CATEGORY_ID.eq(categoryId));
+    }
+
+    boolean categoryNameExists(String parentId, String nameKey, String exceptCategoryId) {
+        return dsl.fetchExists(CATEGORY, CATEGORY.PARENT_ID.isNotDistinctFrom(parentId)
+                .and(CATEGORY.NAME_KEY.eq(nameKey))
+                .and(CATEGORY.CATEGORY_ID.ne(exceptCategoryId)));
     }
 
     /** @return false if the ID is taken */
-    boolean insertCategory(NewCategory category, List<String> path, OffsetDateTime now) {
-        return jdbc.sql("""
-                        INSERT INTO mercato_catalog.category (category_id, parent_id, name, path, created_at)
-                        VALUES (:categoryId, :parentId, :name, :path, :now)
-                        ON CONFLICT (category_id) DO NOTHING
-                        """)
-                .param("categoryId", category.categoryId())
-                .param("parentId", category.parentId())
-                .param("name", category.name())
-                .param("path", path.toArray(String[]::new))
-                .param("now", now)
-                .update() == 1;
+    boolean insertCategory(Category category, String nameKey, OffsetDateTime now) {
+        return dsl.insertInto(CATEGORY)
+                .set(CATEGORY.CATEGORY_ID, category.categoryId())
+                .set(CATEGORY.PARENT_ID, category.parentId())
+                .set(CATEGORY.NAME, category.name())
+                .set(CATEGORY.NAME_KEY, nameKey)
+                .set(CATEGORY.PATH, category.path().toArray(String[]::new))
+                .set(CATEGORY.VERSION, 1L)
+                .set(CATEGORY.CREATED_AT, now.toInstant())
+                .set(CATEGORY.UPDATED_AT, now.toInstant())
+                .onConflict(CATEGORY.CATEGORY_ID)
+                .doNothing()
+                .execute() == 1;
+    }
+
+    void renameCategory(String categoryId, String name, String nameKey, OffsetDateTime now) {
+        dsl.update(CATEGORY)
+                .set(CATEGORY.NAME, name)
+                .set(CATEGORY.NAME_KEY, nameKey)
+                .set(CATEGORY.VERSION, CATEGORY.VERSION.plus(1))
+                .set(CATEGORY.UPDATED_AT, now.toInstant())
+                .where(CATEGORY.CATEGORY_ID.eq(categoryId))
+                .execute();
+    }
+
+    void deleteCategory(String categoryId) {
+        dsl.deleteFrom(CATEGORY).where(CATEGORY.CATEGORY_ID.eq(categoryId)).execute();
     }
 
     /** @return false if the ID is taken */
-    boolean insertProduct(NewProduct product, OffsetDateTime now) {
-        return jdbc.sql("""
-                        INSERT INTO mercato_catalog.product
-                            (product_id, category_id, title, description, status, version, created_at, updated_at)
-                        VALUES (:productId, :categoryId, :title, :description, 'DRAFT', 1, :now, :now)
-                        ON CONFLICT (product_id) DO NOTHING
-                        """)
-                .param("productId", product.productId())
-                .param("categoryId", product.categoryId())
-                .param("title", product.title())
-                .param("description", product.description())
-                .param("now", now)
-                .update() == 1;
-    }
-
-    /** The caller must hold the product's lock. @return false if the ID is taken */
-    boolean insertSku(String productId, NewSku sku, OffsetDateTime now) {
-        return jdbc.sql("""
-                        INSERT INTO mercato_catalog.sku
-                            (sku_id, product_id, position, seller_id, spec_name, status,
-                             price_minor, currency, price_version, created_at, updated_at)
-                        SELECT :skuId, :productId, COALESCE(MAX(position), 0) + 1, :sellerId, :specName, 'ACTIVE',
-                               :priceMinor, :currency, 1, :now, :now
-                          FROM mercato_catalog.sku
-                         WHERE product_id = :productId
-                        ON CONFLICT (sku_id) DO NOTHING
-                        """)
-                .param("skuId", sku.skuId())
-                .param("productId", productId)
-                .param("sellerId", sku.sellerId())
-                .param("specName", sku.specName())
-                .param("priceMinor", sku.price().amountMinor())
-                .param("currency", sku.price().currency())
-                .param("now", now)
-                .update() == 1;
+    boolean insertProduct(
+            String productId, String sellerId, String categoryId, String title, String description, String brand,
+            OffsetDateTime now) {
+        return dsl.insertInto(PRODUCT)
+                .set(PRODUCT.PRODUCT_ID, productId)
+                .set(PRODUCT.SELLER_ID, sellerId)
+                .set(PRODUCT.CATEGORY_ID, categoryId)
+                .set(PRODUCT.TITLE, title)
+                .set(PRODUCT.DESCRIPTION, description)
+                .set(PRODUCT.BRAND, brand)
+                .set(PRODUCT.STATUS, ProductStatus.DRAFT)
+                .set(PRODUCT.VERSION, 1L)
+                .set(PRODUCT.CREATED_AT, now.toInstant())
+                .set(PRODUCT.UPDATED_AT, now.toInstant())
+                .onConflict(PRODUCT.PRODUCT_ID)
+                .doNothing()
+                .execute() == 1;
     }
 
     /** Serializes all changes to a product and its SKUs. */
-    Optional<ProductStatus> lockProduct(String productId) {
-        return jdbc.sql("SELECT status FROM mercato_catalog.product WHERE product_id = :productId FOR UPDATE")
-                .param("productId", productId)
-                .query((rs, row) -> ProductStatus.valueOf(rs.getString("status")))
-                .optional();
+    boolean lockProduct(String productId) {
+        return Fields.isId(productId) && dsl.select(PRODUCT.PRODUCT_ID)
+                .from(PRODUCT)
+                .where(PRODUCT.PRODUCT_ID.eq(productId))
+                .forUpdate()
+                .fetchOptional()
+                .isPresent();
+    }
+
+    /** The caller must hold the product's lock. */
+    void updateDetails(String productId, String categoryId, String title, String description, String brand) {
+        dsl.update(PRODUCT)
+                .set(PRODUCT.CATEGORY_ID, categoryId)
+                .set(PRODUCT.TITLE, title)
+                .set(PRODUCT.DESCRIPTION, description)
+                .set(PRODUCT.BRAND, brand)
+                .where(PRODUCT.PRODUCT_ID.eq(productId))
+                .execute();
+    }
+
+    /** Deletes first: moving the primary flag row by row would hit its unique index half way. */
+    void replaceImages(String productId, List<ProductImage> images) {
+        dsl.deleteFrom(PRODUCT_IMAGE).where(PRODUCT_IMAGE.PRODUCT_ID.eq(productId)).execute();
+        for (int i = 0; i < images.size(); i++) {
+            dsl.insertInto(PRODUCT_IMAGE)
+                    .set(PRODUCT_IMAGE.PRODUCT_ID, productId)
+                    .set(PRODUCT_IMAGE.POSITION, i + 1)
+                    .set(PRODUCT_IMAGE.URL, images.get(i).url())
+                    .set(PRODUCT_IMAGE.IS_PRIMARY, images.get(i).primary())
+                    .execute();
+        }
+    }
+
+    /** The caller must hold the product's lock. @return false if the ID is taken */
+    boolean insertSku(String productId, String sellerId, int position, NewSku sku, OffsetDateTime now) {
+        return dsl.insertInto(SKU)
+                .set(SKU.SKU_ID, sku.skuId())
+                .set(SKU.PRODUCT_ID, productId)
+                .set(SKU.POSITION, position)
+                .set(SKU.SELLER_ID, sellerId)
+                .set(SKU.SKU_CODE, sku.skuCode())
+                .set(SKU.ATTRIBUTES, jsonb(sku.attributes()))
+                .set(SKU.SPEC_KEY, SpecKey.of(sku.attributes()))
+                .set(SKU.IMAGE_URL, sku.imageUrl())
+                .set(SKU.STATUS, sku.status())
+                .set(SKU.PRICE_MINOR, sku.price().amountMinor())
+                .set(SKU.CURRENCY, sku.price().currency())
+                .set(SKU.PRICE_VERSION, 1L)
+                .set(SKU.CREATED_AT, now.toInstant())
+                .set(SKU.UPDATED_AT, now.toInstant())
+                .onConflict(SKU.SKU_ID)
+                .doNothing()
+                .execute() == 1;
+    }
+
+    /** Whether another SKU of this seller has the code, ignoring case. */
+    boolean skuCodeExists(String sellerId, String skuCode, String exceptSkuId) {
+        return dsl.fetchExists(SKU, SKU.SELLER_ID.eq(sellerId)
+                .and(DSL.lower(SKU.SKU_CODE).eq(DSL.lower(DSL.val(skuCode, SKU.SKU_CODE))))
+                .and(SKU.SKU_ID.ne(exceptSkuId)));
     }
 
     Optional<String> findProductIdOfSku(String skuId) {
-        return jdbc.sql("SELECT product_id FROM mercato_catalog.sku WHERE sku_id = :skuId")
-                .param("skuId", skuId)
-                .query(String.class)
-                .optional();
-    }
-
-    /** @return false if nothing differs from the current values */
-    boolean updateDetails(String productId, String categoryId, String title, String description) {
-        return jdbc.sql("""
-                        UPDATE mercato_catalog.product
-                           SET category_id = :categoryId, title = :title, description = :description
-                         WHERE product_id = :productId
-                           AND (category_id, title, description) IS DISTINCT FROM (:categoryId, :title, :description)
-                        """)
-                .param("productId", productId)
-                .param("categoryId", categoryId)
-                .param("title", title)
-                .param("description", description)
-                .update() == 1;
+        return Fields.isId(skuId)
+                ? dsl.select(SKU.PRODUCT_ID).from(SKU).where(SKU.SKU_ID.eq(skuId)).fetchOptional(SKU.PRODUCT_ID)
+                : Optional.empty();
     }
 
     void updateStatus(String productId, ProductStatus status, OffsetDateTime now) {
-        jdbc.sql("""
-                        UPDATE mercato_catalog.product
-                           SET status = :status,
-                               listed_at = CASE WHEN :status = 'ACTIVE' THEN :now ELSE listed_at END
-                         WHERE product_id = :productId
-                        """)
-                .param("productId", productId)
-                .param("status", status.name())
-                .param("now", now)
-                .update();
+        var update = dsl.update(PRODUCT).set(PRODUCT.STATUS, status);
+        if (status == ProductStatus.ACTIVE) {
+            update = update.set(PRODUCT.LISTED_AT, now.toInstant());
+        }
+        update.where(PRODUCT.PRODUCT_ID.eq(productId)).execute();
     }
 
-    /** @return false if the SKU already has this price */
-    boolean updatePrice(String skuId, long priceMinor, String currency, OffsetDateTime now) {
-        return jdbc.sql("""
-                        UPDATE mercato_catalog.sku
-                           SET price_minor = :priceMinor, currency = :currency,
-                               price_version = price_version + 1, updated_at = :now
-                         WHERE sku_id = :skuId
-                           AND (price_minor, currency) IS DISTINCT FROM (:priceMinor, :currency)
-                        """)
-                .param("skuId", skuId)
-                .param("priceMinor", priceMinor)
-                .param("currency", currency)
-                .param("now", now)
-                .update() == 1;
+    void updateSku(String skuId, String skuCode, List<SkuAttribute> attributes, String imageUrl, OffsetDateTime now) {
+        dsl.update(SKU)
+                .set(SKU.SKU_CODE, skuCode)
+                .set(SKU.ATTRIBUTES, jsonb(attributes))
+                .set(SKU.SPEC_KEY, SpecKey.of(attributes))
+                .set(SKU.IMAGE_URL, imageUrl)
+                .set(SKU.UPDATED_AT, now.toInstant())
+                .where(SKU.SKU_ID.eq(skuId))
+                .execute();
     }
 
-    /** @return false if the SKU already has this name */
-    boolean updateSpecName(String skuId, String specName, OffsetDateTime now) {
-        return jdbc.sql("""
-                        UPDATE mercato_catalog.sku
-                           SET spec_name = :specName, updated_at = :now
-                         WHERE sku_id = :skuId
-                           AND spec_name <> :specName
-                        """)
-                .param("skuId", skuId)
-                .param("specName", specName)
-                .param("now", now)
-                .update() == 1;
+    void updatePrice(String skuId, long priceMinor, String currency, OffsetDateTime now) {
+        dsl.update(SKU)
+                .set(SKU.PRICE_MINOR, priceMinor)
+                .set(SKU.CURRENCY, currency)
+                .set(SKU.PRICE_VERSION, SKU.PRICE_VERSION.plus(1))
+                .set(SKU.UPDATED_AT, now.toInstant())
+                .where(SKU.SKU_ID.eq(skuId))
+                .execute();
     }
 
-    /** @return false if the SKU already has this status */
-    boolean updateSkuStatus(String skuId, SkuStatus status, OffsetDateTime now) {
-        return jdbc.sql("""
-                        UPDATE mercato_catalog.sku
-                           SET status = :status, updated_at = :now
-                         WHERE sku_id = :skuId
-                           AND status <> :status
-                        """)
-                .param("skuId", skuId)
-                .param("status", status.name())
-                .param("now", now)
-                .update() == 1;
+    void updateSkuStatus(String skuId, SkuStatus status, OffsetDateTime now) {
+        dsl.update(SKU)
+                .set(SKU.STATUS, status)
+                .set(SKU.UPDATED_AT, now.toInstant())
+                .where(SKU.SKU_ID.eq(skuId))
+                .execute();
     }
 
     void incrementVersion(String productId, OffsetDateTime now) {
-        jdbc.sql("""
-                        UPDATE mercato_catalog.product
-                           SET version = version + 1, updated_at = :now
-                         WHERE product_id = :productId
-                        """)
-                .param("productId", productId)
-                .param("now", now)
-                .update();
+        dsl.update(PRODUCT)
+                .set(PRODUCT.VERSION, PRODUCT.VERSION.plus(1))
+                .set(PRODUCT.UPDATED_AT, now.toInstant())
+                .where(PRODUCT.PRODUCT_ID.eq(productId))
+                .execute();
     }
 
-    /** One statement on purpose: version, prices and names must come from the same moment. */
+    /**
+     * One statement on purpose: version, prices and names must come from the same moment. Images are
+     * aggregated in a subquery, as joining them too would multiply the rows.
+     */
     List<ProductSnapshot> findProducts(Collection<String> productIds) {
         return jdbc.sql("""
                         SELECT p.product_id, p.version, p.status, p.category_id, c.path, p.title, p.description,
-                               p.listed_at, %s
+                               p.listed_at, p.seller_id, p.brand,
+                               (SELECT jsonb_agg(jsonb_build_object('url', i.url, 'primary', i.is_primary)
+                                                 ORDER BY i.position)
+                                  FROM mercato_catalog.product_image i
+                                 WHERE i.product_id = p.product_id) AS images,
+                               %s
                           FROM mercato_catalog.product p
                           JOIN mercato_catalog.category c USING (category_id)
                           LEFT JOIN mercato_catalog.sku s USING (product_id)
                          WHERE p.product_id = ANY (:productIds)
                          ORDER BY p.product_id, s.position
                         """.formatted(SKU_COLUMNS))
-                .param("productIds", productIds.toArray(String[]::new))
-                .query(CatalogRepository::products);
+                .param("productIds", ids(productIds))
+                .query(this::products);
     }
 
     List<String> listProductIds(String afterProductId, int limit) {
-        return jdbc.sql("""
-                        SELECT product_id
-                          FROM mercato_catalog.product
-                         WHERE product_id > :after
-                         ORDER BY product_id
-                         LIMIT :limit
-                        """)
-                .param("after", afterProductId)
-                .param("limit", limit)
-                .query(String.class)
-                .list();
+        return dsl.select(PRODUCT.PRODUCT_ID)
+                .from(PRODUCT)
+                .where(PRODUCT.PRODUCT_ID.gt(afterProductId))
+                .orderBy(PRODUCT.PRODUCT_ID)
+                .limit(limit)
+                .fetch(PRODUCT.PRODUCT_ID);
     }
 
     List<SkuOffer> findSkus(Collection<String> skuIds) {
@@ -233,7 +300,7 @@ class CatalogRepository {
                          WHERE s.sku_id = ANY (:skuIds)
                          ORDER BY s.sku_id
                         """.formatted(SKU_COLUMNS))
-                .param("skuIds", skuIds.toArray(String[]::new))
+                .param("skuIds", ids(skuIds))
                 .query((rs, row) -> new SkuOffer(
                         sku(rs),
                         rs.getString("product_id"),
@@ -242,44 +309,80 @@ class CatalogRepository {
                 .list();
     }
 
-    private static List<ProductSnapshot> products(ResultSet rs) throws SQLException {
+    private List<ProductSnapshot> products(ResultSet rs) throws SQLException {
         List<ProductSnapshot> products = new ArrayList<>();
+        List<SkuSnapshot> skus = new ArrayList<>();
+        ProductRow current = null;
         while (rs.next()) {
-            String productId = rs.getString("product_id");
-            if (products.isEmpty() || !products.getLast().productId().equals(productId)) {
+            if (current == null || !current.productId().equals(rs.getString("product_id"))) {
+                if (current != null) {
+                    products.add(current.snapshot(skus));
+                    skus.clear();
+                }
                 OffsetDateTime listedAt = rs.getObject("listed_at", OffsetDateTime.class);
-                products.add(new ProductSnapshot(
-                        productId,
+                String images = rs.getString("images");
+                current = new ProductRow(
+                        rs.getString("product_id"),
                         rs.getLong("version"),
                         ProductStatus.valueOf(rs.getString("status")),
                         rs.getString("category_id"),
                         strings(rs, "path"),
                         rs.getString("title"),
                         rs.getString("description"),
-                        listedAt == null ? null : listedAt.toInstant(),
-                        new ArrayList<>()));
+                        listedAt,
+                        rs.getString("seller_id"),
+                        rs.getString("brand"),
+                        images == null ? List.of() : json.readValue(images, IMAGES));
             }
             if (rs.getString("sku_id") != null) {
-                products.getLast().skus().add(sku(rs));
+                skus.add(sku(rs));
             }
+        }
+        if (current != null) {
+            products.add(current.snapshot(skus));
         }
         return products;
     }
 
-    private static SkuSnapshot sku(ResultSet rs) throws SQLException {
+    /** A product row, held until all of its SKU rows have been read. */
+    private record ProductRow(
+            String productId, long version, ProductStatus status, String categoryId, List<String> categoryPath,
+            String title, String description, OffsetDateTime listedAt, String sellerId, String brand,
+            List<ProductImage> images) {
+
+        ProductSnapshot snapshot(List<SkuSnapshot> skus) {
+            return new ProductSnapshot(
+                    productId, version, status, categoryId, categoryPath, title, description,
+                    listedAt == null ? null : listedAt.toInstant(), List.copyOf(skus), sellerId, brand, images);
+        }
+    }
+
+    private SkuSnapshot sku(ResultSet rs) throws SQLException {
+        List<SkuAttribute> attributes = json.readValue(rs.getString("attributes"), ATTRIBUTES);
         return new SkuSnapshot(
                 rs.getString("sku_id"),
-                rs.getString("seller_id"),
-                rs.getString("spec_name"),
+                rs.getString("sku_seller_id"),
+                Fields.specName(attributes),
                 SkuStatus.valueOf(rs.getString("sku_status")),
                 rs.getLong("price_minor"),
                 rs.getString("currency"),
-                rs.getLong("price_version"));
+                rs.getLong("price_version"),
+                rs.getString("sku_code"),
+                attributes,
+                rs.getString("image_url"));
     }
 
-    private static Category category(ResultSet rs) throws SQLException {
+    private static Category category(CategoryRecord row) {
         return new Category(
-                rs.getString("category_id"), rs.getString("parent_id"), rs.getString("name"), strings(rs, "path"));
+                row.getCategoryId(), row.getParentId(), row.getName(), List.of(row.getPath()), row.getVersion());
+    }
+
+    private static String[] ids(Collection<String> ids) {
+        return ids.stream().filter(Fields::isId).toArray(String[]::new);
+    }
+
+    private JSONB jsonb(List<SkuAttribute> attributes) {
+        return JSONB.valueOf(json.writeValueAsString(attributes));
     }
 
     private static List<String> strings(ResultSet rs, String column) throws SQLException {

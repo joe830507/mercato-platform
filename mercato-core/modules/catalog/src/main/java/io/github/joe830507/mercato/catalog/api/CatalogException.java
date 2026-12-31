@@ -8,17 +8,43 @@ public class CatalogException extends RuntimeException {
         PRODUCT_NOT_FOUND,
         SKU_NOT_FOUND,
         DUPLICATE_ID,
-        INVALID_STATUS_CHANGE
+        INVALID_STATUS_TRANSITION,
+        VERSION_CONFLICT,
+        CATEGORY_NOT_LEAF,
+        CATEGORY_HAS_CHILDREN,
+        CATEGORY_HAS_PRODUCTS,
+        CATEGORY_NAME_EXISTS,
+        SKU_SPEC_NAMES_MISMATCH,
+        SKU_SPEC_DUPLICATE,
+        SKU_CODE_EXISTS,
+        NO_ACTIVE_SKU,
+        PRIMARY_IMAGE_REQUIRED,
+        LAST_ACTIVE_SKU
     }
 
     private final Reason reason;
+    private final Long currentVersion;
 
     public CatalogException(Reason reason, String message) {
+        this(reason, message, null);
+    }
+
+    private CatalogException(Reason reason, String message, Long currentVersion) {
         super(message);
         this.reason = reason;
+        this.currentVersion = currentVersion;
+    }
+
+    public static CatalogException versionConflict(String message, long currentVersion) {
+        return new CatalogException(Reason.VERSION_CONFLICT, message, currentVersion);
     }
 
     public Reason reason() {
         return reason;
+    }
+
+    /** Set for {@link Reason#VERSION_CONFLICT} only. */
+    public Long currentVersion() {
+        return currentVersion;
     }
 }

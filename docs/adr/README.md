@@ -19,7 +19,7 @@
 | ADR-0008 | 身分與授權邊界：雙 Realm、資料驅動 RBAC 與範圍模型 | Accepted | P0 / P2 | [ADR-0008-identity-and-authorization-boundary.md](ADR-0008-identity-and-authorization-boundary.md) |
 | ADR-0009 | 每次請求查資料庫的即時撤權與 Keycloak 最終同步 | Accepted | P0 | [ADR-0009-immediate-revocation-and-keycloak-sync.md](ADR-0009-immediate-revocation-and-keycloak-sync.md) |
 | ADR-0010 | 登入類事件以定期拉取進入審計 | Accepted | P0 | [ADR-0010-login-event-auditing.md](ADR-0010-login-event-auditing.md) |
-| ADR-0011 | 商品聚合邊界：SPU 擁有賣家、版本與事件 | Proposed | P0a / P2 | [ADR-0011-product-aggregate-boundary.md](ADR-0011-product-aggregate-boundary.md) |
+| ADR-0011 | 商品聚合邊界：SPU 擁有賣家、版本與事件 | Accepted | P0a / P2 | [ADR-0011-product-aggregate-boundary.md](ADR-0011-product-aggregate-boundary.md) |
 | ADR-0012 | 資料存取採用 jOOQ，產生的程式碼進版控 | Accepted | P0 | [ADR-0012-jooq-data-access.md](ADR-0012-jooq-data-access.md) |
 | ADR-0013 | 後台前端技術與瀏覽器端 Auth／CORS | Accepted | P0（並行開發） | [ADR-0013-admin-frontend-stack-and-browser-auth.md](ADR-0013-admin-frontend-stack-and-browser-auth.md) |
 

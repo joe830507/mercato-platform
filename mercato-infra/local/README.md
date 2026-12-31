@@ -22,6 +22,31 @@ The [official image](https://github.com/docker-library/docs/blob/master/postgres
 mounts the volume at `/var/lib/postgresql` and sets `PGDATA` to
 `/var/lib/postgresql/18/docker`.
 
+## Catalog V3 and existing development databases
+
+The `catalog` V3 migration does not backfill. A database whose catalog tables are
+empty upgrades in place; nothing needs to be reset. If the catalog already holds
+any category, product or SKU (sample data included), the application stops at
+startup with `mercato_catalog is not empty`; the migration is rolled back and
+nothing is changed. In that case recreate the whole database, not just the catalog tables: the outbox
+still holds the old event keys, so reloading the same sample IDs would fail.
+
+This **deletes all local PostgreSQL data**, including IAM accounts, roles and
+audit logs. Export anything you need first. Keycloak keeps its own volume and
+users, so afterwards restore the accounts with the
+[staff import](IAM.md) or create the first administrator again.
+Read the 26.1 note under [Commands](#commands) before running `down`.
+
+```bash
+docker compose -f mercato-infra/local/compose.yaml down
+docker volume rm mercato-local_mercato-postgres-18-data
+docker compose -f mercato-infra/local/compose.yaml up -d
+```
+
+To load the sample catalog again, start the application with
+`MERCATO_SAMPLE_DATA_ENABLED=true`. `start_iam.py` does not pass that variable to
+the backend, so starting with it loads no sample data: start the jar directly.
+
 ## Default Ports & Local-Only Credentials
 
 Copy `.env.example` to `.env` if you want to override defaults.
