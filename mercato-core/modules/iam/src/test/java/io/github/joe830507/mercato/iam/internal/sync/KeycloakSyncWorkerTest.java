@@ -107,7 +107,7 @@ class KeycloakSyncWorkerTest {
         KeycloakAdminClient keycloak = new KeycloakAdminClient(JsonMapper.builder().build(),
                 "http://localhost:" + server.getAddress().getPort() + "/realms/test", "sync", "test-only");
         worker = new KeycloakSyncWorker(tasks, Map.of(ActorRealm.BUYER, keycloak, ActorRealm.STAFF, keycloak),
-                Duration.ofMillis(500), clock, meters);
+                Duration.ofMillis(500), "", clock, meters);
     }
 
     @AfterEach

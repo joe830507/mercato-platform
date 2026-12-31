@@ -251,9 +251,16 @@ class KeycloakAdminClient {
                     .collect(Collectors.toUnmodifiableSet());
         }
 
-        /** Sends a link with which the user completes the given required actions. */
-        void sendActionsEmail(List<String> actions) {
-            call("setup-email", request(usersUri + id + "/execute-actions-email")
+        /**
+         * Sends a link with which the user completes the given required actions.
+         *
+         * @param redirectUri where the last page leads back to, registered for {@code clientId}; Keycloak shows no
+         *                    link if it is blank
+         */
+        void sendActionsEmail(List<String> actions, String clientId, String redirectUri) {
+            String query = redirectUri == null || redirectUri.isBlank()
+                    ? "" : "?client_id=" + encode(clientId) + "&redirect_uri=" + encode(redirectUri);
+            call("setup-email", request(usersUri + id + "/execute-actions-email" + query)
                     .PUT(BodyPublishers.ofString(json.writeValueAsString(actions))));
         }
 

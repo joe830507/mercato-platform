@@ -73,6 +73,9 @@ mercato:
       buyer-client-secret: ${MERCATO_BUYER_IAM_SYNC_SECRET:}
       # Also needed without the sync: creating staff adds the user to Keycloak first
       staff-client-secret: ${MERCATO_STAFF_IAM_SYNC_SECRET:}
+      # Where Keycloak's page after a staff setup link leads back to: the admin frontend. Must be a valid redirect
+      # URI of the staff client mercato-admin, otherwise the setup email is not sent.
+      staff-setup-redirect-uri: ${MERCATO_STAFF_SETUP_REDIRECT_URI:http://localhost:5173/}
     event-pull:
       # Copies login and admin events from Keycloak to the audit logs (mercato-infra/local/IAM.md). Turn it on only
       # once every running instance can read audit logs with outcome FAILED; those rows can never be deleted.

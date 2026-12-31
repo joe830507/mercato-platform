@@ -293,6 +293,22 @@ SELECT account_id, pending_since, attempt_count, next_attempt_at, last_error
 FROM mercato_iam.keycloak_sync_tasks WHERE requested_version > synced_version ORDER BY pending_since;
 ```
 
+The last page of a staff setup link leads back to MERCATO_STAFF_SETUP_REDIRECT_URI, by default
+http://localhost:5173/. Set it to the admin frontend's address elsewhere, and add that address to Valid redirect
+URIs of the client mercato-admin in realm mercato-staff; otherwise no setup email is sent and last_error shows
+HTTP_400 setup-email. The realm template already allows the default, so an imported realm needs no change for it.
+If an existing realm lacks it: Admin Console → mercato-staff → Clients → mercato-admin → Settings → Valid redirect
+URIs, add http://localhost:5173/* and save. Restarting with --import-realm does not update existing realms.
+Links sent before the change keep ending without a link; resend the setup email if needed.
+
+**Older setup links keep working.** Keycloak invalidates only the link that was used. Any other unexpired one,
+such as the first after a resend, can still replace the password and add an authenticator, without knowing the old
+ones (seen with 26.8.4). Signing the user out, disabling and enabling, and notBefore do not revoke it. If a setup
+mail may have reached someone else, disable the account and leave it disabled for the 12 hours the link lasts. To
+revoke all outstanding links at once, delete the hmac-generated provider under mercato-staff → Realm settings →
+Keys → Add providers; Keycloak creates a new key. Expect this to sign all staff out, and resend the setup emails
+of those who had not finished.
+
 Failed tasks are retried forever, at most 30 seconds apart. HTTP_401 or HTTP_403 in last_error points
 to the client's secret, scope or role, HTTP_404 to a user missing in Keycloak. Watch
 mercato_iam_keycloak_sync_oldest_pending_seconds and mercato_iam_keycloak_sync_failed_total.
