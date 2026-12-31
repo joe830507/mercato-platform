@@ -1,7 +1,7 @@
 # 商品目錄與搜尋（Catalog & Search）系統分析與設計
 
 > **依據**：[Catalog PRD & SRS](../catalog/prd-srs.md)（以下簡稱 PRD）、[`mercato.md`](../mercato.md)；權限、審計與錯誤語意沿用 [IAM 設計](iam.md)。需求內容不在此重抄，只寫怎麼做。
-> **狀態**：草案。架構取捨見 [ADR-0011](../adr/ADR-0011-product-aggregate-boundary.md)。與 PRD 不同之處見[第十一節](#十一需求差異與待確認)，PRD 更新前以本文件為準。
+> **架構取捨**：見 [ADR-0011](../adr/ADR-0011-product-aggregate-boundary.md)。與 PRD 不同之處見[第十一節](#十一需求差異與待確認)，PRD 更新前以本文件為準。
 > **標示**：〔已實作〕是 main 上已有的行為；〔新增〕是本次設計、尚未寫程式。「實測」指 2026-12-29 以 PostgreSQL 16.15 容器驗證過 SQL 行為，不代表 Java 已完成；其餘標「待實測」。
 > **版本更新**：本機 Compose 與 Testcontainers 已升級至 PostgreSQL 18.7。下列 16.15 實測紀錄保留原測試版本。
 

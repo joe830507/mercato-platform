@@ -62,23 +62,52 @@
       "categoryId": "cat_headphones",
       "title": "無線藍牙耳機 Air Pro 3",
       "description": "主動降噪，續航 30 小時。",
+      "brand": "Aurio",
+      "images": [
+        {
+          "url": "https://images.example.com/prd_bt_headphones/main.jpg",
+          "primary": true
+        },
+        {
+          "url": "https://images.example.com/prd_bt_headphones/side.jpg",
+          "primary": false
+        }
+      ],
       "status": "ACTIVE",
       "skus": [
         {
           "skuId": "sku_bt_headphones_black",
-          "specName": "曜石黑",
+          "skuCode": "BT-HEADPHONES-BLACK",
+          "attributes": [
+            {
+              "name": "顏色",
+              "value": "曜石黑"
+            }
+          ],
           "priceMinor": 299000,
           "status": "ACTIVE"
         },
         {
           "skuId": "sku_bt_headphones_white",
-          "specName": "珍珠白",
+          "skuCode": "BT-HEADPHONES-WHITE",
+          "attributes": [
+            {
+              "name": "顏色",
+              "value": "珍珠白"
+            }
+          ],
           "priceMinor": 299000,
           "status": "ACTIVE"
         },
         {
           "skuId": "sku_bt_headphones_limited",
-          "specName": "限定藍",
+          "skuCode": "BT-HEADPHONES-LIMITED",
+          "attributes": [
+            {
+              "name": "顏色",
+              "value": "限定藍"
+            }
+          ],
           "priceMinor": 349000,
           "status": "ACTIVE"
         }
@@ -89,17 +118,36 @@
       "categoryId": "cat_headphones",
       "title": "有線入耳式耳機 Type-C",
       "description": "免充電，隨插即用。",
+      "brand": "Aurio",
+      "images": [
+        {
+          "url": "https://images.example.com/prd_wired_earphones/main.jpg",
+          "primary": true
+        }
+      ],
       "status": "ACTIVE",
       "skus": [
         {
           "skuId": "sku_wired_earphones_std",
-          "specName": "標準版",
+          "skuCode": "WIRED-EARPHONES-STD",
+          "attributes": [
+            {
+              "name": "版本",
+              "value": "標準版"
+            }
+          ],
           "priceMinor": 39000,
           "status": "ACTIVE"
         },
         {
           "skuId": "sku_wired_earphones_mic",
-          "specName": "附麥克風",
+          "skuCode": "WIRED-EARPHONES-MIC",
+          "attributes": [
+            {
+              "name": "版本",
+              "value": "附麥克風"
+            }
+          ],
           "priceMinor": 49000,
           "status": "ACTIVE"
         }
@@ -110,11 +158,24 @@
       "categoryId": "cat_headphones",
       "title": "電競耳機麥克風 7.1 聲道",
       "description": "低延遲，附可拆式麥克風。",
+      "brand": "Keyforge",
+      "images": [
+        {
+          "url": "https://images.example.com/prd_gaming_headset/main.jpg",
+          "primary": true
+        }
+      ],
       "status": "ACTIVE",
       "skus": [
         {
           "skuId": "sku_gaming_headset_std",
-          "specName": "黑色",
+          "skuCode": "GAMING-HEADSET-STD",
+          "attributes": [
+            {
+              "name": "顏色",
+              "value": "黑色"
+            }
+          ],
           "priceMinor": 189000,
           "status": "ACTIVE"
         }
@@ -125,17 +186,36 @@
       "categoryId": "cat_speakers",
       "title": "防水藍牙喇叭 Mini",
       "description": "IPX7 防水，可雙機串聯。",
+      "brand": "Sonata",
+      "images": [
+        {
+          "url": "https://images.example.com/prd_bt_speaker/main.jpg",
+          "primary": true
+        }
+      ],
       "status": "ACTIVE",
       "skus": [
         {
           "skuId": "sku_bt_speaker_red",
-          "specName": "紅色",
+          "skuCode": "BT-SPEAKER-RED",
+          "attributes": [
+            {
+              "name": "顏色",
+              "value": "紅色"
+            }
+          ],
           "priceMinor": 129000,
           "status": "ACTIVE"
         },
         {
           "skuId": "sku_bt_speaker_blue",
-          "specName": "藍色",
+          "skuCode": "BT-SPEAKER-BLUE",
+          "attributes": [
+            {
+              "name": "顏色",
+              "value": "藍色"
+            }
+          ],
           "priceMinor": 129000,
           "status": "ACTIVE"
         }
@@ -146,17 +226,36 @@
       "categoryId": "cat_speakers",
       "title": "家庭劇院聲霸 SB-500",
       "description": "附無線重低音。",
+      "brand": "Sonata",
+      "images": [
+        {
+          "url": "https://images.example.com/prd_soundbar/main.jpg",
+          "primary": true
+        }
+      ],
       "status": "ACTIVE",
       "skus": [
         {
           "skuId": "sku_soundbar_std",
-          "specName": "單機",
+          "skuCode": "SOUNDBAR-STD",
+          "attributes": [
+            {
+              "name": "組合",
+              "value": "單機"
+            }
+          ],
           "priceMinor": 699000,
           "status": "ACTIVE"
         },
         {
           "skuId": "sku_soundbar_bundle",
-          "specName": "含重低音",
+          "skuCode": "SOUNDBAR-BUNDLE",
+          "attributes": [
+            {
+              "name": "組合",
+              "value": "含重低音"
+            }
+          ],
           "priceMinor": 999000,
           "status": "ACTIVE"
         }
@@ -167,23 +266,60 @@
       "categoryId": "cat_phones",
       "title": "智慧型手機 X15 5G",
       "description": "6.1 吋螢幕，三鏡頭。",
+      "brand": "Lumo",
+      "images": [
+        {
+          "url": "https://images.example.com/prd_phone_x15/main.jpg",
+          "primary": true
+        }
+      ],
       "status": "ACTIVE",
       "skus": [
         {
           "skuId": "sku_phone_x15_128",
-          "specName": "黑色 / 128GB",
+          "skuCode": "PHONE-X15-128",
+          "attributes": [
+            {
+              "name": "顏色",
+              "value": "黑色"
+            },
+            {
+              "name": "容量",
+              "value": "128GB"
+            }
+          ],
           "priceMinor": 2490000,
           "status": "ACTIVE"
         },
         {
           "skuId": "sku_phone_x15_256",
-          "specName": "黑色 / 256GB",
+          "skuCode": "PHONE-X15-256",
+          "attributes": [
+            {
+              "name": "顏色",
+              "value": "黑色"
+            },
+            {
+              "name": "容量",
+              "value": "256GB"
+            }
+          ],
           "priceMinor": 2840000,
           "status": "ACTIVE"
         },
         {
           "skuId": "sku_phone_x15_512",
-          "specName": "白色 / 512GB",
+          "skuCode": "PHONE-X15-512",
+          "attributes": [
+            {
+              "name": "顏色",
+              "value": "白色"
+            },
+            {
+              "name": "容量",
+              "value": "512GB"
+            }
+          ],
           "priceMinor": 3540000,
           "status": "ACTIVE"
         }
@@ -194,17 +330,36 @@
       "categoryId": "cat_phones",
       "title": "USB-C 快速充電器 65W",
       "description": "可同時為筆電與手機充電。",
+      "brand": "Voltix",
+      "images": [
+        {
+          "url": "https://images.example.com/prd_usb_charger/main.jpg",
+          "primary": true
+        }
+      ],
       "status": "ACTIVE",
       "skus": [
         {
           "skuId": "sku_usb_charger_1p",
-          "specName": "單孔",
+          "skuCode": "USB-CHARGER-1P",
+          "attributes": [
+            {
+              "name": "孔數",
+              "value": "單孔"
+            }
+          ],
           "priceMinor": 69000,
           "status": "ACTIVE"
         },
         {
           "skuId": "sku_usb_charger_3p",
-          "specName": "三孔",
+          "skuCode": "USB-CHARGER-3P",
+          "attributes": [
+            {
+              "name": "孔數",
+              "value": "三孔"
+            }
+          ],
           "priceMinor": 109000,
           "status": "ACTIVE"
         }
@@ -215,11 +370,24 @@
       "categoryId": "cat_phones",
       "title": "X15 透明防摔手機殼",
       "description": "軍規防摔。",
+      "brand": "Lumo",
+      "images": [
+        {
+          "url": "https://images.example.com/prd_phone_case/main.jpg",
+          "primary": true
+        }
+      ],
       "status": "ACTIVE",
       "skus": [
         {
           "skuId": "sku_phone_case_std",
-          "specName": "透明",
+          "skuCode": "PHONE-CASE-STD",
+          "attributes": [
+            {
+              "name": "顏色",
+              "value": "透明"
+            }
+          ],
           "priceMinor": 35000,
           "status": "ACTIVE"
         }
@@ -230,17 +398,36 @@
       "categoryId": "cat_kitchen",
       "title": "琺瑯鑄鐵鍋",
       "description": "受熱均勻，適合燉煮。",
+      "brand": "Hearth",
+      "images": [
+        {
+          "url": "https://images.example.com/prd_cast_iron_pot/main.jpg",
+          "primary": true
+        }
+      ],
       "status": "ACTIVE",
       "skus": [
         {
           "skuId": "sku_cast_iron_pot_20",
-          "specName": "20 公分",
+          "skuCode": "CAST-IRON-POT-20",
+          "attributes": [
+            {
+              "name": "尺寸",
+              "value": "20 公分"
+            }
+          ],
           "priceMinor": 268000,
           "status": "ACTIVE"
         },
         {
           "skuId": "sku_cast_iron_pot_24",
-          "specName": "24 公分",
+          "skuCode": "CAST-IRON-POT-24",
+          "attributes": [
+            {
+              "name": "尺寸",
+              "value": "24 公分"
+            }
+          ],
           "priceMinor": 328000,
           "status": "ACTIVE"
         }
@@ -251,17 +438,36 @@
       "categoryId": "cat_kitchen",
       "title": "手搖咖啡磨豆機",
       "description": "不鏽鋼錐形刀盤。",
+      "brand": "Hearth",
+      "images": [
+        {
+          "url": "https://images.example.com/prd_coffee_grinder/main.jpg",
+          "primary": true
+        }
+      ],
       "status": "ACTIVE",
       "skus": [
         {
           "skuId": "sku_coffee_grinder_std",
-          "specName": "標準",
+          "skuCode": "COFFEE-GRINDER-STD",
+          "attributes": [
+            {
+              "name": "版本",
+              "value": "標準"
+            }
+          ],
           "priceMinor": 148000,
           "status": "ACTIVE"
         },
         {
           "skuId": "sku_coffee_grinder_old",
-          "specName": "舊版（已停售）",
+          "skuCode": "COFFEE-GRINDER-OLD",
+          "attributes": [
+            {
+              "name": "版本",
+              "value": "舊版（已停售）"
+            }
+          ],
           "priceMinor": 98000,
           "status": "INACTIVE"
         }
@@ -272,23 +478,48 @@
       "categoryId": "cat_storage",
       "title": "可折疊收納箱",
       "description": "附上蓋，可堆疊。",
+      "brand": null,
+      "images": [
+        {
+          "url": "https://images.example.com/prd_storage_box/main.jpg",
+          "primary": true
+        }
+      ],
       "status": "ACTIVE",
       "skus": [
         {
           "skuId": "sku_storage_box_s",
-          "specName": "小",
+          "skuCode": "STORAGE-BOX-S",
+          "attributes": [
+            {
+              "name": "尺寸",
+              "value": "小"
+            }
+          ],
           "priceMinor": 19900,
           "status": "ACTIVE"
         },
         {
           "skuId": "sku_storage_box_m",
-          "specName": "中",
+          "skuCode": "STORAGE-BOX-M",
+          "attributes": [
+            {
+              "name": "尺寸",
+              "value": "中"
+            }
+          ],
           "priceMinor": 29900,
           "status": "ACTIVE"
         },
         {
           "skuId": "sku_storage_box_l",
-          "specName": "大",
+          "skuCode": "STORAGE-BOX-L",
+          "attributes": [
+            {
+              "name": "尺寸",
+              "value": "大"
+            }
+          ],
           "priceMinor": 39900,
           "status": "ACTIVE"
         }
@@ -299,23 +530,60 @@
       "categoryId": "cat_tops",
       "title": "純棉圓領短袖 T 恤",
       "description": "重磅純棉。",
+      "brand": "Plainfield",
+      "images": [
+        {
+          "url": "https://images.example.com/prd_cotton_tee/main.jpg",
+          "primary": true
+        }
+      ],
       "status": "ACTIVE",
       "skus": [
         {
           "skuId": "sku_cotton_tee_bs",
-          "specName": "黑 / S",
+          "skuCode": "COTTON-TEE-BS",
+          "attributes": [
+            {
+              "name": "顏色",
+              "value": "黑"
+            },
+            {
+              "name": "尺寸",
+              "value": "S"
+            }
+          ],
           "priceMinor": 39000,
           "status": "ACTIVE"
         },
         {
           "skuId": "sku_cotton_tee_bm",
-          "specName": "黑 / M",
+          "skuCode": "COTTON-TEE-BM",
+          "attributes": [
+            {
+              "name": "顏色",
+              "value": "黑"
+            },
+            {
+              "name": "尺寸",
+              "value": "M"
+            }
+          ],
           "priceMinor": 39000,
           "status": "ACTIVE"
         },
         {
           "skuId": "sku_cotton_tee_wl",
-          "specName": "白 / L",
+          "skuCode": "COTTON-TEE-WL",
+          "attributes": [
+            {
+              "name": "顏色",
+              "value": "白"
+            },
+            {
+              "name": "尺寸",
+              "value": "L"
+            }
+          ],
           "priceMinor": 39000,
           "status": "ACTIVE"
         }
@@ -326,17 +594,36 @@
       "categoryId": "cat_shoes",
       "title": "輕量慢跑鞋",
       "description": "透氣網布鞋面。",
+      "brand": "Strider",
+      "images": [
+        {
+          "url": "https://images.example.com/prd_running_shoes/main.jpg",
+          "primary": true
+        }
+      ],
       "status": "ACTIVE",
       "skus": [
         {
           "skuId": "sku_running_shoes_26",
-          "specName": "26 公分",
+          "skuCode": "RUNNING-SHOES-26",
+          "attributes": [
+            {
+              "name": "尺寸",
+              "value": "26 公分"
+            }
+          ],
           "priceMinor": 228000,
           "status": "ACTIVE"
         },
         {
           "skuId": "sku_running_shoes_27",
-          "specName": "27 公分",
+          "skuCode": "RUNNING-SHOES-27",
+          "attributes": [
+            {
+              "name": "尺寸",
+              "value": "27 公分"
+            }
+          ],
           "priceMinor": 228000,
           "status": "ACTIVE"
         }
@@ -347,11 +634,24 @@
       "categoryId": "cat_headphones",
       "title": "經典頭戴式耳機（已停售）",
       "description": "舊款，供下架狀態示範。",
+      "brand": "Aurio",
+      "images": [
+        {
+          "url": "https://images.example.com/prd_old_headphones/main.jpg",
+          "primary": true
+        }
+      ],
       "status": "INACTIVE",
       "skus": [
         {
           "skuId": "sku_old_headphones_std",
-          "specName": "黑色",
+          "skuCode": "OLD-HEADPHONES-STD",
+          "attributes": [
+            {
+              "name": "顏色",
+              "value": "黑色"
+            }
+          ],
           "priceMinor": 159000,
           "status": "ACTIVE"
         }
@@ -362,11 +662,24 @@
       "categoryId": "cat_headphones",
       "title": "新一代降噪耳機（尚未上架）",
       "description": "草稿，供草稿狀態示範。",
+      "brand": "Aurio",
+      "images": [
+        {
+          "url": "https://images.example.com/prd_next_headphones/main.jpg",
+          "primary": true
+        }
+      ],
       "status": "DRAFT",
       "skus": [
         {
           "skuId": "sku_next_headphones_std",
-          "specName": "黑色",
+          "skuCode": "NEXT-HEADPHONES-STD",
+          "attributes": [
+            {
+              "name": "顏色",
+              "value": "黑色"
+            }
+          ],
           "priceMinor": 499000,
           "status": "ACTIVE"
         }

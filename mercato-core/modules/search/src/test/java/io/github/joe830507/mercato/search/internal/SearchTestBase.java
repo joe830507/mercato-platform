@@ -102,7 +102,8 @@ abstract class SearchTestBase {
     }
 
     static SkuSnapshot sku(String specName, long price, SkuStatus status) {
-        return new SkuSnapshot("sku_" + UUID.randomUUID(), "sel_self_operated", specName, status, price, "TWD", 1);
+        return new SkuSnapshot(
+                "sku_" + UUID.randomUUID(), "sel_self_operated", specName, status, price, "TWD", 1, null, null, null);
     }
 
     static ProductSnapshot product(String id, String title, SkuSnapshot... skus) {
@@ -112,7 +113,7 @@ abstract class SearchTestBase {
     static ProductSnapshot product(
             String id, long version, ProductStatus status, String title, List<String> path, Instant listedAt,
             SkuSnapshot... skus) {
-        return new ProductSnapshot(id, version, status, path.getLast(), path, title, "", listedAt, List.of(skus));
+        return new ProductSnapshot(id, version, status, path.getLast(), path, title, "", listedAt, List.of(skus), null, null, null);
     }
 
     void index(ProductSnapshot... products) {

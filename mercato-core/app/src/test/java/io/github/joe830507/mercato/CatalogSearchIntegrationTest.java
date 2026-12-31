@@ -6,8 +6,10 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import io.github.joe830507.mercato.catalog.api.CatalogModuleApi;
 import io.github.joe830507.mercato.catalog.api.NewProduct;
 import io.github.joe830507.mercato.catalog.api.NewSku;
+import io.github.joe830507.mercato.catalog.api.ProductImage;
 import io.github.joe830507.mercato.catalog.api.ProductSnapshot;
 import io.github.joe830507.mercato.catalog.api.ProductStatus;
+import io.github.joe830507.mercato.catalog.api.SkuAttribute;
 import io.github.joe830507.mercato.catalog.api.SkuStatus;
 import io.github.joe830507.mercato.libs.eventenvelope.EventTopics;
 import io.github.joe830507.mercato.libs.eventenvelope.Money;
@@ -78,6 +80,9 @@ class CatalogSearchIntegrationTest {
     static void registerContainerProperties(DynamicPropertyRegistry registry) {
         MercatoContainers.registerProperties(registry, POSTGRES, REDIS);
     }
+
+    private static final List<ProductImage> IMAGES =
+            List.of(new ProductImage("https://images.example.com/main.jpg", true));
 
     @LocalServerPort
     private int port;
@@ -221,7 +226,61 @@ class CatalogSearchIntegrationTest {
         assertThat(sku.get("priceMinor").asLong()).isEqualTo(148_000);
         assertThat(sku.get("currency").asString()).isEqualTo("TWD");
         assertThat(sku.get("priceVersion").asLong()).isEqualTo(1);
-        assertThat(get("/api/v1/products/categories", 200)).hasSize(11);
+        assertThat(sku.get("specName").asString()).isEqualTo("標準");
+    }
+
+    @Test
+    void productDetailShowsBrandImagesAndAttributesButNoSkuCode() throws Exception {
+        JsonNode headphones = get("/api/v1/products/prd_bt_headphones", 200);
+
+        assertThat(headphones.get("brand").asString()).isEqualTo("Aurio");
+        assertThat(headphones.get("images")).isEqualTo(json.readTree("""
+                [{"url": "https://images.example.com/prd_bt_headphones/main.jpg", "primary": true},
+                 {"url": "https://images.example.com/prd_bt_headphones/side.jpg", "primary": false}]
+                """));
+        JsonNode sku = headphones.get("skus").get(0);
+        assertThat(sku.propertyNames()).containsExactlyInAnyOrder("skuId", "sellerId", "specName", "attributes",
+                "imageUrl", "priceMinor", "currency", "priceVersion");
+        assertThat(sku.get("attributes")).isEqualTo(json.readTree("""
+                [{"name": "顏色", "value": "曜石黑"}]
+                """));
+        assertThat(sku.get("imageUrl").isNull()).isTrue();
+        assertThat(get("/api/v1/products/prd_storage_box", 200).get("brand").isNull()).isTrue();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"prd_bt_headphones", "prd_unknown"})
+    void productDetailIsNeverCached(String productId) throws Exception {
+        HttpResponse<String> response = http.send(
+                HttpRequest.newBuilder(URI.create("http://localhost:" + port + "/api/v1/products/" + productId))
+                        .build(),
+                HttpResponse.BodyHandlers.ofString());
+
+        assertThat(response.headers().firstValue("Cache-Control"))
+                .hasValueSatisfying(value -> assertThat(value).contains("no-store"));
+    }
+
+    @Test
+    void categoriesCarryTheirVersionParentsFirst() throws Exception {
+        JsonNode categories = get("/api/v1/products/categories", 200);
+
+        assertThat(categories).hasSize(11);
+        assertThat(categories.get(0).propertyNames())
+                .containsExactlyInAnyOrder("categoryId", "parentId", "name", "version");
+        assertThat(categories.get(0).get("version").asLong()).isEqualTo(1);
+        assertThat(categories.get(0).get("parentId").isNull()).isTrue();
+    }
+
+    @Test
+    void archivedProductsAreInvisibleToBuyers() throws Exception {
+        String id = newProduct("封存商品");
+        deliverEvents();
+
+        changeStatus(id, ProductStatus.ARCHIVED);
+
+        get("/api/v1/products/" + id, 404);
+        deliverEvents();
+        assertThat(findAll("封存商品")).isEmpty();
     }
 
     @Test
@@ -243,7 +302,7 @@ class CatalogSearchIntegrationTest {
         deliverEvents();
         assertThat(findAll("待下架商品")).hasSize(1);
 
-        catalog.changeStatus(id, ProductStatus.INACTIVE);
+        changeStatus(id, ProductStatus.INACTIVE);
 
         get("/api/v1/products/" + id, 404);
         assertThat(findAll("待下架商品")).hasSize(1);
@@ -257,17 +316,19 @@ class CatalogSearchIntegrationTest {
         String sku = id + "_a";
         deliverEvents();
 
-        catalog.updateProduct(id, "cat_kitchen", "改名", "");
-        catalog.changePrice(sku, Money.twd(700));
+        catalog.updateProduct(id, version(id), "cat_kitchen", "改名", "", null, IMAGES);
+        changePrice(id, sku, 700);
         deliverEvents();
         assertThat(findAll("原名")).isEmpty();
         assertThat(findAll("改名")).containsExactly(new ProductHit(id, "cat_kitchen", "改名", 200, 700, "TWD"));
 
-        catalog.changeSkuStatus(id + "_b", SkuStatus.INACTIVE);
+        catalog.changeSkuStatus(id + "_b", version(id), SkuStatus.INACTIVE);
         deliverEvents();
         assertThat(findAll("改名")).containsExactly(new ProductHit(id, "cat_kitchen", "改名", 700, 700, "TWD"));
 
-        catalog.changeSkuStatus(sku, SkuStatus.INACTIVE);
+        // A listed product keeps one active SKU, so the way to hide it is to delist it.
+        changeStatus(id, ProductStatus.INACTIVE);
+        catalog.changeSkuStatus(sku, version(id), SkuStatus.INACTIVE);
         deliverEvents();
         assertThat(findAll("改名")).isEmpty();
     }
@@ -323,8 +384,8 @@ class CatalogSearchIntegrationTest {
             Future<?> changes = executor.submit(() -> {
                 for (int round = 1; round <= 5; round++) {
                     for (String id : ids) {
-                        catalog.changePrice(id + "_a", Money.twd(1_000L * round));
-                        catalog.changeStatus(id, round % 2 == 0 ? ProductStatus.ACTIVE : ProductStatus.INACTIVE);
+                        changePrice(id, id + "_a", 1_000L * round);
+                        changeStatus(id, round % 2 == 0 ? ProductStatus.ACTIVE : ProductStatus.INACTIVE);
                     }
                     newProduct("重建商品");
                 }
@@ -366,7 +427,7 @@ class CatalogSearchIntegrationTest {
     void refusedChangeSendsNoEvent() {
         long events = jdbc.queryForObject("SELECT count(*) FROM mercato_outbox.outbox_events", Long.class);
 
-        assertThatThrownBy(() -> catalog.changePrice("sku_bt_speaker_red", Money.twd(150)))
+        assertThatThrownBy(() -> changePrice("prd_bt_speaker", "sku_bt_speaker_red", 150))
                 .isInstanceOf(IllegalArgumentException.class);
 
         assertThat(jdbc.queryForObject("SELECT count(*) FROM mercato_outbox.outbox_events", Long.class))
@@ -375,11 +436,28 @@ class CatalogSearchIntegrationTest {
 
     private String newProduct(String title) {
         String id = "prd_" + UUID.randomUUID();
-        catalog.createProduct(new NewProduct(id, "cat_storage", title, "", List.of(
-                new NewSku(id + "_a", "sel_self_operated", "甲", Money.twd(100)),
-                new NewSku(id + "_b", "sel_self_operated", "乙", Money.twd(200)))));
-        catalog.changeStatus(id, ProductStatus.ACTIVE);
+        catalog.createProduct(new NewProduct(
+                id, "sel_self_operated", "cat_storage", title, "", null, IMAGES,
+                List.of(newSku(id + "_a", "甲", 100), newSku(id + "_b", "乙", 200))));
+        changeStatus(id, ProductStatus.ACTIVE);
         return id;
+    }
+
+    private static NewSku newSku(String skuId, String color, long price) {
+        return new NewSku(skuId, skuId.substring(skuId.length() - 38), List.of(new SkuAttribute("顏色", color)),
+                null, null, Money.twd(price));
+    }
+
+    private long version(String productId) {
+        return catalog.findProducts(List.of(productId)).getFirst().version();
+    }
+
+    private void changeStatus(String productId, ProductStatus status) {
+        catalog.changeStatus(productId, version(productId), status);
+    }
+
+    private void changePrice(String productId, String skuId, long price) {
+        catalog.changePrice(skuId, version(productId), Money.twd(price));
     }
 
     private void deliverEvents() {
