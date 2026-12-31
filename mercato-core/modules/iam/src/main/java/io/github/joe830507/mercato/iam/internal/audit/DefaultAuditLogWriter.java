@@ -162,17 +162,18 @@ public class DefaultAuditLogWriter implements AuditLogWriter {
         AuditTextSanitizer.Result resourceId =
                 AuditTextSanitizer.redactTokens(AuditTextSanitizer.stripControlCharacters(entry.resourceId()));
         blockedFields.addAll(Collections.nCopies(resourceId.redactions(), "resource_id"));
+        String resourceType = sanitizeRequired(entry.resourceType(), MAX_RESOURCE_TYPE_LENGTH, "unknown");
         AuditLogRecord auditLog = new AuditLogRecord(
                 uuidGenerator.generate(),
                 sanitizeRequired(entry.actorId(), MAX_ACTOR_ID_LENGTH, "unknown"),
                 sanitizeRequired(entry.actorRole(), MAX_ACTOR_ROLE_LENGTH, "NONE"),
                 sanitizeRequired(entry.actorRealm(), MAX_ACTOR_REALM_LENGTH, "unknown"),
                 sanitizeRequired(entry.action(), MAX_ACTION_LENGTH, "UNKNOWN"),
-                sanitizeRequired(entry.resourceType(), MAX_RESOURCE_TYPE_LENGTH, "unknown"),
+                resourceType,
                 sanitizeRequired(resourceId.text(), MAX_RESOURCE_ID_LENGTH, "unknown"),
                 outcome,
-                fieldFilter.filterState(entry.beforeState(), blockedFields),
-                fieldFilter.filterState(entry.afterState(), blockedFields),
+                fieldFilter.filterState(resourceType, entry.beforeState(), blockedFields),
+                fieldFilter.filterState(resourceType, entry.afterState(), blockedFields),
                 truncateReason(reason.text()),
                 fieldFilter.filterMetadata(entry.metadata(), blockedFields),
                 sanitizeRequired(entry.correlationId(), MAX_CORRELATION_ID_LENGTH, "req_unknown"),

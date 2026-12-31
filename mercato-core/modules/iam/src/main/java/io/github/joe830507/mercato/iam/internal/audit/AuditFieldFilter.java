@@ -19,15 +19,22 @@ import tools.jackson.databind.ObjectMapper;
  * Decides which fields of an audit entry may be stored (section 6 of the IAM design).
  *
  * <p>Fields named like a credential are dropped at any depth, and tokens inside text values are redacted.
- * Both are reported to the caller by field name. The before and after states also keep only allowlisted
- * top-level fields.
+ * Both are reported to the caller by field name. The before and after states also keep only the top-level
+ * fields allowlisted for the resource type.
  */
 final class AuditFieldFilter {
 
     private static final Logger log = LoggerFactory.getLogger(AuditFieldFilter.class);
 
-    private static final Set<String> STATE_FIELDS =
+    private static final Set<String> IAM_STATE_FIELDS =
             Set.of("status", "roleCode", "scopeType", "scopeId", "permissionCodes", "version");
+    /** By resource type (section 8.1 of the catalog design), so that {@code name} stays out of IAM's own states. */
+    private static final Map<String, Set<String>> CATALOG_STATE_FIELDS = Map.of(
+            "product", Set.of(
+                    "status", "version", "sellerId", "categoryId", "title", "brand", "imageCount", "skuCount"),
+            "sku", Set.of(
+                    "status", "version", "skuCode", "specName", "priceMinor", "currency", "priceVersion", "imageUrl"),
+            "category", Set.of("name", "parentId", "version"));
     /** Compared with names in lower case and without punctuation, so {@code card_number} matches too. */
     static final List<String> SENSITIVE_NAME_PARTS = List.of(
             "password", "token", "secret", "cookie", "authorization",
@@ -42,11 +49,12 @@ final class AuditFieldFilter {
         this.objectMapper = Objects.requireNonNull(objectMapper, "objectMapper must not be null");
     }
 
-    Map<String, Object> filterState(Map<String, Object> state, List<String> blockedFields) {
+    Map<String, Object> filterState(String resourceType, Map<String, Object> state, List<String> blockedFields) {
+        Set<String> allowed = CATALOG_STATE_FIELDS.getOrDefault(resourceType, IAM_STATE_FIELDS);
         Map<String, Object> filtered = filterMetadata(state, blockedFields);
         if (filtered != null) {
             filtered.keySet().removeIf(name -> {
-                boolean unknown = !STATE_FIELDS.contains(name);
+                boolean unknown = !allowed.contains(name);
                 if (unknown) {
                     log.warn("Dropped audit state field that is not on the allowlist: {}", LogSanitizer.sanitize(name));
                 }

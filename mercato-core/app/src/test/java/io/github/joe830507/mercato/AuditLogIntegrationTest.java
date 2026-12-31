@@ -36,6 +36,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Date;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -349,6 +350,25 @@ class AuditLogIntegrationTest {
                     .contains("AUDIT_SENSITIVE_FIELD_BLOCKED", "password", "accessToken")
                     .doesNotContain("leaked-value");
         });
+    }
+
+    /** Catalog states have their own allowlists; a product without a brand stores it as null. */
+    @Test
+    void storesTheStateFieldsOfACatalogResource() {
+        Map<String, Object> state = new LinkedHashMap<>();
+        state.put("title", "Headphones");
+        state.put("brand", null);
+        state.put("skuCount", 2);
+        state.put("description", "dropped");
+
+        AuditLogRecord written = auditLogWriter.recordDenied(
+                entry().resourceType("product").beforeState(state).afterState(state).build());
+
+        String stored = "{\"brand\": null, \"title\": \"Headphones\", \"skuCount\": 2}";
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT before_state::text || after_state::text FROM mercato_iam.audit_logs WHERE audit_id = ?",
+                String.class, written.auditId()))
+                .isEqualTo(stored + stored);
     }
 
     @Test

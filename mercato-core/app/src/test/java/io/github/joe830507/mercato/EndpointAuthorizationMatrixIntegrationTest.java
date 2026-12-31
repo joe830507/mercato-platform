@@ -119,6 +119,10 @@ class EndpointAuthorizationMatrixIntegrationTest {
             GET      | /api/v1/search/products                                            | 200       | 200   | 200      | 200   | 200
             HEAD     | /api/v1/products/categories                                        | 401       | 200   | 403      | 403   | 403
             POST     | /api/v1/products/categories                                        | 401       | 405   | 403      | 403   | 403
+            GET      | /api/v1/inventory/availability?skuIds=sku_unknown                  | 200       | 200   | 200      | 200   | 200
+            HEAD     | /api/v1/inventory/availability?skuIds=sku_unknown                  | 401       | 200   | 403      | 403   | 403
+            POST     | /api/v1/inventory/availability                                     | 401       | 405   | 403      | 403   | 403
+            GET      | /api/v1/inventory/unknown                                          | 401       | 404   | 403      | 403   | 403
             GET      | /api/v1/me                                                         | 401       | 200   | 403      | 403   | 403
             HEAD     | /api/v1/me                                                         | 401       | 200   | 403      | 403   | 403
             POST     | /api/v1/me                                                         | 401       | 405   | 403      | 403   | 403

@@ -3,11 +3,13 @@ package io.github.joe830507.mercato.iam.internal.audit;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -27,7 +29,7 @@ class AuditFieldFilterTest {
                 "version", 3
         );
 
-        assertThat(filter.filterState(state, blocked)).isEqualTo(state);
+        assertThat(filter.filterState("account", state, blocked)).isEqualTo(state);
         assertThat(blocked).isEmpty();
     }
 
@@ -35,13 +37,37 @@ class AuditFieldFilterTest {
     void stateDropsOtherFieldsWithoutReportingThemAsSensitive() {
         Map<String, Object> state = Map.of("status", "ACTIVE", "email", "someone@example.test", "displayName", "Someone");
 
-        assertThat(filter.filterState(state, blocked)).isEqualTo(Map.of("status", "ACTIVE"));
+        assertThat(filter.filterState("account", state, blocked)).isEqualTo(Map.of("status", "ACTIVE"));
+        assertThat(blocked).isEmpty();
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "product  | status version sellerId categoryId title brand imageCount skuCount",
+            "sku      | status version skuCode specName priceMinor currency priceVersion imageUrl",
+            "category | name parentId version"
+    })
+    void catalogStatesKeepTheirOwnFields(String resourceType, String fields) {
+        Map<String, Object> allowed = new LinkedHashMap<>();
+        List.of(fields.split(" ")).forEach(name -> allowed.put(name, "x"));
+        Map<String, Object> state = new LinkedHashMap<>(allowed);
+        // Not in any list, or only in IAM's.
+        List.of("description", "images", "email", "roleCode").forEach(name -> state.put(name, "x"));
+
+        assertThat(filter.filterState(resourceType, state, blocked)).isEqualTo(allowed);
         assertThat(blocked).isEmpty();
     }
 
     @Test
+    void catalogFieldsAreNotAllowedInOtherStates() {
+        Map<String, Object> state = Map.of("status", "ACTIVE", "name", "Someone", "title", "x", "sellerId", "x");
+
+        assertThat(filter.filterState("account", state, blocked)).isEqualTo(Map.of("status", "ACTIVE"));
+    }
+
+    @Test
     void stateReportsSensitiveFields() {
-        assertThat(filter.filterState(Map.of("status", "ACTIVE", "password", "x"), blocked))
+        assertThat(filter.filterState("account", Map.of("status", "ACTIVE", "password", "x"), blocked))
                 .isEqualTo(Map.of("status", "ACTIVE"));
         assertThat(blocked).containsExactly("password");
     }
@@ -106,6 +132,6 @@ class AuditFieldFilterTest {
     void stripsNulFromValuesAndKeepsNull() {
         assertThat(filter.filterMetadata(Map.of("a", "x\u0000y"), blocked)).isEqualTo(Map.of("a", "xy"));
         assertThat(filter.filterMetadata(null, blocked)).isNull();
-        assertThat(filter.filterState(null, blocked)).isNull();
+        assertThat(filter.filterState("account", null, blocked)).isNull();
     }
 }
