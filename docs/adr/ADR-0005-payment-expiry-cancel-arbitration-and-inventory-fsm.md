@@ -1,7 +1,7 @@
 # ADR-0005：支付、逾時與取消競態仲裁及庫存單向收斂狀態機
 
 - **狀態**：Accepted
-- **日期**：2026-12-27
+- **日期**：2026-12-27（2026-12-31 依模組三設計修訂：名稱對照、期限欄位、依賴反轉、回補上限）
 - **對應版本 / 階段**：`mercato` v1.3 / P0a（批次一第 3 項、批次三第 8–9 項、批次四第 10 項）
 - **相關文件**：
   - [mercato.md](../mercato.md)（第六、十、十一節）
@@ -38,7 +38,7 @@ UPDATE mercato_ordering.orders
    AND status   = :expectedStatus;
 ```
 
-- 狀態 CAS 成功後，在**同一個本地 ACID 交易內**寫入狀態歷程與對應的庫存 Outbox 指令（`Commit`、`Release`、`CancelRestock` 或 `CancelRestockIfCommitted`）。
+- 狀態 CAS 成功後，在**同一個本地 ACID 交易內**寫入狀態歷程與對應的庫存 Outbox 指令（僅限三種標準指令：`Commit`（`mercato.inventory.commit_reservation`）、`Release`（`mercato.inventory.release_reservation`）、`CancelRestock`（`mercato.inventory.cancel_restock`））。
 - 由於「決定勝負」與「發出庫存指令」在同一個資料庫交易內原子提交，徹底消滅跨模組中斷空窗（覆蓋情境 8、9、10）：
   - **取消撞出貨（情境 10）**：兩者競爭 `PREPARING` → `CANCELLING` / `SHIPPED` 的行級 CAS，必然只有一方成功。
   - **付款撞逾時（情境 8）**：兩者競爭 `PENDING_PAYMENT` → `PAID` / `EXPIRED`，結果唯一確定。
@@ -62,22 +62,50 @@ HELD ──────────────┼─── Release ────
 | **`Commit`** | 轉 `COMMITTED`（`reserved_qty -= qty`，確認售出） | 冪等略過（No-Op） | 拒絕／異常告警（寬限期內恢復必須改走 `ReReserveAndCommit`） | **吸收略過**（No-Op，不改變庫存與狀態） |
 | **`Release`** | 轉 `RELEASED`（`reserved_qty -= qty`、`available_qty += qty`） | **冪等略過（No-Op）**（已確認付款不可釋放） | 冪等略過（No-Op） | **吸收略過**（No-Op） |
 | **`ReReserveAndCommit`** | **直接轉 `COMMITTED`**（`reserved_qty -= qty`；原 `Release` 尚未抵達，之後遲到的 `Release` 看到 `COMMITTED` 將自動成為 No-Op） | **視為已完成，直接回報成功**（冪等重試，例如情境 C 當機恢復，絕不重複扣庫存） | 執行條件式原子更新 `WHERE available_qty >= qty`：成功則轉 `COMMITTED`；庫存不足則維持 `RELEASED` 並回報缺貨（由 `Ordering` 觸發自動退款） | **拒絕**（買家或系統已進入不可逆取消，一律由 `Ordering` 退款） |
-| **`CancelRestock`** | 轉 `CANCELLED_RESTOCKED`（`reserved_qty -= qty`、`available_qty += qty`） | 轉 `CANCELLED_RESTOCKED`（`available_qty += qty`） | 轉 `CANCELLED_RESTOCKED`（庫存已釋放，**不重複加回**） | 冪等略過（**絕不重複回補**） |
-| **`CancelRestockIfCommitted`** | **不動（No-Op）**（尚未 Commit，不觸發回補） | 轉 `CANCELLED_RESTOCKED`（`available_qty += qty`） | 冪等略過（No-Op） | 冪等略過（No-Op） |
+| **`CancelRestock`** | 轉 `CANCELLED_RESTOCKED`（`reserved_qty -= qty`、`available_qty += qty`） | 轉 `CANCELLED_RESTOCKED`（`available_qty += qty`） | 轉 `CANCELLED_RESTOCKED`（僅狀態轉移；庫存已釋放，**不重複加回**） | 冪等略過（**絕不重複回補**） |
 
 - **天然抗亂序（情境 A）**：即使付款後秒取消導致 `CancelRestock` 先於 `Commit` 抵達，`HELD` 會直接轉入 `CANCELLED_RESTOCKED` 並回補庫存；隨後遲到的 `Commit` 碰到吸收終態直接安全忽略；反之若 `Commit` 先到再收到 `CancelRestock`，也會從 `COMMITTED` 轉入 `CANCELLED_RESTOCKED` 並回補一次。無論到達順序與重送次數，最終狀態與庫存量完全一致。
+- **三種標準 Outbox 指令契約（無 `CancelRestockIfCommitted`）**：`mercato.inventory.commands.v1` 嚴格僅定義 3 個標準庫存指令——`mercato.inventory.commit_reservation`、`mercato.inventory.release_reservation` 與 `mercato.inventory.cancel_restock`，**不存在**獨立的 `CancelRestockIfCommitted` 指令或事件類型。對齊 `InventoryService.cancelRestock` 實作、[mercato.md](../mercato.md) 與 [ADR-0004](ADR-0004-transactional-outbox-and-event-publisher-abstraction.md)：**已付款訂單的取消與庫存扣減狀態不明之防禦性退款路徑**使用 `mercato.inventory.cancel_restock`（`HELD` 釋放預留並轉 `CANCELLED_RESTOCKED`、`COMMITTED` 回補 `available_qty` 並轉 `CANCELLED_RESTOCKED`、`RELEASED` 僅狀態轉移至 `CANCELLED_RESTOCKED` 且零重複加回、`CANCELLED_RESTOCKED` 冪等略過；若指令早於預留抵達而查無紀錄，則寫入空的 `CANCELLED_RESTOCKED` 墓碑紀錄並拒絕後續同一 `checkoutId` 的預留請求）；相對地，**未付款訂單的逾時或取消**則維持使用 `mercato.inventory.release_reservation`（對齊本文件第 4 節）。
 - **消除 `RELEASED` 恢復語意矛盾**：一般 `Commit` 絕不反向操作 `RELEASED`，只有寬限期晚到付款路徑能顯式呼叫 `ReReserveAndCommit(checkout_id)`，並統一處理 `RELEASED`（重新條件扣庫）、`HELD`（直接收斂為 `COMMITTED` 且令遲到 `Release` 失效）、`COMMITTED`（當機重試冪等成功）與 `CANCELLED_RESTOCKED`（拒絕）四種狀態。
+
+#### 名稱對照
+
+資料庫、程式與事件都用左欄；其他文件的舊名稱一律對應到左欄，不另建新值。
+
+| 本專案使用的名稱 | 其他名稱 |
+| :--- | :--- |
+| 預留狀態 `HELD` | PRD 的 `RESERVED` |
+| 預留狀態 `CANCELLED_RESTOCKED` | PRD 的 `RESTOCKED` |
+| 流水類型 `ADJUST` | PRD 的 `MANUAL_ADJUST` |
+| 流水類型 `CANCEL_RESTOCK` | PRD 的 `RESTOCK` |
+| 方法 `reacquire` | 本文件的 `ReReserveAndCommit` |
+
+#### 轉換的寫法
+
+- 每次轉換先以 `SELECT ... FOR UPDATE` 鎖定預留並讀出目前狀態，再以**明確的前置狀態**做條件更新（`WHERE checkout_id = :id AND status = :expected`），受影響列數不是 `1` 就視為程式錯誤並回滾。
+- `CancelRestock` 不可限定只能從 `COMMITTED` 開始。取消與付款確認是兩個事件，取消可能先到；若只接受 `COMMITTED`，先到的取消會被略過，之後的 `Commit` 又把庫存扣走，這批庫存就再也不會回補。
+
+#### 回補撞上總量上限
+
+單一 SKU 的 `available_qty + reserved_qty` 上限為 1,000 萬（[ADR-0003](ADR-0003-postgresql-conditional-update-for-inventory.md)）。從 `COMMITTED` 回補會增加總量，可能超過上限。此時整筆指令回滾並以 `NonRetryableEventException` 轉 `FAILED`、觸發告警，**不可略過，也不可只回補一部分**。營運先調降庫存，再用既有的事件重送功能處理。
 
 ### 3. 孤兒預留掃描反查 `Ordering`（含 Fail-Safe 跳過，覆蓋情境 B）
 
 當背景程序或 Outbox Relay 停擺超過 45 分鐘後重啟，孤兒預留掃描器（Orphan Reservation Sweeper）遵守嚴格防誤放規則：
 
-1. **僅掃描仍為 `HELD` 且超過安全閾值的預留紀錄**。
+1. **僅掃描仍為 `HELD`、建立超過 45 分鐘，且超過 `reservation.payment_deadline_at` 30 分鐘的預留紀錄**。
 2. **釋放前必須反查 `Ordering` 該訂單的真實狀態**：
    - 訂單為 `PAID`、`PREPARING`、`SHIPPED`、`DELIVERED`、`COMPLETED` → **絕不釋放**，改為補送冪等 `Commit` 指令使其收斂。
    - 訂單為 `CANCELLING` 或 `CANCELLED` → 比照取消流程執行冪等 `CancelRestock`（而非單純 `Release`），確保終態收斂至 `CANCELLED_RESTOCKED`。
    - 訂單為 `EXPIRED` 或確認不存在（建單中途失敗遺留）→ 執行 `Release` 釋放庫存。
    - **查詢失敗（逾時、資料庫異常或網路錯誤）** → 採 **Fail-Safe 跳過**並記錄警告，交由下一輪重試，絕不在資訊不明時盲目釋放庫存。
+   - 訂單仍為 `PENDING_PAYMENT` → 同樣**跳過並記錄警告**。這代表 `ordering` 的逾時工作停擺；勝負由 `ordering` 決定，`inventory` 不可搶先釋放。
+3. **依賴反轉**：掃描由 `inventory` 執行，反查訂單的介面定義在 `inventory.api`，由 `ordering` 實作。`ordering` 會呼叫 `inventory.api`，所以 `inventory` 不可反過來依賴 `ordering.api`，否則形成模組循環。
+4. **啟用條件**：`ordering` 尚未提供實作前，掃描預設關閉；設定為開啟卻找不到實作時，應用程式啟動失敗，不可默默當成「訂單不存在」。
+
+#### `reservation.payment_deadline_at` 只用於監控
+
+`reserve` 的呼叫端傳入付款期限，`inventory` 存在 `reservation.payment_deadline_at`。它只用來計算逾期未釋放的積壓，以及篩選孤兒掃描的對象。**`inventory` 不會因為期限到了就自行釋放**：逾時與付款的勝負只能在 `ordering` 的狀態 CAS 決定，兩邊各自計時會把已付款的庫存放掉。
 
 ### 4. `payment_deadline_at` 與不可變 `first_confirmed_at` 驅動寬限期與當機防呆（情境 5、7、8、C、R1、R2）
 
@@ -91,7 +119,7 @@ HELD ──────────────┼─── Release ────
   2. `first_confirmed_at <= payment_deadline_at + 30m` 且訂單已為 `EXPIRED`（包含期限內付款但逾時排程搶先跑完）：向 `inventory` 呼叫顯式冪等指令 **`ReReserveAndCommit(checkout_id)`**——若原預留為 `RELEASED` 則以條件式原子更新重新扣庫轉 `COMMITTED`；若原 `Release` 尚未到達（仍為 `HELD`）則直接轉 `COMMITTED`（令遲到 `Release` 成為 No-Op）；若為 `COMMITTED`（當機重試）直接回報成功。成功後 `Ordering` 將訂單 CAS 轉 `PAID`；若庫存不足回報缺貨，則維持 `EXPIRED` 並自動觸發退款。
   3. `first_confirmed_at > payment_deadline_at + 30m`：一律觸發自動退款，不轉 `PAID`；若訂單仍為 `PENDING_PAYMENT` 則同時轉 `EXPIRED` 並送出 `Release`。
   4. 訂單為 `CANCELLING` 或 `CANCELLED`（買家已取消）：不論時間早晚，一律觸發自動退款。
-- **恢復途中當機防呆（情境 C）**：若系統在「寬限期內重新保留庫存成功後、更新訂單為 `PAID` 前」當機，重啟時牆上時鐘雖已超過寬限期，由於恢復流程依據不可變的 `first_confirmed_at` 判定，仍會沿著寬限期內路徑冪等完成 `PAID`（不重複扣庫、不誤退款）；而任何在異常路徑下需要觸發防禦性退款的流程，若不確定庫存是否已確認扣減，則搭配 `CancelRestockIfCommitted` 防呆指令，確保不會出現「退了款卻仍扣著庫存」的資損。
+- **恢復途中當機防呆（情境 C）**：若系統在「寬限期內重新保留庫存成功後、更新訂單為 `PAID` 前」當機，重啟時牆上時鐘雖已超過寬限期，由於恢復流程依據不可變的 `first_confirmed_at` 判定，仍會沿著寬限期內路徑冪等完成 `PAID`（不重複扣庫、不誤退款）；而任何在異常路徑下需要觸發防禦性退款的流程，若不確定庫存是否已確認扣減，則統一發出冪等的 `CancelRestock`（`mercato.inventory.cancel_restock`）指令，確保不論預留處於 `HELD`、`COMMITTED` 或 `RELEASED` 皆安全收斂至 `CANCELLED_RESTOCKED`，不會出現「退了款卻仍扣著庫存」或重複回補的資損。
 
 ### 5. `checkout_sessions.settled_payment_id` 防雙重付款（情境 13）
 
@@ -123,7 +151,7 @@ HELD ──────────────┼─── Release ────
 | :--- | :--- |
 | **Saga Orchestrator 直接用同步 RPC 依序呼叫 `inventory` 與 `ordering`（不用 Outbox）** | 跨模組同步呼叫存在無法避免的中斷空窗：在 `inventory` 提交後、`ordering` 提交前當機，就會直接遺失狀態同步；引入分散式 2PC/XA 又會大幅犧牲可用性與鎖持有時間。 |
 | **可逆式庫存預留狀態機（允許狀態自由來回轉換）** | 一旦指令因網路或重試亂序到達（例如 `CancelRestock` 先於 `Commit`），可逆狀態機無法區分「新的確認」還是「遲到的舊確認」，極易造成庫存被二次扣減或重複回補。 |
-| **孤兒預留直接依 TTL 時間到期自動釋放，不反查 `Ordering`** | 當背景程序停擺超過 TTL（情境 B）時，系統會把已付款但尚未收到 `Commit` 的預留當成孤兒釋放，直接製造超賣事故。 |
+| **`inventory` 自行在 15 分鐘到期時釋放，或孤兒預留不反查 `Ordering` 就依時間釋放** | 當背景程序停擺超過 TTL（情境 B）時，系統會把已付款但尚未收到 `Commit` 的預留當成孤兒釋放，直接製造超賣事故。 |
 | **依「金流商回傳時間」或「當下重試時間」判斷 30 分鐘寬限期** | 金流商伺服器時鐘可能偏移或延遲批次結算；若依重試當下時間判斷，則在恢復途中當機跨過邊界（情境 C）時會反覆改變決策結果，破壞冪等收斂。 |
 | **付款明確失敗（刷卡被拒）時立刻取消訂單並釋放庫存** | 買家僅是卡片餘額不足或輸入錯誤，直接釋放庫存會導致極差購物體驗且迫使重新下單；維持 `PENDING_PAYMENT` 讓買家在原 15 分鐘期限內換卡重試（不延長期限），兼顧體驗與公平性。 |
 
@@ -140,7 +168,7 @@ HELD ──────────────┼─── Release ────
 ### 成本與約束
 
 - **訂單狀態不可隨意繞過 CAS**：所有對 `orders.status` 的更新都必須經過統一的狀態機服務與合法轉換表，禁止任何後門 SQL 直接改寫狀態。
-- **跨模組查詢依賴**：孤兒預留掃描需要透過 `ordering.api` 反查訂單狀態（單體內為公開 API 呼叫，P2 拆服務後為 HTTP/gRPC 查詢），且必須嚴格實作 Fail-Safe 跳過語意。
+- **跨模組查詢依賴**：孤兒預留掃描透過 `inventory.api` 定義、`ordering` 實作的介面反查訂單狀態（P2 拆服務後改為 HTTP/gRPC 查詢的實作），且必須嚴格實作 Fail-Safe 跳過語意。
 - **退款人工處理運維**：進入 `MANUAL_REVIEW` 的退款需要搭配對帳排程（情境 12）與後台操作介面（P0a 第 11 項）完成閉環。
 
 ---
@@ -153,7 +181,7 @@ HELD ──────────────┼─── Release ────
 
 - **Barrier 與隨機併發**：情境 8（付款撞逾時）與情境 10（取消撞出貨）以 Barrier 強制跑完兩種先後順序，再疊加 100 輪隨機併發。
 - **中斷點與真實殺程序**：情境 9（處理中斷）與情境 C（恢復途中當機）在關鍵提交點注入中斷，並包含至少一個真實中止進程案例。
-- **亂序與停擺演練**：情境 A 強制讓 `CancelRestock` 早於 `Commit` 到達並各重送一次；情境 B 關閉背景排程並推進可控時鐘 46 分鐘，覆蓋已付款、`CANCELLING`、`CANCELLED`、不存在與查詢失敗五種子情境。
+- **亂序與停擺演練**：情境 A 強制讓 `CancelRestock` 早於 `Commit` 到達並各重送一次；情境 B 關閉背景排程並推進可控時鐘 46 分鐘，覆蓋已付款、`CANCELLING`、`CANCELLED`、不存在與查詢失敗五種子情境，另驗證 `PENDING_PAYMENT` 只告警不釋放。
 - **重試與邊界驗證**：情境 7 測試剛好期限、期限 + 30m、期限 + 30m + 1ms 三個精確時間點；案例 R1、R2 驗證換卡成功與重試不延長期限；情境 11 驗證首次 + 5 次失敗轉 `MANUAL_REVIEW`；情境 13 驗證同結帳雙重付款自動退款一次。
 
 ### 重新評估門檻

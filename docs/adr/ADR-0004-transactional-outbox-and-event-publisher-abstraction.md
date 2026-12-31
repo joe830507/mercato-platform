@@ -1,15 +1,15 @@
 # ADR-0004：Transactional Outbox、Idempotent Inbox 與 EventPublisher 抽象
 
 - **狀態**：Accepted
-- **日期**：2026-12-28
-- **對應版本 / 階段**：`mercato` v1.5 / P0a（批次一第 2 項 PR #5 已合併；批次二 Outbox 強化與第 4 項重送 API 設計定稿）與 P2（Kafka 切換）
+- **日期**：2026-12-28（2026-12-31 依已合併的程式修訂）
+- **對應版本 / 階段**：`mercato` v1.5 / P0a（批次一第 2 項 PR #5 已合併；批次二第 4 項重送 API PR #15 與 Outbox 強化 PR #17 `bfb6def` 已合併）與 P2（Kafka 切換）
 - **相關文件**：
   - [mercato.md](../mercato.md)（第三、六、七、八、十、十一節）
   - [p0a-test-plan.md](../p0a-test-plan.md)（第二節共通規則、第三節不變量 I7、第四節情境 9、第六節第 2 項驗收）
   - [p0a-batch1-acceptance.md](../qa/p0a-batch1-acceptance.md)（P0a 批次一驗收報告與 B1–B4 觀察）
   - [ADR-0002：模組化單體起步與微服務拆分觸發條件](ADR-0002-modular-monolith-first-and-split-criteria.md)
   - [ADR-0005：支付、逾時與取消競態仲裁及庫存單向收斂狀態機](ADR-0005-payment-expiry-cancel-arbitration-and-inventory-fsm.md)
-  - 實作參照：`mercato-core/libs/outbox-core/src/main/java/io/github/joe830507/mercato/libs/outbox/OutboxWriter.java`、`OutboxRelay.java`、`InProcessEventPublisher.java`、`OutboxRelayScheduler.java`、`OutboxReplayService.java`、`mercato-core/libs/outbox-core/src/main/resources/db/migration/outbox/V1__create_outbox_and_inbox_tables.sql`
+  - 實作參照：`mercato-core/libs/outbox-core/src/main/java/io/github/joe830507/mercato/libs/outbox/OutboxWriter.java`、`OutboxRelay.java`、`InProcessEventPublisher.java`、`OutboxRelayScheduler.java`、`OutboxReplayService.java`、`OutboxProperties.java`、`mercato-core/libs/outbox-core/src/main/resources/db/migration/outbox/V1__create_outbox_and_inbox_tables.sql`、`V2__create_outbox_partitions.sql`
 
 ---
 
@@ -69,21 +69,25 @@
 - **PR #5（`V1`）`NOT EXISTS` 基準方案與 `B1` 退化根因**：
   - PR #5 先以 `FOR UPDATE OF e SKIP LOCKED` 搭配同 `(topic, partition_key)` 的 `NOT EXISTS (... AND earlier.sequence_id < e.sequence_id)` 實作單 Topic 內嚴格保序，在 20 萬至 100 萬筆歷史資料的一般情境下每次認領約 1.7ms。
   - 然而在 [p0a-batch1-acceptance.md](../qa/p0a-batch1-acceptance.md) 的壓力測試中發現 `B1`：當 `pg_statistic` 統計資訊過期且有數千筆 `PENDING` 事件堆積於 `FAILED` 事件後方時，查詢規劃器會退化為掃描大量受阻列，每次認領飆升至數秒（5,000 筆受阻事件時達 6.8 秒；更新統計後降為 10ms）。
-- **批次二 `B1` 根治方案：租約式短交易分區頭表（`mercato_outbox.outbox_partitions`，Flyway `V2`）**：
-  - 此 `V2` 分區頭表排定於**批次二的 Outbox 強化 PR** 交付（接續已合併的 PR #5 `V1`），搭配降低 `outbox_events` 自動統計門檻（`autovacuum_analyze_scale_factor = 0.02`、`autovacuum_analyze_threshold = 100`）。
+- **批次二 `B1` 根治方案：租約式短交易分區頭表（`mercato_outbox.outbox_partitions`，Flyway `V2`，PR #17 `bfb6def` 已合併）**：
+  - 此 `V2` 分區頭表已於 **PR #17（`bfb6def`）** 交付合併（接續已合併的 PR #5 `V1`），搭配降低 `outbox_events` 自動統計門檻（`autovacuum_analyze_scale_factor = 0.02`、`autovacuum_analyze_threshold = 100`）。
   - **資料表與索引設計**：新增 `mercato_outbox.outbox_partitions`，主鍵為 `(topic, partition_key)`，欄位包含 `head_sequence_id`、`status`（`ACTIVE | BLOCKED | IDLE`）、`next_retry_at`、`lease_until`、`lease_owner`（fencing token）；建立極小的部分索引 `(head_sequence_id) WHERE status = 'ACTIVE'`。當分區因 `FAILED` 轉為 `BLOCKED` 時即徹底移出 `ACTIVE` 索引，無論後方堆積多少 `PENDING` 事件，Relay 認領耗時皆維持常數級。
   - **為何採「租約式三段短交易」而非在單一長交易內持有 `outbox_partitions` 行鎖**：若 `OutboxRelay` 在執行 `InProcessEventPublisher`（`Tx2`）期間持續持有 `outbox_partitions` 的 `FOR UPDATE` 行鎖，一旦消費者在 `Tx2` 內向**同一個 `(topic, partition_key)`** 寫入新事件，`Tx2` 會阻塞等待 `Tx1` 釋放 `outbox_partitions` 行鎖，而 `Tx1` 在 Java 執行緒內同步等待 `Tx2` 返回，形成單執行緒鎖反轉死鎖；此外，慢速消費者也會阻擋同 Key 的並發業務寫入，並讓單一 Relay 執行緒同時佔用 2 條連線。改採三段非重疊短交易後，消費期間完全不持有任何 DB 鎖：
     1. **`Tx1a`（Claim Lease，<1ms）**：執行 `SELECT ... FROM mercato_outbox.outbox_partitions WHERE status = 'ACTIVE' AND next_retry_at <= :now AND (lease_until IS NULL OR lease_until <= :now) ORDER BY head_sequence_id ASC LIMIT 1 FOR UPDATE SKIP LOCKED`，以注入的 `Clock` 設定 `lease_until = now + leaseDuration` 與 `lease_owner = workerToken` 後**立即 COMMIT**，在呼叫消費者前釋放行鎖。
+       - **過期租約重試計數（D2）**：當 `Tx1a` 接管已過期的投遞租約（`lease_until IS NOT NULL AND lease_until <= :now`）時，會對對應事件遞增 `retry_count`（若該 head 事件已為 D3 重查用的 `PUBLISHED` 狀態則略過不計）；一旦 `retry_count + 1 > maxAutoRetries`（預設最多 6 次投遞嘗試，即首次＋5 次自動重試），直接於 `Tx1a` 轉為 `FAILED`／`BLOCKED` 並清除租約，於交易提交後遞增 `mercato_outbox_failed_total` 指標與輸出 `ERROR` 結構化日誌，防止反覆崩潰的毒藥事件無限佔用租約。
     2. **`Tx2`（Consumer Execution，`PROPAGATION_REQUIRES_NEW`）**：在零 `outbox_partitions` 鎖狀態下執行 `eventPublisher.publish(event)`。消費者寫入同 `(topic, partition_key)` 與並發業務寫入皆立即通過無阻塞，且每個 Relay 執行緒同一時間只持有 1 條 DB 連線（徹底消除 HikariCP 雙連線爭用）。
     3. **`Tx1b`（Complete / Fail，<1ms）**：對 `outbox_partitions` 加 `FOR UPDATE` 並校驗 fencing token（`lease_owner = workerToken AND head_sequence_id = seq`）：
-       - **成功**：將該筆 `outbox_events` 標記為 `PUBLISHED`，將 `head_sequence_id` 推進至下一筆 `PENDING`/`FAILED` 事件（對應設為 `ACTIVE`/`BLOCKED`），若無後續待處理事件則轉為 `IDLE`，並清除 `lease_until`／`lease_owner`。
+       - **成功**：將該筆 `outbox_events` 標記為 `PUBLISHED`，將 `head_sequence_id` 推進至下一筆 `PENDING`/`FAILED` 事件（對應設為 `ACTIVE`/`BLOCKED`），並清除 `lease_until`／`lease_owner`。若查詢無後續待處理事件而欲將分區轉為 `IDLE`，則嘗試**非阻塞**的 `pg_try_advisory_xact_lock`：取得成功才轉為 `IDLE`；若鎖正由併發的 `OutboxWriter` 持有（busy），則僅將當前事件標記為 `PUBLISHED`、清除租約，並維持 `ACTIVE` 延後 `idleRecheckDelay`（預設 `200ms`）再重查，讓其他分區鍵立即繼續處理，絕不阻塞 Relay 執行緒。
        - **重試**：更新 `outbox_events` 與 `outbox_partitions.next_retry_at`，清除租約。
        - **`FAILED` 或 `NonRetryableEventException`**：將 `outbox_events` 標記為 `FAILED`，將 `outbox_partitions.status` 標記為 `BLOCKED` 並清除租約（使該分區完全脫離 `ACTIVE` 部分索引）。
-  - **無死鎖鎖階層與崩潰復原**：
-    - `OutboxWriter`：`pg_advisory_xact_lock(topic, partition_key)` → `INSERT outbox_events` → `ON CONFLICT DO UPDATE outbox_partitions`（將 `IDLE` 推進為 `ACTIVE`）；對 `outbox_partitions` 的鎖持有僅次毫秒級且不與 Relay 互鎖。
-    - `OutboxRelay`：僅於 `Tx1a`、`Tx1b` 短暫鎖定 `outbox_partitions`（**絕不取得 advisory lock**）。
+  - **無死鎖鎖階層、非阻塞建議鎖與崩潰復原**：
+    - `OutboxWriter`：`pg_advisory_xact_lock(topic, partition_key)` → `INSERT outbox_events` → 先以**非鎖定** `SELECT status` 檢查 `outbox_partitions`（若已為 `ACTIVE` 或 `BLOCKED` 即跳過 UPSERT，避免對熱分區產生不必要的列鎖競爭）→ 僅在分區不存在或為 `IDLE` 時才執行 `INSERT ... ON CONFLICT DO UPDATE outbox_partitions` 將其推進為 `ACTIVE`。須注意：上述 `pg_advisory_xact_lock` 與（於分區缺失或 `IDLE` 時觸發的）`outbox_partitions` 行鎖皆**持續持有至呼叫端業務交易提交（或回滾）為止**，因此若呼叫端為長交易，兩者會隨業務交易全程持有；但因 `OutboxRelay` 正常投遞路徑（`Tx1a`／`Tx1b`）絕不取得阻塞式 advisory lock，雙方不會形成互鎖。唯一例外是 `reconcileMissingPartitions()`：它依 `ORDER BY topic, partition_key` 補建分區，若撞上以相反順序寫入多個鍵的業務交易，仍可能死鎖。此時 PostgreSQL 會中止其中一方，**可能是對帳工作，也可能是業務交易**，取決於哪一方先等滿 `deadlock_timeout` 並偵測到循環（2026-12-31 以 PostgreSQL 18.7 實測，兩種結果都出現過）。對帳工作被中止時由下一輪排程重做；業務交易被中止時整筆回滾，由呼叫端重試。避免方式是多鍵寫入一律依固定順序（見下方「多鍵寫入排序紀律」）。
+    - `OutboxRelay`：**絕不取得阻塞式 `pg_advisory_xact_lock`**；僅於 `Tx1a`、`Tx1b` 短暫鎖定 `outbox_partitions`，並僅在嘗試將已排空分區轉為 `IDLE` 時使用**非阻塞 `pg_try_advisory_xact_lock`**（若繁忙則標記當前事件為 `PUBLISHED`、清除租約並延後 `idleRecheckDelay = 200ms` 重查）。
     - `OutboxReplayService`：鎖定 `outbox_partitions` 並將 `BLOCKED` 翻回 `ACTIVE`（連同 `FAILED -> PENDING` 重設）。
-    - **消費途中崩潰**：`lease_until` 依注入的 `Clock` 確定性過期後，由其他 Relay 實例自動重新認領；重複投遞由 `InboxGuard` 確保冪等；`Tx1b` 的 `lease_owner` fencing token 驗證防止遲來的舊實例覆寫已被接管的分區狀態。
+    - **消費途中崩潰**：`lease_until` 依注入的 `Clock` 確定性過期後，由其他 Relay 實例在 `Tx1a` 自動接管並計入過期租約重試次數（D2）；重複投遞由 `InboxGuard` 確保冪等；`Tx1b` 的 `lease_owner` fencing token 驗證防止遲來的舊實例覆寫已被接管的分區狀態。
+  - **`V1 -> V2` 升級程序與孤兒分區對帳（D1）**：
+    - **停機升級（Stop-the-World）**：`V1 -> V2` 必須採取**停機升級**程序——先停止所有舊版 `V1` 應用實例 → 執行 Flyway `V2` 遷移與既有 `PENDING`/`FAILED` 事件之 `outbox_partitions` 回填 → 再啟動新版 `V2` 應用實例。**不支援** `V1` 與 `V2` 並存混寫（未來若需零停機切換，必須採用 Expand-Contract 兩階段部署）。
+    - **`reconcileMissingPartitions()` 異常兜底**：`OutboxRelayScheduler` 於啟動完成（`ApplicationReadyEvent`）與低頻排程（預設 `reconcileInterval = 5m`）執行 `OutboxRelay.reconcileMissingPartitions()`，依確定性順序 `ORDER BY topic, partition_key` 補建或喚醒漏掉的 `outbox_partitions` 紀錄；當修復筆數 `> 0` 時輸出 `WARN` 日誌。此機制**嚴格定位為異常孤兒事件的兜底防護**（例如人工改庫或偵測未停乾淨的舊實例），**而非**滾動升級機制。
 - **順序保證的精確邊界（P0a 與 P2 完全對齊）與專屬庫存指令 Topic（`mercato.inventory.commands.v1`）**：
   - **專屬庫存指令 Topic**：將庫存指令自領域事件 Topic `mercato.order.events.v1` 獨立拆出至 **`mercato.inventory.commands.v1`**（`partitionKey = checkoutId`，發布者 `ordering`，消費者 `inventory`），承載三種指令事件（`data` 皆為 `{ checkoutId }`，由訂單狀態轉換在同一本地交易寫出）：
     - `mercato.inventory.commit_reservation`（訂單由待付款轉已付款）
@@ -100,7 +104,7 @@
 - **刻意維持同 `(topic, partition_key)` 阻塞**：事件轉為 `FAILED` 後，同一 `(topic, partition_key)` 的後續事件持續等待而不跳過，以防止因果順序錯亂（不同 `topic` 或不同 `partition_key` 的事件完全不受影響）。
 - **兩階段重送交付**：
   1. **P0a 批次一（第 2 項）**：完成領域層人工重送邏輯——僅允許將 `FAILED` 狀態的事件重設為 `PENDING`、`retry_count = 0`，並由注入的 `Clock` 寫入新的 `next_retry_at`；任何重複投遞由消費端 Inbox 去重兜底。
-  2. **P0a 批次二（第 4 項）**：待 Keycloak 員工身份認證、RBAC 權限與後台審計紀錄就緒後，才正式對外開放 `GET /api/v1/admin/outbox/events?status=FAILED`（`ADMIN` 與 `OPERATOR` 皆可查詢）與 `POST /api/v1/admin/outbox/{eventId}/replay`（限 `ADMIN`；僅接受 `FAILED`，其他狀態回 `409`，不存在回 `404`），避免未授權存取或缺乏操作軌跡。
+  2. **P0a 批次二（第 4 項，PR #15 已合併）**：隨 Keycloak 員工身份認證、RBAC 權限與後台審計紀錄就緒，已於 PR #15 正式交付並對外開放 `GET /api/v1/admin/outbox/events?status=FAILED`（權限點 `outbox:event:read`，`SUPER_ADMIN` 與 `OPS_ADMIN` 皆可查詢）與 `POST /api/v1/admin/outbox/{eventId}/replay`（權限點 `outbox:event:replay`，限 `SUPER_ADMIN`；僅接受 `FAILED`，其他狀態回 `409`，不存在回 `404`），確保授權存取與完整操作審計軌跡。
 
 ### 6. 全面注入 `Clock`，業務條件 SQL 禁止使用 `NOW()`
 
@@ -137,6 +141,9 @@
 - **多鍵寫入排序紀律**：單一交易若需寫入多個 `(topic, partition_key)`，必須按固定順序寫入以避免 advisory lock 死鎖（見 QA `B4`）。
 - **資料庫寫入放大與空間管理**：每筆跨模組狀態變更都會多寫一筆 `outbox_events` 與一筆 `processed_events`，未來在 P0b/P2 需規劃已發布與已處理紀錄的定期歸檔或分區清理（Retention Policy）。
 - **SQL 紀律**：開發者不得在業務條件 SQL 中偷寫 `NOW()`／`CURRENT_TIMESTAMP`，必須透過 Code Review 與可控時鐘測試把關。
+- **已知限制（Known Limitations）**：
+  - **`REPEATABLE READ` 隔離等級**：業務交易若改用 `REPEATABLE READ`，依併發時序有兩種問題（2026-12-31 以 PostgreSQL 18.7 實測）：① 快照看到分區是 `IDLE`，而該列在快照之後被別人改過，UPSERT 會觸發 `40001`（serialization failure）；② 快照看到舊的 `ACTIVE` 而略過 UPSERT，但分區其實已轉為 `IDLE`，交易雖提交成功，事件要等到最多約 5 分鐘後的 `reconcileMissingPartitions()` 才被喚醒。因此 `mercato` 統一採用 PostgreSQL 預設的 **`READ COMMITTED`**。
+  - **極端多鍵長交易（~100+ distinct `partition_key`s）**：若單一未提交長交易同時橫跨約 100 個以上不同的 `partition_key` 寫入事件，其全程持有的多個 advisory lock 會使 `OutboxRelay` 在該批分區反覆命中 `idleRecheckDelay` 重查配額，**導致其他無關分區鍵的投遞停滯（stall），直到該長交易結束（提交或回滾）**。此屬極端反模式（`mercato` 所有業務交易皆為單鍵短交易）；未來若有真實需求，可再導入重查退避（recheck backoff）或單批配額排除機制。
 
 ---
 
@@ -149,10 +156,10 @@
   - 多實例併發寫入與輪詢（含同毫秒 2,000 筆、先寫入較晚提交與 50ms 時鐘落後），驗證同一 `(topic, partition_key)` 嚴格依 `sequence_id` 有序且不重複處理。
   - 注入連續失敗、吞掉 SQL 例外（`25P02`）、無訂閱者、`StackOverflowError` 與 `OutOfMemoryError`，驗證皆正確重試至 `FAILED`、`mercato_outbox_failed_total` 遞增、輸出 `ERROR` 日誌且不卡死其他分區。
   - 驗證人工重送僅接受 `FAILED`、重設 `retry_count = 0` 與 `next_retry_at` 取自 `Clock`，且重送後 Inbox 正確去重。
-- **P0a 批次二 Outbox 強化與第 4 項驗收**：
-  - 驗證 `V2` `outbox_partitions` 租約式三段短交易：在 5,000 筆受阻事件與過期統計下認領維持毫秒級（解除 `B1`）；消費者於 `Tx2` 寫入同 `(topic, partition_key)` 無死鎖；`Tx2` 當機後租約依 `Clock` 過期可被他實例接管，且舊實例以過期 `lease_owner` 寫回時遭 fencing 拒絕。
-  - 驗證 `mercato.inventory.commands.v1` 專屬指令通道隔離：`mercato.order.events.v1` 上 `cart` 等消費者 `FAILED` 不阻斷同一 `checkoutId` 的庫存指令；未知事件類型／版本／格式損毀拋出 `NonRetryableEventException` 不耗費 5 次重試即轉為 `FAILED`／`BLOCKED` 並觸發告警（Loki 可查得 `ERROR` 日誌且 Grafana 具備 `mercato_outbox_failed_total`／`FAILED` 筆數告警規則）；`mercato.inventory.commit_reservation` 命中 `RELEASED` 或 `NOT_FOUND` 時完成事件不阻塞後續 `cancel_restock`，並記錄 `ERROR` 日誌與遞增 `mercato_inventory_command_rejected_total`。
-  - 驗證重送與查詢 API 權限：買家呼叫 `POST /api/v1/admin/outbox/{eventId}/replay` 與 `OPERATOR` 呼叫皆回 `403` 並寫入 `DENIED` 審計，只有 `ADMIN` 呼叫成功並寫入 `recordSuccess` 審計紀錄（非 `FAILED` 回 `409`、不存在回 `404`）；`GET /api/v1/admin/outbox/events?status=FAILED` 則開放 `ADMIN` 與 `OPERATOR` 查詢。
+- **P0a 批次二已合併驗收項目（PR #12、PR #13、PR #15、PR #17）**：
+  - 已於 **PR #17（`bfb6def`）** 驗證 `V2` `outbox_partitions` 租約式三段短交易：在 5,000 筆受阻事件與過期統計下認領維持毫秒級（解除 `B1`）；消費者於 `Tx2` 寫入同 `(topic, partition_key)` 無死鎖；`Tx1b` 轉 `IDLE` 遇併發 `OutboxWriter` 時透過非阻塞 `pg_try_advisory_xact_lock` 與 `idleRecheckDelay`（200ms）不阻塞其他分區；`Tx2` 當機後租約依 `Clock` 過期可被他實例接管、遞增 `retry_count` 並在超過 `maxAutoRetries` 上限時直接轉 `FAILED`／`BLOCKED`（D2），且舊實例以過期 `lease_owner` 寫回時遭 fencing 拒絕；`reconcileMissingPartitions()` 正確補建孤兒分區並輸出 `WARN`。
+  - 已於 **PR #12／PR #13** 驗證 `mercato.inventory.commands.v1` 專屬指令通道隔離與快速失敗：`mercato.order.events.v1` 上 `cart` 等消費者 `FAILED` 不阻斷同一 `checkoutId` 的庫存指令；未知事件類型／版本／格式損毀拋出 `NonRetryableEventException` 不耗費 5 次重試即轉為 `FAILED`／`BLOCKED` 並輸出 `ERROR` 日誌與遞增 `mercato_outbox_failed_total`；`mercato.inventory.commit_reservation` 命中 `RELEASED` 或 `NOT_FOUND` 時完成事件不阻塞後續 `cancel_restock`，並記錄 `ERROR` 日誌與遞增 `mercato_inventory_command_rejected_total`。main 目前的 Grafana 規則只涵蓋 `iam` 與商品事件的 topic，**庫存指令 topic 的 `FAILED` 與 `mercato_inventory_command_rejected_total` 還沒有告警規則**，由模組三的觀測工作補上（見[庫存設計](../design/inventory.md)第十節）。
+  - 已於 **PR #15** 驗證重送與查詢 API 權限：買家與 `OPS_ADMIN`（原 `OPERATOR`）呼叫 `POST /api/v1/admin/outbox/{eventId}/replay` 皆回 `403` 並寫入 `DENIED` 審計，只有 `SUPER_ADMIN`（原 `ADMIN`）呼叫成功並寫入 `recordSuccess` 審計紀錄（非 `FAILED` 回 `409`、不存在回 `404`）；`GET /api/v1/admin/outbox/events?status=FAILED` 則兩種角色都可查詢。
 
 ### 重新評估門檻
 
