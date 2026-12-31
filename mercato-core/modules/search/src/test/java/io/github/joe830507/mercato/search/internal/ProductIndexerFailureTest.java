@@ -83,7 +83,7 @@ class ProductIndexerFailureTest extends SearchTestBase {
         assertState(broken, "FAILED", 0);
         assertState(next, "PENDING", 0);
         assertState(other, "PUBLISHED", 0);
-        assertThat(meters.get(OutboxRelay.FAILED_METRIC_NAME).counter().count()).isEqualTo(1);
+        assertThat(meters.get(OutboxRelay.FAILED_METRIC_NAME).tag("topic", EventTopics.CATALOG_EVENTS_V1).counter().count()).isEqualTo(1);
         assertThat(processed(broken)).isFalse();
         assertThat(find(null)).containsExactly("prd_b");
 
@@ -109,7 +109,7 @@ class ProductIndexerFailureTest extends SearchTestBase {
 
         assertState(event, "PENDING", 1);
         assertThat(processed(event)).isFalse();
-        assertThat(meters.get(OutboxRelay.FAILED_METRIC_NAME).counter().count()).isZero();
+        assertThat(meters.get(OutboxRelay.FAILED_METRIC_NAME).tag("topic", EventTopics.CATALOG_EVENTS_V1).counter().count()).isZero();
 
         JDBC.sql("UPDATE mercato_outbox.outbox_events SET next_retry_at = ?")
                 .param(T0.atOffset(ZoneOffset.UTC)).update();

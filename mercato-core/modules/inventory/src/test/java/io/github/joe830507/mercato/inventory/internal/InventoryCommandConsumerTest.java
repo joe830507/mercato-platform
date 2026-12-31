@@ -421,7 +421,7 @@ class InventoryCommandConsumerTest extends InventoryTestBase {
         assertThat(outboxRow(event)).containsEntry("status", "FAILED").containsEntry("retry_count", 0);
         assertThat(outboxRow(event).get("last_error")).asString().contains(reason);
         assertThat(inboxCount(event)).isZero();
-        assertThat(metrics.counter(OutboxRelay.FAILED_METRIC_NAME).count()).isPositive();
+        assertThat(metrics.get(OutboxRelay.FAILED_METRIC_NAME).tag("topic", InventoryCommandType.TOPIC).counter().count()).isPositive();
     }
 
     private void assertState(String checkoutId, ReservationStatus status, String sku, int available, int reserved) {

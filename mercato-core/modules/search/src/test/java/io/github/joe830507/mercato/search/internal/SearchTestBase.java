@@ -23,6 +23,7 @@ import io.github.joe830507.mercato.search.api.ProductHit;
 import io.github.joe830507.mercato.search.api.ProductPage;
 import io.github.joe830507.mercato.search.api.ProductQuery;
 import io.github.joe830507.mercato.search.api.ProductSort;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.lang.reflect.Proxy;
 import java.time.Clock;
 import java.time.Instant;
@@ -91,8 +92,11 @@ abstract class SearchTestBase {
     final InProcessEventPublisher publisher = new InProcessEventPublisher(TRANSACTIONS, new JdbcTemplate(DATA_SOURCE));
     final InboxGuard inbox = new InboxGuard(new NamedParameterJdbcTemplate(DATA_SOURCE),
             Clock.fixed(T0, ZoneOffset.UTC), new OutboxProperties());
-    final ProductIndexer indexer = new ProductIndexer(repository, inbox, JSON, publisher);
-    final CategoryIndexer categoryIndexer = new CategoryIndexer(categories, inbox, JSON, publisher);
+    final SimpleMeterRegistry indexMeters = new SimpleMeterRegistry();
+    final MutableClock indexClock = new MutableClock(T0);
+    final IndexDelayMetrics indexDelay = new IndexDelayMetrics(indexMeters, indexClock);
+    final ProductIndexer indexer = new ProductIndexer(repository, inbox, JSON, publisher, indexDelay);
+    final CategoryIndexer categoryIndexer = new CategoryIndexer(categories, inbox, JSON, publisher, indexDelay);
     final SearchService search = new SearchService(repository, categories, catalog(), inventory(), TRANSACTIONS, 3);
 
     @BeforeEach

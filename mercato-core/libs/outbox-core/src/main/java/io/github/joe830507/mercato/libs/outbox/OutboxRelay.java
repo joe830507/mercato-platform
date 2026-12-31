@@ -1,5 +1,6 @@
 package io.github.joe830507.mercato.libs.outbox;
 
+import io.github.joe830507.mercato.libs.eventenvelope.EventTopics;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 import java.sql.Types;
@@ -117,7 +118,7 @@ public class OutboxRelay {
     private final EventPublisher eventPublisher;
     private final Clock clock;
     private final OutboxProperties properties;
-    private final Counter failedCounter;
+    private final MeterRegistry meterRegistry;
 
     private final String claimPartitionSql;
     private final String acquireLeaseSql;
@@ -149,12 +150,13 @@ public class OutboxRelay {
         this.requiresNewTx.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
         this.eventPublisher = Objects.requireNonNull(eventPublisher, "eventPublisher must not be null");
         this.clock = Objects.requireNonNull(clock, "clock must not be null");
-        Objects.requireNonNull(meterRegistry, "meterRegistry must not be null");
+        this.meterRegistry = Objects.requireNonNull(meterRegistry, "meterRegistry must not be null");
         this.properties = Objects.requireNonNull(properties, "properties must not be null");
 
-        this.failedCounter = Counter.builder(FAILED_METRIC_NAME)
-                .description("Total number of outbox events that transitioned to FAILED (exhausted auto-retries or non-retryable failure)")
-                .register(meterRegistry);
+        // Present at 0 from the start, so that increase() sees the first failure of a topic.
+        List.of(EventTopics.CATALOG_EVENTS_V1, EventTopics.ORDER_EVENTS_V1, EventTopics.PAYMENT_EVENTS_V1,
+                        EventTopics.BEHAVIOR_EVENTS_V1)
+                .forEach(topic -> failedCounter(meterRegistry, topic));
 
         String eventsTable = properties.getSchema() + ".outbox_events";
         String partitionsTable = properties.getSchema() + ".outbox_partitions";
@@ -420,6 +422,14 @@ public class OutboxRelay {
         return reconciled;
     }
 
+    /** Registers on first use; later calls return the same counter. */
+    static Counter failedCounter(MeterRegistry registry, String topic) {
+        return Counter.builder(FAILED_METRIC_NAME)
+                .description("Total number of outbox events that transitioned to FAILED (exhausted auto-retries or non-retryable failure)")
+                .tag("topic", topic)
+                .register(registry);
+    }
+
     private PollOutcome executeSinglePoll() {
         // Phase 1 (Tx1a): Claim partition lease and commit immediately (< 1ms).
         ClaimResult claimResult = requiresNewTx.execute(status -> claimNextEvent());
@@ -431,7 +441,7 @@ public class OutboxRelay {
         }
         if (claimResult.action() == ClaimAction.FAILED_ON_LEASE_EXPIRY) {
             OutboxEvent failedEvent = claimResult.failedEvent();
-            failedCounter.increment();
+            failedCounter(meterRegistry, failedEvent.topic()).increment();
             log.error(
                     "Outbox event transitioned to FAILED after expired lease exceeded max delivery attempts: "
                             + "event_id={}, partition_key={}, aggregate_id={}, event_type={}, retry_count={}, last_error={}",
@@ -490,7 +500,7 @@ public class OutboxRelay {
                 );
             }
             if (outcome == PollOutcome.TRANSITIONED_TO_FAILED) {
-                failedCounter.increment();
+                failedCounter(meterRegistry, claimed.event().topic()).increment();
             }
             log.error(
                     "Fatal VirtualMachineError while publishing outbox event: "
@@ -512,7 +522,7 @@ public class OutboxRelay {
             return PollOutcome.NONE;
         }
         if (outcome == PollOutcome.TRANSITIONED_TO_FAILED) {
-            failedCounter.increment();
+            failedCounter(meterRegistry, claimed.event().topic()).increment();
         }
         return outcome;
     }

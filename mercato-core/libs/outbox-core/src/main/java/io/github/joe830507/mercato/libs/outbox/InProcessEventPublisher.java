@@ -3,6 +3,7 @@ package io.github.joe830507.mercato.libs.outbox;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import org.springframework.jdbc.core.JdbcOperations;
@@ -73,6 +74,11 @@ public class InProcessEventPublisher implements EventPublisher {
         Objects.requireNonNull(topic, "topic must not be null");
         Objects.requireNonNull(consumer, "consumer must not be null");
         topicConsumers.computeIfAbsent(topic, ignored -> new CopyOnWriteArrayList<>()).add(consumer);
+    }
+
+    /** The topics that have a consumer of their own. */
+    public Set<String> subscribedTopics() {
+        return Set.copyOf(topicConsumers.keySet());
     }
 
     public void subscribeAll(EventConsumer consumer) {

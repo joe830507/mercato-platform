@@ -2,10 +2,10 @@
 
 適用於 P0a 單體內的 PostgreSQL 搜尋讀模型。值班時先判斷影響範圍：搜尋正常應在商品異動後 5 秒內收斂；商品詳情 API 和結帳直接讀取 `catalog`，改價與下架在提交後立即生效。搜尋仍有舊價但結帳回源正確，應查索引同步；結帳也出現舊價，應立即交由商品與結帳負責人處理。[需求 CAT-FR-008、CAT-NFR-005](prd-srs.md)
 
-| 狀態（以主線 `17f1718` 為準） | 值班可使用或部署前需補齊的能力 |
+| 狀態 | 值班可使用或部署前需補齊的能力 |
 | --- | --- |
-| 已合併實作 | 商品交易寫入 Outbox，Relay 在單體內投遞 `mercato.product.changed`。Inbox 去重、商品版本比對、商品分批重建、全域失敗計數、失敗清單與授權重送已有實作。 |
-| 已定案設計，待實作 | 分類異動事件與墓碑、分類優先重建、catalog／search V3、新快照與封存、營運異動審計與指標、積壓與端到端延遲量測。P1 前台事件清除與 P0b OpenSearch 另有部署依賴。 |
+| 已合併實作 | 商品交易寫入 Outbox，Relay 在單體內投遞 `mercato.product.changed`。Inbox 去重、商品版本比對、分類異動事件與墓碑、catalog／search V3、分類優先的分批重建、依 topic 的失敗計數、失敗清單與授權重送、積壓與索引延遲指標、搜尋耗時直方圖，後台分類與商品 API（建立、修改、上架、下架、封存）及其審計，以及上下架計數 `mercato_catalog_status_changes_total{action}` 已有實作。 |
+| 已定案設計，待實作 | 後台的改價與 SKU 異動 API、改價與降幅指標，以及 `sku_deactivate` 計數。P1 前台事件清除與 P0b OpenSearch 另有部署依賴。 |
 | 維運建議，待定案 | 下列告警數字、觀察窗口與解除條件供試跑。交付指標、日誌、直方圖及 Grafana 規則後，以平日、促銷與批次作業流量校準，再由業務與值班負責人定案。 |
 
 實作入口見 [SearchService](../../mercato-core/modules/search/src/main/java/io/github/joe830507/mercato/search/internal/SearchService.java) 與 [OutboxRelay](../../mercato-core/libs/outbox-core/src/main/java/io/github/joe830507/mercato/libs/outbox/OutboxRelay.java)。新增能力與交接順序見[模組設計第 5、7、8、9、12 節](../design/catalog-search.md)。
@@ -20,14 +20,14 @@
 
 ## 同步與搜尋告警
 
-P0a 觀察 `mercato.catalog.events.v1` 的 Relay 與 PostgreSQL 寫入；商品以商品 ID、設計中的分類事件以分類 ID 分區。用 Grafana 對齊指標（Prometheus／Mimir）、Loki 錯誤日誌與 Tempo trace。個案以 `eventId`、分區鍵、`correlationId`、`traceparent` 查日誌與審計；避免將商品、SKU 或操作者 ID 當指標標籤。
+P0a 觀察 `mercato.catalog.events.v1` 的 Relay 與 PostgreSQL 寫入；商品以商品 ID、分類事件以分類 ID 分區。用 Grafana 對齊指標（Prometheus／Mimir）、Loki 錯誤日誌與 Tempo trace。個案以 `eventId`、分區鍵、`correlationId`、`traceparent` 查日誌與審計；避免將商品、SKU 或操作者 ID 當指標標籤。
 
 | 訊號與量測方式 | 建議觸發條件 | 建議解除條件 |
 | --- | --- | --- |
-| 已有 `mercato_outbox_failed_total`，目前無 topic 標籤。以失敗清單與消費者 ERROR 核實 topic、事件及分區 | 5 分鐘內新增 ≥ 1 筆即通知值班；查到 catalog 分區被擋即開同步事故 | 確認受影響事件已投遞、同鍵後續事件已前進，且 10 分鐘無新增失敗 |
-| 待增 `mercato_outbox_pending_events{topic}`、`mercato_outbox_oldest_pending_seconds{topic}`。按 topic 定時統計所有待處理事件（含退避中事件），快取採樣值；空佇列年齡為 0 | 筆數 ≥ 100 持續 5 分鐘或最舊年齡 > 5 秒持續 2 分鐘先警示；年齡 > 30 秒持續 5 分鐘升級值班 | 筆數 < 100 且最舊年齡 ≤ 5 秒持續 10 分鐘，確認實際仍有成功投遞或佇列已清空 |
-| 待增 `mercato_search_index_delay_seconds`，自事件 `occurredAt` 量至索引寫入成功 | 有樣本時，5 分鐘 p95 > 5 秒即警示；積壓上升且無新寫入樣本時按積壓告警處理 | 新事件寫入成功且 p95 ≤ 5 秒持續 10 分鐘；低流量時抽核最近事件的時間與版本 |
-| 搜尋路徑 `/api/v1/search/products` 的 HTTP 請求計數、5xx 比率及耗時；p95 須先開啟 histogram | 建議每 5 分鐘至少 100 次請求時，5xx ≥ 1% 或 p95 ≥ 300 ms 連續兩窗警示；P0b 百萬 SKU 的驗收目標為 p95 < 300 ms | 同等流量連續兩窗低於觸發值，抽查受影響查詢可用 |
+| 已有 `mercato_outbox_failed_total{topic}`。以失敗清單與消費者 ERROR 核實事件及分區 | 5 分鐘內新增 ≥ 1 筆即通知值班；查到 catalog 分區被擋即開同步事故 | 確認受影響事件已投遞、同鍵後續事件已前進，且 10 分鐘無新增失敗 |
+| 已有 `mercato_outbox_pending_events{topic}`、`mercato_outbox_oldest_pending_seconds{topic}`。每 5 秒按 topic 統計所有待處理事件（含退避中、被 `FAILED` 擋住的），快取採樣值；年齡自事件寫入 Outbox 起算，空佇列為 0；連續三個週期採樣失敗即沒有資料。每個實例回報同一份全表數字，跨實例取 `max`，不可加總 | 筆數 ≥ 100 持續 5 分鐘或最舊年齡 > 5 秒持續 2 分鐘先警示；年齡 > 30 秒持續 5 分鐘升級值班 | 筆數 < 100 且最舊年齡 ≤ 5 秒持續 10 分鐘，確認實際仍有成功投遞或佇列已清空 |
+| 已有 `mercato_search_index_delay_seconds`（直方圖），自事件 `occurredAt` 量至索引寫入提交；重建、重複與過期事件不計，重送的舊事件會是很大的值 | 有樣本時，5 分鐘 p95 > 5 秒即警示；積壓上升且無新寫入樣本時按積壓告警處理 | 新事件寫入成功且 p95 ≤ 5 秒持續 10 分鐘；低流量時抽核最近事件的時間與版本 |
+| 搜尋路徑 `/api/v1/search/products` 的 HTTP 請求計數、5xx 比率及耗時；直方圖 `http_server_requests_seconds_bucket` 只有這個路徑開啟，含 300 ms 邊界 | 建議每 5 分鐘至少 100 次請求時，5xx ≥ 1% 或 p95 ≥ 300 ms 連續兩窗警示；P0b 百萬 SKU 的驗收目標為 p95 < 300 ms | 同等流量連續兩窗低於觸發值，抽查受影響查詢可用 |
 
 **值班處置**
 
@@ -39,14 +39,14 @@ P0a 觀察 `mercato.catalog.events.v1` 的 Relay 與 PostgreSQL 寫入；商品�
 
 1. **決定時機。** V3 部署、舊實例可能略過分類事件、`SearchText` 或索引欄位變更、版本對帳有差異時重建。先記錄應用版本、catalog 基準數量、搜尋錯誤率、待處理年齡及代表商品／分類版本。確認 catalog 公開介面可讀、資料庫容量與連線足夠，釐清既有 `FAILED` 分區；重建只修讀模型，不會解除失敗事件。
 2. **啟動一次。** 使用既有內部 `SearchModuleApi.rebuildIndex()`，或單一實例以 `MERCATO_SEARCH_REBUILD_ON_STARTUP=true` 啟動一次，下次啟動恢復原設定。無對外重建 API。保留查詢與正常事件消費；例行重建期間每批資料原子替換，V3 剛清空索引時則只能查到已建部分。
-3. **先分類（V3 待實作）。** 在一筆交易取得重建鎖，先鎖 `category_index` 現有列，再讀 `catalog.listCategories()`。快照版本相同或較新才覆寫；原先鎖住但來源已無的列標記 `deleted`、保留版本。並行新增的分類不在這批鎖定列，不誤標刪除。後續分類事件只套用更高版本，刪除墓碑阻止遲到的更名讓分類復活。
-4. **再商品（已實作）。** 經 catalog 公開 API 依 ID 分批（預設 500 筆），每批一筆交易，取重建鎖後刪除該範圍的舊索引，再回源讀取並寫入。並行事件等待該批完成或依版本決定是否覆寫；Inbox 去重與較大版本條件共同防止舊快照覆蓋新值。草稿、下架及設計中的封存商品保留不可見列。禁止跨 schema JOIN 或清空在線索引來替代分批重建。
+3. **先分類。** 在一筆交易取得重建鎖，先鎖 `category_index` 現有列，再讀 `catalog.listCategories()`。快照版本相同或較新才覆寫；原先鎖住但來源已無的列標記 `deleted`、保留版本。並行新增的分類不在這批鎖定列，不誤標刪除。後續分類事件只套用更高版本，刪除墓碑阻止遲到的更名讓分類復活。
+4. **再商品。** 經 catalog 公開 API 依 ID 分批（預設 500 筆），每批一筆交易，取重建鎖後刪除該範圍的舊索引，再回源讀取並寫入。並行事件等待該批完成或依版本決定是否覆寫；Inbox 去重與較大版本條件共同防止舊快照覆蓋新值。草稿、下架及封存商品保留不可見列。禁止跨 schema JOIN 或清空在線索引來替代分批重建。
 5. **校驗與放行。** 核對完成日誌、處理筆數，待事件追平後以 catalog API 與 search 各自的資料比對 ID、版本、可見／不可見數；有同時寫入時重讀變動的 ID 後再判定差異。抽驗上架商品的可售 SKU 與價格區間、下架／封存不出現在搜尋、全缺貨仍可搜尋。V3 再驗分類路徑、分類更名可用新名稱搜尋、墓碑不被舊事件覆蓋；商品事件先到時路徑可篩選，名稱要等分類事件。在重建期間改價或下架一個測試商品，確認最終版本與 catalog 一致，同時記錄搜尋可用性、積壓及失敗清單。
 6. **中斷與回滾。** 批次失敗時由交易回滾當批，先前已提交的批次保留。記錄失敗批次與錯誤，修正後從頭重跑並重做校驗。校驗失敗即停止放行並保留回源詳情與結帳；已提交的整次重建無法以一次交易整體回滾。需退版時先停止新功能寫入，驗證候選版本可讀目前 schema、既有新欄位及已發出的封存／分類事件，再用相容版本重建。無相容版本時維持限制並向前修復；避免重新啟用會略過分類或阻塞封存事件的舊實例。
 
 ## 大量改價、下架與封存
 
-下列指標待實作於交易提交後。依成功異動計數，排除版本衝突、回滾、重送與無變更請求。計數器只用低基數標籤；受影響的不同商品數、SKU、操作者與原因由審計明細確認。
+`mercato_catalog_status_changes_total` 的 `publish`、`unpublish`、`archive` 已在交易提交後遞增；改價、降幅與 `sku_deactivate` 待實作。依成功異動計數，排除版本衝突、回滾、重送與無變更請求。計數器只用低基數標籤；受影響的不同商品數、SKU、操作者與原因由審計明細確認。
 
 | 監看項目 | 建議告警窗口與門檻 |
 | --- | --- |

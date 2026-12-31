@@ -691,12 +691,12 @@ LIMIT :size_plus_one
 
 | `CAT-NFR-005` 類別 | 指標 | 來源 |
 | ----- | ----- | ----- |
-| 同步失敗 | `mercato_outbox_failed_total`〔已實作〕；建議加 `topic` 標籤。商品 ID 看 `ERROR` 日誌 | `outbox-core` |
-| 同步積壓與延遲 | `mercato_outbox_pending_events{topic}`、`mercato_outbox_oldest_pending_seconds{topic}`〔新增〕，定時查詢後快取，不在每次抓取時計算 | `outbox-core` |
-| | `mercato_search_index_delay_seconds`〔新增〕：事件 `occurredAt` 到索引寫入 | `search` |
+| 同步失敗 | `mercato_outbox_failed_total{topic}`〔已實作〕。商品 ID 看 `ERROR` 日誌 | `outbox-core` |
+| 同步積壓與延遲 | `mercato_outbox_pending_events{topic}`、`mercato_outbox_oldest_pending_seconds{topic}`〔已實作〕，定時查詢後快取，不在每次抓取時計算 | `outbox-core` |
+| | `mercato_search_index_delay_seconds`〔已實作〕：事件 `occurredAt` 到索引寫入 | `search` |
 | 異常改價或下架 | `mercato_catalog_price_changes_total{direction}`、`mercato_catalog_price_drop_ratio`（降幅分布）〔新增〕 | `catalog`，提交後遞增 |
 | | `mercato_catalog_status_changes_total{action}`〔新增〕，`action` 為 `publish`、`unpublish`、`archive`、`sku_deactivate` | `catalog`，提交後遞增 |
-| 搜尋健康 | `http_server_requests_seconds{uri="/api/v1/search/products"}`，需開啟 histogram 才能算 p95 | Spring Boot |
+| 搜尋健康 | `http_server_requests_seconds{uri="/api/v1/search/products"}`，histogram 只開在這個路徑〔已實作〕 | Spring Boot |
 
 商品 ID、SKU ID、操作者不可當標籤，否則時間序列會無限增加；要追查個別商品就查日誌與審計。
 

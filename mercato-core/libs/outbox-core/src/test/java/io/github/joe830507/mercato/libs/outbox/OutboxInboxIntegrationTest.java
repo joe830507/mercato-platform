@@ -360,7 +360,7 @@ class OutboxInboxIntegrationTest {
         }
 
         assertThat(consumerInvocations.get()).isEqualTo(6);
-        assertThat(meterRegistry.get(OutboxRelay.FAILED_METRIC_NAME).counter().count()).isEqualTo(1.0);
+        assertThat(failedCount()).isEqualTo(1.0);
         // No infinite retry loop once FAILED
         assertThat(relay.pollOnce()).isZero();
 
@@ -635,7 +635,7 @@ class OutboxInboxIntegrationTest {
         assertThat(published.status()).isEqualTo(OutboxStatus.PUBLISHED);
         assertThat(published.retryCount()).isEqualTo(5);
         assertThat(published.lastError()).isNull();
-        assertThat(meterRegistry.get(OutboxRelay.FAILED_METRIC_NAME).counter().count()).isZero();
+        assertThat(failedCount()).isZero();
     }
 
     @Test
@@ -697,7 +697,7 @@ class OutboxInboxIntegrationTest {
             assertThat(failedRow.lastError()).contains("Permanent downstream failure");
 
             // Metric incremented by 1
-            assertThat(meterRegistry.get(OutboxRelay.FAILED_METRIC_NAME).counter().count()).isEqualTo(1.0);
+            assertThat(failedCount()).isEqualTo(1.0);
 
             // Structured ERROR log emitted with event_id, partition_key, aggregate_id, last_error
             assertThat(logAppender.list)
@@ -802,7 +802,7 @@ class OutboxInboxIntegrationTest {
         assertThat(loadEvent(nulEvent.eventId()).lastError())
                 .isEqualTo("RuntimeException: baderrorpayload")
                 .doesNotContain("\u0000");
-        assertThat(meterRegistry.get(OutboxRelay.FAILED_METRIC_NAME).counter().count()).isEqualTo(2.0);
+        assertThat(failedCount()).isEqualTo(2.0);
     }
 
     @Test
@@ -843,7 +843,7 @@ class OutboxInboxIntegrationTest {
         assertThat(failedRow.status()).isEqualTo(OutboxStatus.FAILED);
         assertThat(failedRow.retryCount()).isEqualTo(5);
         assertThat(failedRow.lastError()).contains("Simulated consumer infinite recursion");
-        assertThat(meterRegistry.get(OutboxRelay.FAILED_METRIC_NAME).counter().count()).isEqualTo(1.0);
+        assertThat(failedCount()).isEqualTo(1.0);
     }
 
     @Test
@@ -879,7 +879,7 @@ class OutboxInboxIntegrationTest {
             }
         }
 
-        assertThat(meterRegistry.get(OutboxRelay.FAILED_METRIC_NAME).counter().count()).isEqualTo(1.0);
+        assertThat(failedCount()).isEqualTo(1.0);
     }
 
     @Test
@@ -1068,7 +1068,7 @@ class OutboxInboxIntegrationTest {
             assertThat(relay.pollOnce()).isEqualTo(1);
         }
         assertThat(loadEvent(unsubscribedEvent.eventId()).status()).isEqualTo(OutboxStatus.FAILED);
-        assertThat(meterRegistry.get(OutboxRelay.FAILED_METRIC_NAME).counter().count()).isEqualTo(1.0);
+        assertThat(failedCount()).isEqualTo(1.0);
     }
 
     @Test
@@ -1186,7 +1186,7 @@ class OutboxInboxIntegrationTest {
             assertThat(failedRow.lastError())
                     .isEqualTo("NonRetryableEventException: Invalidpayloadrejected")
                     .doesNotContain("\u0000");
-            assertThat(meterRegistry.get(OutboxRelay.FAILED_METRIC_NAME).counter().count()).isEqualTo(1.0);
+            assertThat(failedCount()).isEqualTo(1.0);
 
             assertThat(logAppender.list)
                     .anySatisfy(logEvent -> {
@@ -1266,7 +1266,7 @@ class OutboxInboxIntegrationTest {
         assertThat(failedRow.status()).isEqualTo(OutboxStatus.FAILED);
         assertThat(failedRow.retryCount()).isZero();
         assertThat(failedRow.lastError()).isEqualTo("NonRetryableEventException: REJECTED");
-        assertThat(meterRegistry.get(OutboxRelay.FAILED_METRIC_NAME).counter().count()).isEqualTo(1.0);
+        assertThat(failedCount()).isEqualTo(1.0);
 
         // No further retries occur
         assertThat(relay.pollOnce()).isZero();
@@ -1307,7 +1307,7 @@ class OutboxInboxIntegrationTest {
                 assertThat(row.status()).isEqualTo(OutboxStatus.PENDING);
                 assertThat(row.retryCount()).isEqualTo(attempt);
                 assertThat(row.lastError()).contains("transient");
-                assertThat(meterRegistry.get(OutboxRelay.FAILED_METRIC_NAME).counter().count()).isZero();
+                assertThat(failedCount()).isZero();
                 clock.set(row.nextRetryAt());
             } else {
                 assertThat(row.status()).isEqualTo(OutboxStatus.FAILED);
@@ -1317,7 +1317,7 @@ class OutboxInboxIntegrationTest {
         }
 
         assertThat(consumerInvocations.get()).isEqualTo(6);
-        assertThat(meterRegistry.get(OutboxRelay.FAILED_METRIC_NAME).counter().count()).isEqualTo(1.0);
+        assertThat(failedCount()).isEqualTo(1.0);
         assertThat(relay.pollOnce()).isZero();
     }
 
@@ -1682,7 +1682,7 @@ class OutboxInboxIntegrationTest {
             }
 
             assertThat(consumerDispatches.get()).isEqualTo(6);
-            assertThat(meterRegistry.get(OutboxRelay.FAILED_METRIC_NAME).counter().count()).isZero();
+            assertThat(failedCount()).isZero();
 
             // 7th claim after attempt 6 lease expires: Tx1a MUST NOT dispatch consumer again;
             // transitions event straight to FAILED, partition to BLOCKED, increments metric post-commit!
@@ -1704,7 +1704,7 @@ class OutboxInboxIntegrationTest {
             assertThat(failedRow.status()).isEqualTo(OutboxStatus.FAILED);
             assertThat(failedRow.retryCount()).isEqualTo(5);
             assertThat(failedRow.lastError()).contains("Lease expired after max delivery attempts");
-            assertThat(meterRegistry.get(OutboxRelay.FAILED_METRIC_NAME).counter().count()).isEqualTo(1.0);
+            assertThat(failedCount()).isEqualTo(1.0);
 
             Map<String, Object> blockedPart = loadPartition(EventTopics.ORDER_EVENTS_V1, "chk_lease_cap");
             assertThat(blockedPart.get("status")).isEqualTo("BLOCKED");
@@ -1727,7 +1727,7 @@ class OutboxInboxIntegrationTest {
 
             assertThat(loadEvent(event.eventId()).status()).isEqualTo(OutboxStatus.FAILED);
             assertThat(loadPartition(EventTopics.ORDER_EVENTS_V1, "chk_lease_cap").get("status")).isEqualTo("BLOCKED");
-            assertThat(meterRegistry.get(OutboxRelay.FAILED_METRIC_NAME).counter().count()).isEqualTo(1.0);
+            assertThat(failedCount()).isEqualTo(1.0);
         } finally {
             relayLogger.detachAppender(logAppender);
         }
@@ -2089,5 +2089,12 @@ class OutboxInboxIntegrationTest {
             Thread.currentThread().interrupt();
             throw new RuntimeException(ex);
         }
+    }
+
+    /** Over all topics. */
+    private double failedCount() {
+        return meterRegistry.get(OutboxRelay.FAILED_METRIC_NAME).counters().stream()
+                .mapToDouble(io.micrometer.core.instrument.Counter::count)
+                .sum();
     }
 }
