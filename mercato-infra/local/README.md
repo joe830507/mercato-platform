@@ -28,11 +28,13 @@ The `catalog` V3 migration does not backfill. A database whose catalog tables ar
 empty upgrades in place; nothing needs to be reset. If the catalog already holds
 any category, product or SKU (sample data included), the application stops at
 startup with `mercato_catalog is not empty`; the migration is rolled back and
-nothing is changed. In that case recreate the whole database, not just the catalog tables: the outbox
+nothing is changed. Stop and have the operator decide whether the local database
+is disposable. If any data must survive, plan a migration before proceeding.
+For a disposable reset, recreate the whole database, not just the catalog tables: the outbox
 still holds the old event keys, so reloading the same sample IDs would fail.
 
 This **deletes all local PostgreSQL data**, including IAM accounts, roles and
-audit logs. Export anything you need first. Keycloak keeps its own volume and
+audit logs, catalog, inventory, Outbox, Inbox and search indexes. Export anything you need first. Keycloak keeps its own volume and
 users, so afterwards restore the accounts with the
 [staff import](IAM.md) or create the first administrator again.
 Read the 26.1 note under [Commands](#commands) before running `down`.
@@ -43,9 +45,26 @@ docker volume rm mercato-local_mercato-postgres-18-data
 docker compose -f mercato-infra/local/compose.yaml up -d
 ```
 
-To load the sample catalog again, start the application with
-`MERCATO_SAMPLE_DATA_ENABLED=true`. `start_iam.py` does not pass that variable to
-the backend, so starting with it loads no sample data: start the jar directly.
+Search V3 empties the derived product index and adds the category index.
+Catalog products are preserved. If products exist, rebuild on **one start**
+before relying on search. For an empty local catalog, sample loading is optional.
+`start_iam.py` forwards neither switch. Stop the other backend first. From the
+repository root with JDK 25 on PATH and JAVA_HOME, default local Compose
+dependencies ready, port 8080 free and database settings verified, use Bash
+(override MERCATO_DB_URL, MERCATO_DB_USERNAME and MERCATO_DB_PASSWORD if needed).
+This runs the default token profile without the IAM launcher's admin setup.
+
+```bash
+(cd mercato-core && ./mvnw -pl app -am -DskipTests package) || exit 1
+jar=mercato-core/app/target/mercato-app-0.1.0-SNAPSHOT-exec.jar
+# Existing products after Search V3
+MERCATO_SEARCH_REBUILD_ON_STARTUP=true java -jar "$jar" --server.address=127.0.0.1
+# Alternative for an empty local catalog only
+# MERCATO_SAMPLE_DATA_ENABLED=true java -jar "$jar" --server.address=127.0.0.1
+```
+
+Verify [index convergence and alert status](../../docs/catalog/operations-baseline.md),
+then stop the one-off process and resume normal startup without the switches.
 
 ## Default Ports & Local-Only Credentials
 

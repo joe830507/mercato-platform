@@ -89,6 +89,9 @@ def main():
         service = config["services"][name]
         service.pop("container_name", None)
         service.pop("networks", None)
+        # This synthetic IAM-only exporter cannot provide catalog telemetry.
+        if name == "otel-lgtm":
+            service["volumes"] = [v for v in service["volumes"] if not v["target"].endswith("/catalog.yaml")]
         service["ports"] = [f"127.0.0.1::{port}" for port in ports]
         services[name] = service
 
