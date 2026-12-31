@@ -39,7 +39,7 @@ class SearchPlanTest extends SearchTestBase {
 
     @BeforeAll
     static void fillIndex() throws Exception {
-        JDBC.sql("TRUNCATE mercato_search.product_index").update();
+        JDBC.sql("TRUNCATE mercato_search.product_index, mercato_search.category_index").update();
         SearchPlanTest filler = new SearchPlanTest();
         Random random = new Random(42);
         TransactionTemplate transaction = new TransactionTemplate(TRANSACTIONS);
@@ -48,7 +48,8 @@ class SearchPlanTest extends SearchTestBase {
         for (int i = 0; i < PRODUCTS; i++) {
             // 耳機 is in 0.5% of the titles, 鍋 in 0.1%, each noun in about 3%.
             String noun = i % 200 == 0 ? "耳機" : i % 1000 == 1 ? "鑄鐵鍋" : NOUNS[random.nextInt(NOUNS.length)];
-            String title = BRANDS[random.nextInt(BRANDS.length)] + " " + ADJECTIVES[random.nextInt(ADJECTIVES.length)]
+            String brand = BRANDS[random.nextInt(BRANDS.length)];
+            String title = brand + " " + ADJECTIVES[random.nextInt(ADJECTIVES.length)]
                     + noun + " " + (char) ('A' + random.nextInt(26)) + (char) ('A' + random.nextInt(26))
                     + "-" + (100 + random.nextInt(9900));
             int root = random.nextInt(10);
@@ -56,7 +57,8 @@ class SearchPlanTest extends SearchTestBase {
             String id = "prd_%08d".formatted(random.nextInt(1_000) * 1_000_000 + i % 1_000_000);
             long price = 100L * (1 + random.nextInt(50_000));
             var listedAt = T0.plusSeconds(random.nextInt(30_000_000));
-            batch.add(product(id, 1, ProductStatus.ACTIVE, title,
+            // One brand in a hundred products is rare enough to be worth an index.
+            batch.add(branded(id, title, i % 100 == 7 ? "Rare&Co" : brand,
                     List.of("c" + root, "c" + root + "_" + child), listedAt,
                     sku("黑色", price), sku("白色", price + 10_000), sku("限定款", price + 50_000)));
             if (batch.size() == 1_000 || i == PRODUCTS - 1) {
@@ -73,6 +75,9 @@ class SearchPlanTest extends SearchTestBase {
                 result.get();
             }
         }
+        // A keyword that names a leaf category, and one that names a root with a tenth of all products.
+        filler.categories.rewrite("c1_1", 1, "耳機");
+        filler.categories.rewrite("c3", 1, "居家生活");
         JDBC.sql("VACUUM ANALYZE mercato_search.product_index").update();
     }
 
@@ -89,6 +94,27 @@ class SearchPlanTest extends SearchTestBase {
             assertThat(explain(keyword, null, null, null, sort))
                     .contains(KEYWORD_INDEX)
                     .doesNotContain("Seq Scan");
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"耳機", "耳機 nova", "耳機 不存在"})
+    void keywordsThatNameACategoryUseTheSameIndex(String keyword) {
+        for (ProductSort sort : ProductSort.values()) {
+            assertThat(explain(keyword, null, null, null, sort))
+                    .contains("category_path &&")
+                    .contains(KEYWORD_INDEX)
+                    .doesNotContain("Seq Scan");
+        }
+    }
+
+    @Test
+    void brandSearchesUseAnIndex() {
+        String brandIndex = "idx_product_index_brand";
+        assertThat(explain(null, null, "rare&co", null, null, ProductSort.NEWEST)).contains(brandIndex);
+        for (ProductSort sort : ProductSort.values()) {
+            assertThat(explain(null, null, "rare&co", null, null, sort)).doesNotContain("Seq Scan");
+            assertThat(explain("耳機", null, "rare&co", null, null, sort)).doesNotContain("Seq Scan");
         }
     }
 
@@ -109,21 +135,27 @@ class SearchPlanTest extends SearchTestBase {
         for (ProductSort sort : ProductSort.values()) {
             explain("喇叭", null, null, null, sort);
             explain("黑色", null, null, null, sort);
+            explain("居家生活", null, null, null, sort);
         }
     }
 
     private String explain(String keyword, String category, Long min, Long max, ProductSort sort) {
+        return explain(keyword, category, null, min, max, sort);
+    }
+
+    private String explain(String keyword, String category, String brandKey, Long min, Long max, ProductSort sort) {
         String normalized = keyword == null ? "" : SearchText.normalize(keyword);
         ProductSort effective = normalized.isEmpty() && sort == ProductSort.RELEVANCE ? ProductSort.NEWEST : sort;
         ProductIndexRepository.Statement statement = ProductIndexRepository.searchStatement(
-                new ProductIndexRepository.Criteria(normalized, category, min, max, effective, null, 21));
+                new ProductIndexRepository.Criteria(normalized, categories.findByTerms(SearchText.terms(normalized)),
+                        category, brandKey, min, max, effective, null, 21));
         List<String> plan = JDBC.sql("EXPLAIN (ANALYZE, BUFFERS) " + statement.sql())
                 .params(statement.params())
                 .query(String.class)
                 .list();
         String text = String.join("\n", plan);
-        System.out.printf("%n### keyword=%s category=%s price=%s-%s sort=%s products=%d%n%s%n",
-                keyword, category, min, max, effective, PRODUCTS, text);
+        System.out.printf("%n### keyword=%s category=%s brand=%s price=%s-%s sort=%s products=%d%n%s%n",
+                keyword, category, brandKey, min, max, effective, PRODUCTS, text);
         return text;
     }
 }

@@ -4,13 +4,18 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import io.github.joe830507.mercato.catalog.api.CatalogModuleApi;
+import io.github.joe830507.mercato.catalog.api.Category;
+import io.github.joe830507.mercato.catalog.api.NewCategory;
 import io.github.joe830507.mercato.catalog.api.NewProduct;
 import io.github.joe830507.mercato.catalog.api.NewSku;
 import io.github.joe830507.mercato.catalog.api.ProductImage;
 import io.github.joe830507.mercato.catalog.api.ProductSnapshot;
 import io.github.joe830507.mercato.catalog.api.ProductStatus;
 import io.github.joe830507.mercato.catalog.api.SkuAttribute;
+import io.github.joe830507.mercato.catalog.api.SkuSnapshot;
 import io.github.joe830507.mercato.catalog.api.SkuStatus;
+import io.github.joe830507.mercato.inventory.api.InventoryModuleApi;
+import io.github.joe830507.mercato.inventory.api.StockAdjustment;
 import io.github.joe830507.mercato.libs.eventenvelope.EventTopics;
 import io.github.joe830507.mercato.libs.eventenvelope.Money;
 import io.github.joe830507.mercato.libs.outbox.EventConsumer;
@@ -31,6 +36,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -94,6 +100,9 @@ class CatalogSearchIntegrationTest {
     private SearchModuleApi search;
 
     @Autowired
+    private InventoryModuleApi inventory;
+
+    @Autowired
     private OutboxRelay relay;
 
     @Autowired
@@ -134,11 +143,21 @@ class CatalogSearchIntegrationTest {
                 listed.add(product);
             }
         }
+        Set<String> inStock = inventory.findInStockSkuIds(listed.stream()
+                .flatMap(p -> p.listedSkus().stream()).map(SkuSnapshot::skuId).toList());
         assertThat(findAll(null)).containsExactlyInAnyOrderElementsOf(listed.stream()
-                .map(p -> new ProductHit(p.productId(), p.categoryId(), p.title(),
-                        p.listedSkus().stream().mapToLong(sku -> sku.priceMinor()).min().orElseThrow(),
-                        p.listedSkus().stream().mapToLong(sku -> sku.priceMinor()).max().orElseThrow(), "TWD"))
+                .map(p -> new ProductHit(p.productId(), p.categoryId(), p.title(), p.brand(),
+                        p.images().stream().filter(ProductImage::primary).map(ProductImage::url)
+                                .findFirst().orElse(null),
+                        p.listedSkus().stream().mapToLong(SkuSnapshot::priceMinor).min().orElseThrow(),
+                        p.listedSkus().stream().mapToLong(SkuSnapshot::priceMinor).max().orElseThrow(), "TWD",
+                        p.listedSkus().stream().anyMatch(sku -> inStock.contains(sku.skuId()))))
                 .toList());
+        assertThat(jdbc.queryForList("SELECT category_id || ':' || version || ':' || name"
+                + " FROM mercato_search.category_index WHERE NOT deleted", String.class))
+                .containsExactlyInAnyOrderElementsOf(catalog.listCategories().stream()
+                        .map(c -> c.categoryId() + ":" + c.version() + ":" + c.name())
+                        .toList());
         assertThat(jdbc.queryForList("SELECT product_id || ':' || version FROM mercato_search.product_index", String.class))
                 .containsExactlyInAnyOrderElementsOf(jdbc.queryForList(
                         "SELECT product_id || ':' || version FROM mercato_catalog.product", String.class));
@@ -159,6 +178,95 @@ class CatalogSearchIntegrationTest {
     }
 
     @Test
+    void buyerSearchesByBrandAndByCategoryName() throws Exception {
+        assertThat(searchIds("?brand=" + encode("  ａｕｒｉｏ ")))
+                .containsExactlyInAnyOrder("prd_bt_headphones", "prd_wired_earphones");
+        assertThat(searchIds("?brand=Auri")).isEmpty();
+        assertThat(searchIds("?keyword=aurio"))
+                .containsExactlyInAnyOrder("prd_bt_headphones", "prd_wired_earphones");
+        // Neither title, brand nor SKU values have the words: only the categories two and one levels up do.
+        assertThat(searchIds("?keyword=" + encode("影音設備") + "&brand=Sonata"))
+                .containsExactlyInAnyOrder("prd_bt_speaker", "prd_soundbar");
+
+        JsonNode hit = get("/api/v1/search/products?brand=Aurio&sort=PRICE_ASC&size=1", 200).get("items").get(0);
+        assertThat(hit.propertyNames()).containsExactlyInAnyOrder("productId", "categoryId", "title", "brand",
+                "primaryImageUrl", "minPriceMinor", "maxPriceMinor", "currency", "inStock");
+        assertThat(hit.get("brand").asString()).isEqualTo("Aurio");
+        assertThat(hit.get("primaryImageUrl").asString()).startsWith("https://");
+        JsonNode unbranded = get("/api/v1/search/products?keyword=" + encode("收納箱"), 200).get("items").get(0);
+        assertThat(unbranded.get("brand").isNull()).isTrue();
+    }
+
+    @Test
+    void searchShowsWhetherAnyListedSkuIsInStock() throws Exception {
+        String id = newProduct("庫存商品");
+        deliverEvents();
+        assertThat(findAll("庫存商品")).extracting(ProductHit::inStock).containsExactly(false);
+
+        stock(id + "_b", 1);
+
+        // Stock is read at search time: no catalog event is needed.
+        assertThat(findAll("庫存商品")).extracting(ProductHit::inStock).containsExactly(true);
+        stock(id + "_b", -1);
+        assertThat(findAll("庫存商品")).extracting(ProductHit::inStock).containsExactly(false);
+    }
+
+    @Test
+    void failingStockQueryIsReportedAsUnavailable() throws Exception {
+        jdbc.execute("ALTER TABLE mercato_inventory.stock RENAME TO unavailable");
+        try {
+            JsonNode problem = get("/api/v1/search/products?keyword=" + encode("耳機"), 503);
+
+            assertThat(problem.get("type").asString())
+                    .isEqualTo("https://mercato.dev/problems/service-unavailable");
+            assertThat(problem.get("title").asString()).isEqualTo("Service Unavailable");
+            assertThat(problem.get("status").asInt()).isEqualTo(503);
+            assertThat(problem.get("code").asString()).isEqualTo("SERVICE_UNAVAILABLE");
+            assertThat(problem.get("detail").asString()).isEqualTo("Stock information is currently unavailable");
+            assertThat(problem.get("correlationId").asString()).isNotBlank();
+            assertThat(problem.get("details").isObject()).isTrue();
+        } finally {
+            jdbc.execute("ALTER TABLE mercato_inventory.unavailable RENAME TO stock");
+        }
+    }
+
+    @Test
+    void categoryChangesReachTheSearchAfterDelivery() throws Exception {
+        String categoryId = "cat_" + UUID.randomUUID();
+        Category created = catalog.createCategory(new NewCategory(categoryId, "cat_home", "寵物用品"));
+        String id = "prd_" + UUID.randomUUID();
+        catalog.createProduct(new NewProduct(
+                id, "sel_self_operated", categoryId, "飼料碗", "", null, IMAGES, List.of(newSku(id + "_a", "甲", 100))));
+        changeStatus(id, ProductStatus.ACTIVE);
+        deliverEvents();
+        assertThat(findAll("寵物用品")).extracting(ProductHit::productId).containsExactly(id);
+
+        catalog.renameCategory(categoryId, created.version(), "毛孩用品");
+        deliverEvents();
+        assertThat(findAll("寵物用品")).isEmpty();
+        assertThat(findAll("毛孩用品")).extracting(ProductHit::productId).containsExactly(id);
+
+        catalog.updateProduct(id, version(id), "cat_storage", "飼料碗", "", null, IMAGES);
+        catalog.deleteCategory(categoryId, created.version() + 1);
+        deliverEvents();
+        assertThat(findAll("毛孩用品")).isEmpty();
+        assertThat(jdbc.queryForObject("SELECT deleted FROM mercato_search.category_index WHERE category_id = ?",
+                Boolean.class, categoryId)).isTrue();
+
+        search.rebuildIndex();
+        assertThat(findAll("毛孩用品")).isEmpty();
+    }
+
+    @Test
+    void rebuildRestoresCategoryNames() throws Exception {
+        jdbc.execute("TRUNCATE mercato_search.category_index, mercato_search.product_index");
+
+        search.rebuildIndex();
+
+        assertThat(searchIds("?keyword=" + encode("影音設備") + "&brand=Sonata")).hasSize(2);
+    }
+
+    @Test
     void buyerPagesThroughResults() throws Exception {
         List<String> paged = new ArrayList<>();
         String next = "";
@@ -174,7 +282,8 @@ class CatalogSearchIntegrationTest {
     @ParameterizedTest
     @ValueSource(strings = {
         "size=0", "size=101", "size=x", "sort=BEST", "minPriceMinor=-1", "minPriceMinor=1.5",
-        "minPriceMinor=200&maxPriceMinor=100", "maxPriceMinor=99999999999999999999", "cursor=x", "categoryId=%00"
+        "minPriceMinor=200&maxPriceMinor=100", "maxPriceMinor=99999999999999999999", "cursor=x", "categoryId=%00",
+        "categoryId=%09", "keyword=%00", "keyword=a%0A", "brand=%00", "brand=%7F"
     })
     void invalidInputIsAClientError(String query) throws Exception {
         JsonNode problem = get("/api/v1/search/products?" + query, 400);
@@ -203,7 +312,7 @@ class CatalogSearchIntegrationTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"%", "_", "\\", "'", "\"", "😀", "\u0000", "' OR '1'='1"})
+    @ValueSource(strings = {"%", "_", "\\", "'", "\"", "😀", "' OR 'zz'='zz"})
     void unusualKeywordsAreHarmless(String keyword) throws Exception {
         assertThat(searchIds("?keyword=" + encode(keyword))).isEmpty();
     }
@@ -320,11 +429,11 @@ class CatalogSearchIntegrationTest {
         changePrice(id, sku, 700);
         deliverEvents();
         assertThat(findAll("原名")).isEmpty();
-        assertThat(findAll("改名")).containsExactly(new ProductHit(id, "cat_kitchen", "改名", 200, 700, "TWD"));
+        assertThat(findAll("改名")).containsExactly(hit(id, 200, 700));
 
         catalog.changeSkuStatus(id + "_b", version(id), SkuStatus.INACTIVE);
         deliverEvents();
-        assertThat(findAll("改名")).containsExactly(new ProductHit(id, "cat_kitchen", "改名", 700, 700, "TWD"));
+        assertThat(findAll("改名")).containsExactly(hit(id, 700, 700));
 
         // A listed product keeps one active SKU, so the way to hide it is to delist it.
         changeStatus(id, ProductStatus.INACTIVE);
@@ -434,6 +543,14 @@ class CatalogSearchIntegrationTest {
                 .isEqualTo(events);
     }
 
+    private static ProductHit hit(String id, long minPrice, long maxPrice) {
+        return new ProductHit(id, "cat_kitchen", "改名", null, IMAGES.getFirst().url(), minPrice, maxPrice, "TWD", false);
+    }
+
+    private void stock(String skuId, int delta) {
+        inventory.adjustStock(new StockAdjustment("adj_" + UUID.randomUUID(), "sel_self_operated", skuId, delta, "test"));
+    }
+
     private String newProduct(String title) {
         String id = "prd_" + UUID.randomUUID();
         catalog.createProduct(new NewProduct(
@@ -476,7 +593,7 @@ class CatalogSearchIntegrationTest {
         List<ProductHit> found = new ArrayList<>();
         String cursor = null;
         do {
-            ProductPage page = search.search(new ProductQuery(keyword, null, null, null, null, 100, cursor));
+            ProductPage page = search.search(new ProductQuery(keyword, null, null, null, null, null, 100, cursor));
             found.addAll(page.items());
             cursor = page.nextCursor();
         } while (cursor != null);
