@@ -344,7 +344,7 @@ paths:
         建立商品的回應遺失時，用 `skuCode` 查詢確認是否已建立。
       security: [{staffBearer: []}]
       x-required-permissions: ['catalog:product:read']
-      x-implementation-status: planned
+      x-implementation-status: existing
       parameters:
         - name: status
           in: query
@@ -400,7 +400,7 @@ paths:
         * **貨號是自然鍵**：回應遺失後重送會得到 `409 SKU_CODE_EXISTS`，請改用貨號查詢確認。沒有帶 SKU 的草稿沒有這層保護，重送會多一份草稿。
       security: [{staffBearer: []}]
       x-required-permissions: ['catalog:product:write']
-      x-implementation-status: planned
+      x-implementation-status: existing
       requestBody:
         required: true
         content:
@@ -458,7 +458,7 @@ paths:
       description: 回任何狀態的完整商品，含停售的 SKU、貨號與 `version`。
       security: [{staffBearer: []}]
       x-required-permissions: ['catalog:product:read']
-      x-implementation-status: planned
+      x-implementation-status: existing
       responses:
         '200':
           description: 成功
@@ -487,7 +487,7 @@ paths:
         * **封存的商品只能改分類**：其他欄位照原值送回；任何一個不同就回 `409 INVALID_STATUS_TRANSITION`。新分類也必須是葉節點。
       security: [{staffBearer: []}]
       x-required-permissions: ['catalog:product:write']
-      x-implementation-status: planned
+      x-implementation-status: existing
       requestBody:
         required: true
         content:
@@ -545,7 +545,7 @@ paths:
         已經上架時回 `200` 與現況，不更新 `listedAt`。
       security: [{staffBearer: []}]
       x-required-permissions: ['catalog:product:publish']
-      x-implementation-status: planned
+      x-implementation-status: existing
       requestBody:
         required: true
         content:
@@ -595,7 +595,7 @@ paths:
         已經下架時回 `200` 與現況；草稿回 `409 INVALID_STATUS_TRANSITION`。
       security: [{staffBearer: []}]
       x-required-permissions: ['catalog:product:publish']
-      x-implementation-status: planned
+      x-implementation-status: existing
       requestBody:
         required: true
         content:
@@ -643,7 +643,7 @@ paths:
         再次封存回 `409 INVALID_STATUS_TRANSITION`，不是 `200`。
       security: [{staffBearer: []}]
       x-required-permissions: ['catalog:product:publish']
-      x-implementation-status: planned
+      x-implementation-status: existing
       requestBody:
         required: true
         content:

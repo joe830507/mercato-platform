@@ -41,9 +41,16 @@ class AdminWrites {
      * @param before audited fields before the change; {@code null} when creating
      * @param after audited fields after the change; {@code null} when deleting
      * @param changed false if the command changed nothing, so that there is nothing to audit
+     * @param metadata what the states leave out; may be {@code null}
      */
     record Change<T>(
-            T response, String resourceId, Map<String, Object> before, Map<String, Object> after, boolean changed) {
+            T response, String resourceId, Map<String, Object> before, Map<String, Object> after, boolean changed,
+            Map<String, Object> metadata) {
+
+        Change(T response, String resourceId, Map<String, Object> before, Map<String, Object> after,
+                boolean changed) {
+            this(response, resourceId, before, after, changed, null);
+        }
     }
 
     private final AuditLogWriter auditLog;
@@ -74,10 +81,13 @@ class AdminWrites {
             return transaction.execute(tx -> {
                 Change<T> done = change.get();
                 if (done.changed()) {
-                    auditLog.recordSuccess(entry(actor, command, done.resourceId())
+                    AuditLogEntry.Builder success = entry(actor, command, done.resourceId())
                             .beforeState(done.before())
-                            .afterState(done.after())
-                            .build());
+                            .afterState(done.after());
+                    if (done.metadata() != null) {
+                        success.metadata(done.metadata());
+                    }
+                    auditLog.recordSuccess(success.build());
                 }
                 return done.response();
             });

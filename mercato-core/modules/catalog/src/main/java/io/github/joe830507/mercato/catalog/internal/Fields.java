@@ -50,9 +50,9 @@ final class Fields {
         return checked(value, min, max, field, false);
     }
 
-    /** An optional reason given by an administrator; {@code null} when none is given. May contain line breaks. */
+    /** An optional reason given by an administrator; {@code null} when none is given. A single line. */
     static String reason(String reason) {
-        return reason == null ? null : checked(reason, 5, 500, "reason", true);
+        return reason == null ? null : checked(reason, 5, 500, "reason", false);
     }
 
     static String categoryName(String name) {
