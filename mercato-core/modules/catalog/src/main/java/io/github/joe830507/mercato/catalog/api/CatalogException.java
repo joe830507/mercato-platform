@@ -24,19 +24,26 @@ public class CatalogException extends RuntimeException {
 
     private final Reason reason;
     private final Long currentVersion;
+    private final String field;
 
     public CatalogException(Reason reason, String message) {
-        this(reason, message, null);
+        this(reason, message, null, null);
     }
 
-    private CatalogException(Reason reason, String message, Long currentVersion) {
+    private CatalogException(Reason reason, String message, Long currentVersion, String field) {
         super(message);
         this.reason = reason;
         this.currentVersion = currentVersion;
+        this.field = field;
+    }
+
+    /** @param field path of the input at fault, for example {@code skus[1].skuCode} */
+    public static CatalogException atField(Reason reason, String message, String field) {
+        return new CatalogException(reason, message, null, field);
     }
 
     public static CatalogException versionConflict(String message, long currentVersion) {
-        return new CatalogException(Reason.VERSION_CONFLICT, message, currentVersion);
+        return new CatalogException(Reason.VERSION_CONFLICT, message, currentVersion, null);
     }
 
     public Reason reason() {
@@ -46,5 +53,10 @@ public class CatalogException extends RuntimeException {
     /** Set for {@link Reason#VERSION_CONFLICT} only. */
     public Long currentVersion() {
         return currentVersion;
+    }
+
+    /** The input at fault; {@code null} where the reason names none. */
+    public String field() {
+        return field;
     }
 }

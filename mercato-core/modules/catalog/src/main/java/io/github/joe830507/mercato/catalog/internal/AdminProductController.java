@@ -271,7 +271,7 @@ class AdminProductController {
     }
 
     /** {@code null} only for a product that does not exist, which the command then refuses. */
-    private ProductSnapshot lock(String productId) {
+    ProductSnapshot lock(String productId) {
         repository.lockProduct(productId);
         // A second statement: the one that waited for the lock may still see what was there before.
         return find(productId).orElse(null);
@@ -281,7 +281,7 @@ class AdminProductController {
         return catalog.findProducts(List.of(productId)).stream().findFirst();
     }
 
-    private AdminProductResponse response(ProductSnapshot product) {
+    AdminProductResponse response(ProductSnapshot product) {
         Timestamps times = repository.findTimestamps(product.productId());
         return new AdminProductResponse(
                 product.productId(), product.sellerId(), product.categoryId(), product.title(),
@@ -296,19 +296,22 @@ class AdminProductController {
                 sku.priceMinor(), sku.currency(), sku.priceVersion(), times.createdAt(), times.updatedAt());
     }
 
-    private NewSku newSku(SkuRequest sku) {
-        if (sku.currency() == null || sku.priceMinor() == null) {
+    NewSku newSku(SkuRequest sku) {
+        Money price = money(sku.priceMinor(), sku.currency());
+        return new NewSku(
+                newId("sku_"), sku.skuCode(), elements(sku.attributes(), "attributes"), sku.imageUrl(),
+                sku.status(), price);
+    }
+
+    static Money money(BigDecimal priceMinor, String currency) {
+        if (currency == null || priceMinor == null) {
             throw new IllegalArgumentException("priceMinor and currency are required");
         }
-        long priceMinor;
         try {
-            priceMinor = sku.priceMinor().longValueExact();
+            return new Money(priceMinor.longValueExact(), currency);
         } catch (ArithmeticException ex) {
             throw new IllegalArgumentException("priceMinor must be an integer", ex);
         }
-        return new NewSku(
-                newId("sku_"), sku.skuCode(), elements(sku.attributes(), "attributes"), sku.imageUrl(),
-                sku.status(), new Money(priceMinor, sku.currency()));
     }
 
     private static List<ProductImage> images(List<ImageRequest> images) {
@@ -323,7 +326,7 @@ class AdminProductController {
     }
 
     /** A list that is absent is empty, but none of its elements may be {@code null}. */
-    private static <T> List<T> elements(List<T> list, String field) {
+    static <T> List<T> elements(List<T> list, String field) {
         if (list == null) {
             return List.of();
         }
@@ -341,7 +344,7 @@ class AdminProductController {
         return filter == null || CatalogText.trim(filter).isEmpty() ? null : filter;
     }
 
-    private static long expectedVersion(Long expectedVersion) {
+    static long expectedVersion(Long expectedVersion) {
         if (expectedVersion == null || expectedVersion < 1) {
             throw new IllegalArgumentException("expectedVersion is required and must be at least 1");
         }

@@ -13,12 +13,14 @@ class AdminRejectedException extends RuntimeException {
     private final HttpStatus status;
     private final String code;
     private final Long currentVersion;
+    private final String field;
 
     private AdminRejectedException(HttpStatus status, String code, CatalogException cause) {
         super(cause.getMessage(), cause);
         this.status = status;
         this.code = code;
         this.currentVersion = cause.currentVersion();
+        this.field = cause.field();
     }
 
     /**
@@ -49,5 +51,10 @@ class AdminRejectedException extends RuntimeException {
     /** Set for a version conflict only. */
     Long currentVersion() {
         return currentVersion;
+    }
+
+    /** The input at fault of a SKU conflict; {@code null} if none is known. */
+    String field() {
+        return field;
     }
 }

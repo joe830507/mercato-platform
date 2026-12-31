@@ -3,6 +3,7 @@ package io.github.joe830507.mercato.catalog.internal;
 import io.github.joe830507.mercato.libs.observability.CorrelationId;
 import java.net.URI;
 import java.util.Arrays;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.stream.Collectors;
@@ -32,10 +33,24 @@ class AdminExceptionHandler {
         problem.setType(URI.create("https://mercato.dev/problems/" + code.toLowerCase(Locale.ROOT).replace('_', '-')));
         problem.setProperty("code", code);
         problem.setProperty("correlationId", CorrelationId.current());
-        problem.setProperty("details", ex.currentVersion() == null
-                ? Map.of()
-                : Map.of("currentVersion", ex.currentVersion()));
+        problem.setProperty("details", details(ex));
         return ResponseEntity.status(ex.status()).contentType(MediaType.APPLICATION_PROBLEM_JSON).body(problem);
+    }
+
+    private static Map<String, Object> details(AdminRejectedException ex) {
+        if (ex.currentVersion() != null) {
+            return Map.of("currentVersion", ex.currentVersion());
+        }
+        if (ex.field() == null) {
+            return Map.of();
+        }
+        // Only SKU conflicts name a field, and none of the reasons repeats what was sent.
+        String reason = switch (ex.code()) {
+            case "SKU_SPEC_NAMES_MISMATCH" -> "must use the same attribute names as the other SKUs";
+            case "SKU_SPEC_DUPLICATE" -> "duplicates another SKU of this product";
+            default -> "is already used by another SKU";
+        };
+        return Map.of("errors", List.of(Map.of("field", ex.field(), "code", "INVALID_VALUE", "reason", reason)));
     }
 
     /** {@code CATEGORY_HAS_PRODUCTS} becomes "Category Has Products". */

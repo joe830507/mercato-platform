@@ -8,6 +8,7 @@ import io.github.joe830507.mercato.iam.api.AuditLogWriter;
 import io.github.joe830507.mercato.iam.api.AuthenticatedActor;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.function.Supplier;
 import org.slf4j.Logger;
@@ -31,8 +32,13 @@ class AdminWrites {
      * @param resourceType {@code category}, {@code product} or {@code sku}
      * @param targetId the ID named in the URL; {@code null} when creating
      * @param reason already validated; may be {@code null}
+     * @param productId the product of a SKU command, kept in the metadata of both outcomes; {@code null} otherwise
      */
-    record Command(String action, String resourceType, String targetId, String reason) {
+    record Command(String action, String resourceType, String targetId, String reason, String productId) {
+
+        Command(String action, String resourceType, String targetId, String reason) {
+            this(action, resourceType, targetId, reason, null);
+        }
     }
 
     /**
@@ -84,8 +90,9 @@ class AdminWrites {
                     AuditLogEntry.Builder success = entry(actor, command, done.resourceId())
                             .beforeState(done.before())
                             .afterState(done.after());
-                    if (done.metadata() != null) {
-                        success.metadata(done.metadata());
+                    Map<String, Object> metadata = metadata(command, done.metadata());
+                    if (!metadata.isEmpty()) {
+                        success.metadata(metadata);
                     }
                     auditLog.recordSuccess(success.build());
                 }
@@ -108,13 +115,25 @@ class AdminWrites {
         // A malformed ID names nothing and may hold anything, so it is not stored.
         String resourceId = Fields.isId(command.targetId()) ? command.targetId() : "unknown";
         try {
-            auditLog.recordDenied(entry(actor, command, resourceId).metadata(Map.of("code", code)).build());
+            auditLog.recordDenied(entry(actor, command, resourceId).metadata(metadata(command, Map.of("code", code))).build());
         } catch (RuntimeException ex) {
             // The rejection stands even if it cannot be recorded.
             auditWriteFailed.increment();
             log.error("AUDIT_WRITE_FAILURE: failed to persist DENIED audit log for {} (target={}, correlation_id={})",
                     command.action(), resourceId, actor.correlationId(), ex);
         }
+    }
+
+    private static Map<String, Object> metadata(Command command, Map<String, Object> more) {
+        Map<String, Object> metadata = new LinkedHashMap<>();
+        // Like a target, a malformed product ID is not stored.
+        if (command.productId() != null) {
+            metadata.put("productId", Fields.isId(command.productId()) ? command.productId() : "unknown");
+        }
+        if (more != null) {
+            metadata.putAll(more);
+        }
+        return metadata;
     }
 
     private static AuditLogEntry.Builder entry(AuthenticatedActor actor, Command command, String resourceId) {
