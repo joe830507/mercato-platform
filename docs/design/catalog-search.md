@@ -702,7 +702,7 @@ LIMIT :size_plus_one
 
 ## 九、由現況演進
 
-1. **`iam`**：一份 migration 加入三個新權限點並指派給兩個角色；擴充審計白名單；公開庫存路徑。
+1. **`iam`**：擴充審計白名單；公開庫存路徑。**不需要 migration**：[6.1](#61-權限矩陣) 標「新增」的三個權限點，IAM 的 [`V3`](../../mercato-core/modules/iam/src/main/resources/db/migration/iam/V3__create_identity_and_rbac_tables.sql) 已建立並指派給 `OPS_ADMIN`、`SUPER_ADMIN`。
 2. **`catalog` V3**，一次完成，**不回填舊資料**。P0 沒有正式環境，現有資料都可重建。先檢查 `category`、`product`、`sku` 是否都是空的；有任何資料就中止並提示重設開發資料庫，不自動刪除。
 3. **`search` V3**：清空並加欄位、建 `category_index`。`inventory` 不需要 migration，但新增 HTTP 端點與 web 相依。
 4. 讀取端先支援新欄位與 `ARCHIVED`，再開放寫入（[部署順序](#72-事件)）。
@@ -779,7 +779,7 @@ LIMIT :size_plus_one
 **Hank**
 * OpenAPI 依[第六節](#六權限與-api)；買家的分類清單與商品詳情是加欄位，不是新路徑。
 * Flyway 依[第三節](#三資料模型)、[第九節](#九由現況演進)與[細部資料庫設計](../catalog/db-schema.md)；V3 只檢查三張表是否為空，不回填。
-* `iam` 的權限點 migration 與白名單先合併。
+* `iam` 的審計白名單先合併（權限點不需要 migration，見[第九節](#九由現況演進)）。
 
 **Mary**
 * 併發案例：最後兩個 SKU、掛商品對新增子分類（四種順序）、以相反順序建立相同貨號。判斷不變量，不要限定是哪一種 `409`。

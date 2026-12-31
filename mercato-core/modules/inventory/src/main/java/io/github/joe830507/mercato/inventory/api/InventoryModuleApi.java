@@ -1,7 +1,9 @@
 package io.github.joe830507.mercato.inventory.api;
 
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 
 /**
  * Public API of the inventory module. All commands are idempotent.
@@ -50,6 +52,12 @@ public interface InventoryModuleApi {
     AdjustmentOutcome adjustStock(StockAdjustment adjustment);
 
     Optional<StockLevel> findStock(String skuId);
+
+    /**
+     * Returns those of {@code skuIds} that have available stock; unknown SKUs have none. Takes no locks, so the
+     * answer is for display only. Never decide a sale on it; only {@code reserve} can do that.
+     */
+    Set<String> findInStockSkuIds(Collection<String> skuIds);
 
     Optional<ReservationStatus> findReservationStatus(String checkoutId);
 }

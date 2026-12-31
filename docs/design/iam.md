@@ -593,7 +593,7 @@ P0 使用 Keycloak 頁面加後端 API，不做自製 SPA。Keycloak theme 只�
 | 敏感資料守衛 | 只移除 NUL 並裁切長度 | 改為欄位白名單，並剔除敏感鍵名、遮蔽文字中的憑證，規則見下方「敏感資料」 |
 | 後台被拒都要記錄 | 目前所有 403 都寫，含買家路徑 | `/api/v1/admin/**` 的 `403`、`404`、`409` 都寫審計；買家路徑寫日誌與指標，避免被停權的 Token 灌爆審計表 |
 
-* **`before_state`、`after_state` 白名單**：`status`、`roleCode`、`scopeType`、`scopeId`、`permissionCodes`、`version`。不放 Email、姓名。登入、登出等沒有異動資料的事件，兩欄都為空。`reason` 由人輸入，API 文件要註明不可填個資，P1 的畫面也要提示。
+* **`before_state`、`after_state` 白名單**：`status`、`roleCode`、`scopeType`、`scopeId`、`permissionCodes`、`version`。不放 Email、姓名。`resource_type` 為 `product`、`sku`、`category` 時改用[商品目錄設計 8.1](catalog-search.md#81-審計新增) 各自的白名單。登入、登出等沒有異動資料的事件，兩欄都為空。`reason` 由人輸入，API 文件要註明不可填個資，P1 的畫面也要提示。
 * **敏感資料**：審計寫入後無法刪改，所以在寫入前處理。每命中一處就遞增 `mercato_iam_sensitive_field_blocked_total`，並寫一筆只含欄位名的 `ERROR`；其餘內容照常寫入。
 
   | 位置 | 規則 |

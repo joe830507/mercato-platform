@@ -299,7 +299,7 @@ paths:
         * 不存在的 SKU 與沒有庫存資料的 SKU 都回 `false`，不回 `404`。
         * 沒帶 `skuIds`、含空的項目（例如 `a,,b`）或 ID 格式不符，回 `400`。
       security: []
-      x-implementation-status: planned
+      x-implementation-status: existing
       parameters:
         - name: skuIds
           in: query
