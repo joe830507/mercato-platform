@@ -43,7 +43,7 @@ import tools.jackson.databind.node.ObjectNode;
                 "mercato.outbox.relay-scheduling-enabled=false",
                 "management.otlp.metrics.export.enabled=false",
                 "management.tracing.export.otlp.enabled=false",
-                "management.opentelemetry.logging.export.otlp.enabled=false",
+                "management.logging.export.otlp.enabled=false",
                 "mercato.iam.event-pull.enabled=true",
                 "mercato.iam.event-pull.poll-interval=1s",
                 "mercato.iam.event-pull.buyer-client-secret=" + TestKeycloak.AUDIT_SECRET,
@@ -310,7 +310,7 @@ class KeycloakEventPullIntegrationTest {
                         "--mercato.outbox.relay-scheduling-enabled=false",
                         "--management.otlp.metrics.export.enabled=false",
                         "--management.tracing.export.otlp.enabled=false",
-                        "--management.opentelemetry.logging.export.otlp.enabled=false"
+                        "--management.logging.export.otlp.enabled=false"
                 );
     }
 

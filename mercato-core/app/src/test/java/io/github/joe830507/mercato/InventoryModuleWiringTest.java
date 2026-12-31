@@ -43,7 +43,7 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
                 "mercato.outbox.relay-scheduling-enabled=true",
                 "management.otlp.metrics.export.enabled=false",
                 "management.tracing.export.otlp.enabled=false",
-                "management.opentelemetry.logging.export.otlp.enabled=false"
+                "management.logging.export.otlp.enabled=false"
         }
 )
 class InventoryModuleWiringTest {

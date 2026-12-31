@@ -43,7 +43,7 @@ import tools.jackson.databind.ObjectMapper;
                 "mercato.outbox.relay-scheduling-enabled=false",
                 "management.otlp.metrics.export.enabled=false",
                 "management.tracing.export.otlp.enabled=false",
-                "management.opentelemetry.logging.export.otlp.enabled=false"
+                "management.logging.export.otlp.enabled=false"
         }
 )
 class MercatoApplicationIntegrationTest {

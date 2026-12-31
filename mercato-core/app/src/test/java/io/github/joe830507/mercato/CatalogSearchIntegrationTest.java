@@ -71,7 +71,7 @@ import tools.jackson.databind.node.ObjectNode;
                 "mercato.outbox.max-auto-retries=0",
                 "management.otlp.metrics.export.enabled=false",
                 "management.tracing.export.otlp.enabled=false",
-                "management.opentelemetry.logging.export.otlp.enabled=false"
+                "management.logging.export.otlp.enabled=false"
         }
 )
 class CatalogSearchIntegrationTest {

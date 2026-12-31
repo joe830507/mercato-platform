@@ -60,7 +60,7 @@ import tools.jackson.databind.json.JsonMapper;
                 "mercato.outbox.relay-scheduling-enabled=false",
                 "management.otlp.metrics.export.enabled=false",
                 "management.tracing.export.otlp.enabled=false",
-                "management.opentelemetry.logging.export.otlp.enabled=false",
+                "management.logging.export.otlp.enabled=false",
                 "mercato.security.authorization-source=database",
                 "mercato.iam.admin-api.enabled=true",
                 "mercato.iam.sync.enabled=true",
@@ -613,7 +613,7 @@ class StaffOnboardingIntegrationTest {
                 "--mercato.outbox.relay-scheduling-enabled=false",
                 "--management.otlp.metrics.export.enabled=false",
                 "--management.tracing.export.otlp.enabled=false",
-                "--management.opentelemetry.logging.export.otlp.enabled=false"));
+                "--management.logging.export.otlp.enabled=false"));
         MercatoContainers.registerProperties(
                 (name, value) -> arguments.add("--" + name + "=" + value.get()), POSTGRES, REDIS);
         arguments.addAll(List.of(more));

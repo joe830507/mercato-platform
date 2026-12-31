@@ -54,7 +54,7 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
                 "mercato.outbox.relay-scheduling-enabled=false",
                 "management.otlp.metrics.export.enabled=false",
                 "management.tracing.export.otlp.enabled=false",
-                "management.opentelemetry.logging.export.otlp.enabled=false",
+                "management.logging.export.otlp.enabled=false",
                 "mercato.security.buyer.issuer-uri=" + EndpointAuthorizationMatrixIntegrationTest.BUYER_REALM,
                 "mercato.security.staff.issuer-uri=" + EndpointAuthorizationMatrixIntegrationTest.STAFF_REALM
         }
