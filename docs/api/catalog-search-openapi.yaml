@@ -956,7 +956,7 @@ paths:
         * 名稱正規化後在同一層不可重複。回應遺失後重送會得到 `409 CATEGORY_NAME_EXISTS`，重新讀取分類即可確認。
       security: [{staffBearer: []}]
       x-required-permissions: ['catalog:category:write']
-      x-implementation-status: planned
+      x-implementation-status: existing
       requestBody:
         required: true
         content:
@@ -1003,7 +1003,7 @@ paths:
       description: 只能改名稱，不能改上層。底下的商品不受影響；以新名稱搜尋約數秒後生效。
       security: [{staffBearer: []}]
       x-required-permissions: ['catalog:category:write']
-      x-implementation-status: planned
+      x-implementation-status: existing
       requestBody:
         required: true
         content:
@@ -1047,7 +1047,7 @@ paths:
         只能刪除沒有子分類、也沒有任何商品（含草稿、下架與封存）的分類。不需要原因。重複刪除回 `404`。
       security: [{staffBearer: []}]
       x-required-permissions: ['catalog:category:write']
-      x-implementation-status: planned
+      x-implementation-status: existing
       parameters:
         - name: expectedVersion
           in: query
