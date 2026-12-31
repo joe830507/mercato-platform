@@ -67,7 +67,7 @@ pnpm generate:api
 
 1. 在 `apps/admin/src/app/pages.ts` 加路徑、標題與需要的權限點。
 2. 在 `src/features/<功能>/` 寫頁面，並在 `src/app/routes.tsx` 對應。
-3. 依權限點判斷（`useCurrentStaff().can(...)`），不可比對角色名稱。
+3. 依權限點判斷（`useCurrentStaff().can(...)`），不可比對角色名稱。唯一例外：判斷「自己持有的角色唯讀」時可比對 `roleCode`。
 4. 網址、日誌與錯誤回報不可出現 Email。
 
 測試用 Vitest、Testing Library 與 MSW。沒有宣告的請求會讓測試失敗；`src/test/renderApp.tsx` 可直接開啟指定網址。

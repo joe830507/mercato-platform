@@ -66,16 +66,23 @@ remain on localhost. Protect process environments from other users and debuggers
 This command does not manage containers or volumes. Run launcher tests with
 `python -B -m unittest test_start_iam`.
 
-### First admin sign-in after F1 and Auth integration
+### First admin sign-in
 
-The frontend dependencies, install and start commands, entry URL and implemented
-screens are pending F1 and Auth integration. The localhost URLs in the PKCE
-table are registered callbacks. They do not start a login. The following is
-the expected flow from [UI-S01](../../docs/iam/ui-spec.md), pending browser
-verification with the frontend.
+The admin frontend lives in [mercato-web](../../mercato-web/README.md), which
+lists its Node.js and pnpm requirements. It covers sign-in, account management,
+role permissions and the audit log.
 
-1. With the backend healthy, start the admin frontend and open the entry point
-   supplied by that integration. It should take you to the Keycloak staff login.
+1. With the backend healthy, start the admin frontend in another terminal and
+   open http://localhost:5173 (not 127.0.0.1). It takes you to the Keycloak
+   staff login.
+
+   ```sh
+   cd mercato-web
+   corepack enable
+   pnpm install
+   pnpm dev
+   ```
+
 2. On a fresh local realm use `admin-local-dev` (SUPER_ADMIN) or
    `operator-local-dev` (OPS_ADMIN). Find the matching user's password under
    `credentials` in [the staff template](keycloak/mercato-staff-realm.json).
@@ -83,9 +90,9 @@ verification with the frontend.
 3. On first sign-in, scan the setup QR code with an authenticator and submit
    the current TOTP to finish enrollment. Keep the QR code and setup key private.
    Subsequent fresh logins require the current code after the password.
-4. After successful TOTP, expect a return to the signed-in admin home when
-   the UI is integrated. Until then the local OIDC check below can verify
-   successful code exchange without an admin home or displaying tokens.
+4. Expect a return to the signed-in admin home. The menu only shows pages your
+   permissions allow. The local OIDC check below can verify the code exchange
+   without the frontend or displaying tokens.
 
 ## Require S256 on both public clients
 
