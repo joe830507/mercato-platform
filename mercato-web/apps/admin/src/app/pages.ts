@@ -8,7 +8,7 @@ export const pages = {
     path: '/accounts/new',
     title: '建立內部帳號',
     nav: false,
-    permissions: ['iam:account:create', 'iam:role:manage'],
+    permissions: ['iam:account:create', 'iam:role:read', 'iam:role:manage'],
   },
   accountDetail: {
     path: '/accounts/:accountId',

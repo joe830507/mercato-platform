@@ -1,5 +1,6 @@
 import type { AccountAction, ActionResult } from './actions';
 import type { AccountDetail } from './api';
+import { statusLabels } from './format';
 
 /** 只用於顯示提醒文字，不拿來決定功能是否可用。 */
 const SUPER_ADMIN = 'SUPER_ADMIN';
@@ -114,6 +115,41 @@ export function successMessage(
   return warnings?.includes('CHECK_REMAINING_SUPER_ADMIN_LOGIN')
     ? `${message}請立即確認其他 SUPER_ADMIN 能正常登入。`
     : message;
+}
+
+/**
+ * 結果無法確認、重讀後發現目標狀態已達成時的訊息；未達成回傳 `undefined`。
+ * 重寄設定信與解除鎖定沒有可比對的狀態。
+ */
+export function completedState(
+  action: AccountAction,
+  latest: AccountDetail,
+  roleId: string,
+): string | undefined {
+  const status = (expected: AccountDetail['status']) =>
+    latest.status === expected ? `目前狀態：${statusLabels[expected]}` : undefined;
+  switch (action.kind) {
+    case 'disable':
+      return status('DISABLED');
+    case 'suspend':
+      return status('SUSPENDED');
+    case 'enable':
+    case 'unsuspend':
+      return status('ACTIVE');
+    case 'assign': {
+      const assigned = latest.roleAssignments.find((a) => a.roleId === roleId);
+      return assigned && `目前狀態：已具有 ${assigned.roleCode} 角色`;
+    }
+    case 'revoke': {
+      const { assignmentId, roleCode } = action.assignment;
+      return latest.roleAssignments.some((a) => a.assignmentId === assignmentId)
+        ? undefined
+        : `目前狀態：沒有 ${roleCode} 角色`;
+    }
+    case 'setup':
+    case 'unlock':
+      return undefined;
+  }
 }
 
 /** 各操作專屬的錯誤文案（UI-A03、UI-A05）。 */

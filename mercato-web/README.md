@@ -7,7 +7,7 @@ mercato 的前端工作區（pnpm workspace）。技術選型與登入、CORS �
 | `apps/admin` | 後台（React + Vite SPA） |
 | `packages/api-client` | 由 [`iam-openapi.yaml`](../docs/api/iam-openapi.yaml) 產生的型別與 `openapi-fetch` client |
 
-**目前狀態**：登入、登出、後台框架與權限控制已完成。功能頁面陸續實作中，尚未實作的會顯示「這個頁面尚未實作」。
+**目前狀態**：登入、登出、後台框架、權限控制與 IAM 後台功能頁（帳號清單與詳情、建立內部帳號、帳號操作、角色權限、新增角色、審計紀錄）皆已實作。
 
 ## 環境需求
 
@@ -38,7 +38,7 @@ Keycloak issuer 預設為 `http://localhost:8180/realms/mercato-staff`。其他�
 | `src/auth/session.ts` | 登入、換發、登出；Token 只在記憶體 |
 | `src/auth/authFetch.ts` | 附上 Token；`401` 換發後重試一次；`403` 依 `code` 處理。`useApi()` 拿到的 client 已包含 |
 | `useCurrentStaff().refetch()` | 在背景重讀 `/api/v1/admin/me`（`status` 為 `ready` 時） |
-| `src/shared/apiError.ts`、`ApiErrorAlert.tsx` | `ApiError(response, error)` 與共用錯誤訊息、錯誤編號 |
+| `src/shared/apiError.ts`、`ApiErrorAlert.tsx` | `ApiError(response, error)`、共用錯誤訊息與錯誤編號；讀取失敗用 `LoadErrorAlert` |
 | `src/shared/ReasonField.tsx`、`reason.ts` | 「變更原因」欄位與 `reasonSchema` |
 | `src/shared/ErrorPage.tsx` | 整頁訊息 |
 

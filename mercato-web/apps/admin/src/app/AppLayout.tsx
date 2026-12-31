@@ -4,7 +4,7 @@ import { Link, Outlet, useLocation } from 'react-router';
 import { useAuth } from '../auth/authContext';
 import { useCurrentStaff, type CurrentStaff } from '../auth/currentStaff';
 import { ApiErrorAlert } from '../shared/ApiErrorAlert';
-import { ApiError } from '../shared/apiError';
+import { ApiError, readErrorMessage } from '../shared/apiError';
 import { ErrorPage } from '../shared/ErrorPage';
 import { pages } from './pages';
 import { UserMenu } from './UserMenu';
@@ -67,7 +67,9 @@ function LoadFailure({ current }: { current: Extract<CurrentStaff, { status: 'er
   return (
     <Stack align="flex-start">
       <Text>無法載入你的權限。</Text>
-      {current.error !== undefined && <ApiErrorAlert error={current.error} />}
+      {current.error !== undefined && (
+        <ApiErrorAlert error={current.error} message={readErrorMessage(current.error)} />
+      )}
       <Group>
         <Button onClick={current.retry}>重試</Button>
         {logoutButton}

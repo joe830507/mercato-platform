@@ -4,11 +4,11 @@ import { Link, useParams } from 'react-router';
 
 import { pages } from '../../app/pages';
 import { useCurrentStaff } from '../../auth/currentStaff';
+import { LoadErrorAlert } from '../../shared/ApiErrorAlert';
 import { ActionDialog } from './ActionDialog';
 import { isAvailable, type AccountAction } from './actions';
 import { isDenied, useAccountDetail, type AccountDetail } from './api';
 import { keycloakSyncLabels, realmLabels, statusLabels } from './format';
-import { LoadError } from './LoadError';
 
 export function AccountDetailPage() {
   const { accountId = '' } = useParams();
@@ -31,7 +31,7 @@ export function AccountDetailPage() {
         </Stack>
       )}
       {query.isError && (
-        <LoadError
+        <LoadErrorAlert
           title="無法載入帳號詳情。"
           notFoundMessage="找不到這個帳號。"
           error={query.error}
@@ -44,7 +44,10 @@ export function AccountDetailPage() {
         <AccountView
           key={account.accountId}
           account={account}
-          reload={async () => (await query.refetch()).isSuccess}
+          reload={async () => {
+            const result = await query.refetch();
+            return result.isSuccess ? result.data : undefined;
+          }}
         />
       )}
     </Stack>
@@ -56,7 +59,7 @@ function AccountView({
   reload,
 }: {
   account: AccountDetail;
-  reload: () => Promise<boolean>;
+  reload: () => Promise<AccountDetail | undefined>;
 }) {
   const current = useCurrentStaff();
   const can = current.status === 'ready' ? current.can : () => false;

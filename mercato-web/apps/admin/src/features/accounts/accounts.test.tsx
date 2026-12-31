@@ -58,7 +58,7 @@ async function expectKeptWhileRetrying(url: string, kept: string, recovered: () 
   expect(screen.getByText(kept)).toBeInTheDocument();
 
   await user.click(screen.getByRole('button', { name: '重試' }));
-  const failure = screen.getByRole('group', { name: /^無法載入/ });
+  const failure = screen.getByRole('alert', { name: /^無法載入/ });
   const busy = within(failure).getByRole('button', { name: '處理中…' });
   expect(busy).toBeDisabled();
   await user.click(busy);
@@ -242,7 +242,8 @@ describe('UI-A01 帳號清單', () => {
     server.use(http.get(LIST, () => HttpResponse.error()));
     const user = userEvent.setup();
     open('/accounts');
-    expect(await screen.findByText('連線中斷，無法確認是否完成。')).toBeInTheDocument();
+    expect(await screen.findByText('連線中斷，請稍後再試。')).toBeInTheDocument();
+    expect(screen.queryByText(/無法確認是否完成/)).not.toBeInTheDocument();
 
     server.use(http.get(LIST, () => page([summary()])));
     await user.click(screen.getByRole('button', { name: '重試' }));

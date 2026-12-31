@@ -15,12 +15,11 @@ import { Link, useNavigate } from 'react-router';
 import { z } from 'zod';
 
 import { pages } from '../../app/pages';
-import { ApiErrorAlert } from '../../shared/ApiErrorAlert';
+import { ApiErrorAlert, LoadErrorAlert } from '../../shared/ApiErrorAlert';
 import { ApiError, errorMessage } from '../../shared/apiError';
 import { reasonSchema } from '../../shared/reason';
 import { ReasonField } from '../../shared/ReasonField';
 import { isDenied, useCreateRole, usePermissions, type RoleApiError } from './api';
-import { LoadError } from './LoadError';
 
 const FORBIDDEN_CODES = ['ADMIN', 'OPERATOR', 'SYSTEM', 'NONE', 'KEYCLOAK_ADMIN'];
 const CODE_MESSAGE = '角色代碼格式不符，或是不可使用的名稱。';
@@ -180,7 +179,7 @@ export function RoleCreatePage() {
             </Stack>
           )}
           {(permissions.isError || permissionList?.length === 0) && (
-            <LoadError
+            <LoadErrorAlert
               title="無法載入權限清單。"
               error={permissions.error}
               retrying={permissions.isFetching}
