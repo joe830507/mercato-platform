@@ -423,6 +423,9 @@ class StaffOnboardingIntegrationTest {
         awaitSynced(created(create(body(email, null, OPS_ADMIN))));
         Matcher link = Pattern.compile("http\\S+action-token\\S+").matcher(MAILPIT.messagesTo(email).getFirst());
         assertThat(link.find()).isTrue();
+        String key = link.group().replaceFirst(".*[?&]key=([^&]+).*", "$1");
+        JsonNode claims = TestKeycloak.claims(key);
+        assertThat(claims.get("exp").asLong() - claims.get("iat").asLong()).as("lifespan of the link").isEqualTo(3600);
 
         TestBrowser browser = new TestBrowser().open(link.group()).click("action-token");
         String secret = browser.hidden("totpSecret");

@@ -24,6 +24,8 @@ the frontend.
    docker compose ps
    ```
 
+   To receive mail, such as setup links, also start Mailpit: `docker compose up -d --wait mailpit`.
+
 2. Build the executable application once and after backend changes. In PowerShell
    use `.\mvnw.cmd -DskipTests package` for the second command.
 
@@ -51,6 +53,8 @@ as needed in the launcher's process environment. Compose .env is not read.
 Use private process settings for credentials. Never put them in shell history or files.
 Use a clean shell without endpoint overrides. Only decimal ports 1 through 65535
 are accepted. Keep localhost mapped exclusively to loopback.
+If you change the Keycloak port, also set VITE_OIDC_AUTHORITY for the admin frontend to the staff
+issuer on that port.
 
 The local master administrator authenticates to Admin REST to read the four existing
 generated secrets in memory. The launcher connects to 127.0.0.1 directly and rejects
@@ -301,10 +305,11 @@ If an existing realm lacks it: Admin Console → mercato-staff → Clients → m
 URIs, add http://localhost:5173/* and save. Restarting with --import-realm does not update existing realms.
 Links sent before the change keep ending without a link; resend the setup email if needed.
 
-**Older setup links keep working.** Keycloak invalidates only the link that was used. Any other unexpired one,
+Setup links last 1 hour. **Older setup links keep working.** Keycloak invalidates only the link that was used. Any other unexpired one,
 such as the first after a resend, can still replace the password and add an authenticator, without knowing the old
 ones (seen with 26.8.4). Signing the user out, disabling and enabling, and notBefore do not revoke it. If a setup
-mail may have reached someone else, disable the account and leave it disabled for the 12 hours the link lasts. To
+mail may have reached someone else, disable the account and leave it disabled for the hour the link lasts
+(12 hours for mail sent before the lifetime was shortened). This will be dealt with before going live. To
 revoke all outstanding links at once, delete the hmac-generated provider under mercato-staff → Realm settings →
 Keys → Add providers; Keycloak creates a new key. Expect this to sign all staff out, and resend the setup emails
 of those who had not finished.

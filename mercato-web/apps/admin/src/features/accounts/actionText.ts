@@ -32,7 +32,7 @@ export function actionText(action: AccountAction, account: AccountDetail): Actio
 
   switch (action.kind) {
     case 'setup':
-      return text(`重寄設定信給 ${name}？`, '重寄', '新的連結 12 小時內有效。');
+      return text(`重寄設定信給 ${name}？`, '重寄', '新的連結 1 小時內有效。');
     case 'disable':
       return text(
         `停用 ${name}？`,
@@ -61,8 +61,7 @@ export function actionText(action: AccountAction, account: AccountDetail): Actio
       return text(
         `解除 ${account.email ?? name} 的停權？`,
         '確認解除停權',
-        '對方可以再次登入。',
-        '已登出的裝置需要重新登入。',
+        '對方可以再次登入；停權前登入的裝置，最長 5 分鐘內可能仍可使用，之後需要重新登入。',
       );
     case 'unlock':
       return text(
