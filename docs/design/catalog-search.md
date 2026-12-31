@@ -687,15 +687,15 @@ LIMIT :size_plus_one
 
 ### 8.2 指標
 
-門檻由 Dennis 決定。
+後台 SKU API 已支援新增、修改、改價、啟用與停用。告警窗口及門檻見[維運基線](../catalog/operations-baseline.md)。owner 於 2026-12-31 同意同步、搜尋、大量改價或下架三組門檻試跑，依壓力測試與實際流量校準後才定案。正式通知對象與促銷例外待上線前確認。
 
 | `CAT-NFR-005` 類別 | 指標 | 來源 |
 | ----- | ----- | ----- |
 | 同步失敗 | `mercato_outbox_failed_total{topic}`〔已實作〕。商品 ID 看 `ERROR` 日誌 | `outbox-core` |
 | 同步積壓與延遲 | `mercato_outbox_pending_events{topic}`、`mercato_outbox_oldest_pending_seconds{topic}`〔已實作〕，定時查詢後快取，不在每次抓取時計算 | `outbox-core` |
 | | `mercato_search_index_delay_seconds`〔已實作〕：事件 `occurredAt` 到索引寫入 | `search` |
-| 異常改價或下架 | `mercato_catalog_price_changes_total{direction}`、`mercato_catalog_price_drop_ratio`（降幅分布）〔新增〕 | `catalog`，提交後遞增 |
-| | `mercato_catalog_status_changes_total{action}`〔新增〕，`action` 為 `publish`、`unpublish`、`archive`、`sku_deactivate` | `catalog`，提交後遞增 |
+| 異常改價或下架 | `mercato_catalog_price_changes_total{direction}`、`mercato_catalog_price_drop_ratio`（降幅分布）〔已實作〕，`direction` 為 `up`、`down` | `catalog`，提交後遞增 |
+| | `mercato_catalog_status_changes_total{action}`〔已實作〕，`action` 為 `publish`、`unpublish`、`archive`、`sku_deactivate` | `catalog`，提交後遞增 |
 | 搜尋健康 | `http_server_requests_seconds{uri="/api/v1/search/products"}`，histogram 只開在這個路徑〔已實作〕 | Spring Boot |
 
 商品 ID、SKU ID、操作者不可當標籤，否則時間序列會無限增加；要追查個別商品就查日誌與審計。
@@ -788,7 +788,7 @@ LIMIT :size_plus_one
 * 分類事件：先收到刪除再收到舊的更名、商品事件比分類事件早到。
 
 **Dennis**
-* 依 [8.2](#82-指標) 決定門檻：積壓、最舊延遲（目標 5 秒內）、單位時間改價與下架次數、降幅。
+* 依 [8.2](#82-指標) 校準試跑門檻：積壓、最舊延遲（目標 5 秒內）、單位時間改價與下架次數、降幅。
 * 重建索引納入部署步驟，並確認舊實例都停止後才開放封存。
 * P0b 壓測加入「關鍵字對應到大分類」與「每個商品 100 個 SKU、`size=100`」。
 

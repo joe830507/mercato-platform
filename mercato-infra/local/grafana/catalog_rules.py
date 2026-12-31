@@ -1,0 +1,164 @@
+"""Generate catalog.yaml for Grafana file provisioning. Run again after editing."""
+from pathlib import Path
+from textwrap import indent
+
+OUTPUT = Path(__file__).with_name("catalog.yaml")
+APP = 'job="mercato-core",instance!=""'
+TOPIC = APP + ',topic="mercato.catalog.events.v1"'
+HTTP = APP + ',uri="/api/v1/search/products"'
+START = f'process_start_time_seconds{{{APP}}}'
+PENDING = f'mercato_outbox_pending_events{{{TOPIC}}}'
+AGE = f'mercato_outbox_oldest_pending_seconds{{{TOPIC}}}'
+FAILED = f'mercato_outbox_failed_total{{{TOPIC}}}'
+PRICE = 'mercato_catalog_price_changes_total'
+STATUS = 'mercato_catalog_status_changes_total'
+DROP = 'mercato_catalog_price_drop_ratio'
+INDEX = 'mercato_search_index_delay_seconds'
+REQUEST = 'http_server_requests_seconds'
+
+
+def delta(metric, previous=False, lazy=False):
+    # Cumulative OTLP, 15s step. Compare observed values without extrapolating
+    # sparse integer events. Each JVM has its own service.instance.id.
+    end = ' offset 5m' if previous else ''
+    start = '10m' if previous else '5m'
+    latest = f'last_over_time({metric}[5m]{end})'
+    baseline = f'last_over_time({metric}[1m] offset {start})'
+    # HTTP meters appear on first use. A healthy exporter with no such series
+    # at the boundary provides a zero baseline for a newly seen status.
+    zero = f'(last_over_time({START}[5m]{end}) > time() - {600 if previous else 300})'
+    if lazy:
+        zero = f'(present_over_time({START}[1m] offset {start}) or {zero})'
+    return f"""(
+  ({latest} - {baseline} >= 0)
+  or ({latest} and ({latest} < {baseline}))
+  or ({latest} and on(instance) {zero})
+  or ({latest} - min_over_time({metric}[5m]{end}))
+)"""
+
+
+def valid(metric):
+    last = f'last_over_time({metric}[1m])'
+    return f'(({last} >= 0) < +Inf)'
+
+
+def missing():
+    # Check each reporting JVM before aggregating. NaN fails the comparison.
+    streams = [valid(m) for m in (PENDING, AGE, FAILED, INDEX + '_bucket{' + APP + ',le="5"}',
+                                   DROP + '_count{' + APP + '}')]
+    for metric, key, values in [(PRICE, 'direction', ['up', 'down']),
+                                (STATUS, 'action', ['publish', 'unpublish', 'archive', 'sku_deactivate']),
+                                (DROP + '_bucket', 'le', ['0.499999', '0.899999'])]:
+        streams.extend(valid(f'{metric}{{{APP},{key}="{v}"}}') for v in values)
+    complete = '\n  and on(instance) '.join(streams)
+    return f"""sum(absent_over_time({START}[1m]))
+or count(present_over_time({START}[1m]) unless on(instance) (
+  {complete}
+)) or vector(0)"""
+
+
+def drop(boundary, limit):
+    total = delta(f'{DROP}_count{{{APP}}}')
+    lower = delta(f'{DROP}_bucket{{{APP},le="{boundary}"}}')
+    return f'sum({total}\n- ignoring(le) {lower}) >= bool {limit}'
+
+
+def search(latency, previous):
+    def observations(suffix, labels=''):
+        return delta(f'{REQUEST}_{suffix}{{{HTTP}{labels}}}', previous, lazy=True)
+
+    count = 'sum(' + observations('count') + ')'
+    if latency:
+        signal = 'histogram_quantile(0.95, sum by(le) (' + observations('bucket') + ')) >= bool 0.3'
+    else:
+        signal = 'sum(' + observations('count', ',status=~"5.."') + ') * 100 >= bool ' + count
+    return f'(({count} >= bool 100) * (\n{signal}\n))'
+
+
+def rules():
+    yield 'missing', 'Required catalog telemetry missing or invalid for a replica', missing(), '2m', 'critical'
+    yield 'failed', 'New catalog delivery failure in 5m', f'sum({delta(FAILED)}) >= bool 1', '0s', 'critical'
+    yield 'pending', 'At least 100 pending events for 5m', f'max({valid(PENDING)}) >= bool 100', '5m', 'warning'
+    for limit, duration, severity in [(5, '2m', 'warning'), (30, '5m', 'critical')]:
+        yield 'age-' + severity, f'Oldest pending over {limit}s for {duration}', (
+            f'max({valid(AGE)}) > bool {limit}'), duration, severity
+    index = delta(f'{INDEX}_bucket{{{APP}}}')
+    yield 'index', 'Index delay p95 over 5s in 5m', (
+        f'histogram_quantile(0.95, sum by(le) ({index})) > bool 5'), '0s', 'warning'
+    for latency, name, summary in [(False, 'errors', '5xx at least 1%'), (True, 'latency', 'p95 at least 300ms')]:
+        yield 'search-' + name, 'Search ' + summary + ' in two 5m windows of 100+ requests each', (
+            search(latency, False) + '\n*\n' + search(latency, True)), '0s', 'warning'
+    for name, metric, labels, limit in [
+            ('prices', PRICE, 'direction=~"up|down"', 50),
+            ('withdrawals', STATUS, 'action=~"unpublish|archive"', 20),
+            ('deactivations', STATUS, 'action="sku_deactivate"', 50)]:
+        events = delta(f'{metric}{{{APP},{labels}}}')
+        yield name, f'At least {limit} {name} in 5m', f'sum({events}) >= bool {limit}', '0s', 'warning'
+    for pct, boundary, limit in [(50, '0.499999', 5), (90, '0.899999', 1)]:
+        yield f'drop-{pct}', f'At least {limit} price drop(s) of {pct}% or more in 5m', (
+            drop(boundary, limit)), '0s', 'critical'
+
+
+def render():
+    result = """# Generated by catalog_rules.py
+apiVersion: 1
+contactPoints:
+  - orgId: 1
+    name: catalog-mailpit
+    receivers:
+      - uid: catalog-mailpit
+        type: email
+        disableResolveMessage: false
+        settings:
+          addresses: catalog@example.invalid
+groups:
+  - orgId: 1
+    name: Catalog and Search
+    folder: Mercato Catalog
+    interval: 1m
+    rules:
+"""
+    for uid, summary, expression, duration, severity in rules():
+        result += f"""      - uid: catalog-{uid}
+        title: Catalog {uid}
+        condition: B
+        for: {duration}
+        noDataState: OK
+        execErrState: Error
+        labels: {{severity: {severity}}}
+        annotations:
+          summary: "{summary}"
+        notification_settings:
+          receiver: catalog-mailpit
+          group_by: [grafana_folder, alertname]
+          group_wait: 5s
+          group_interval: 30s
+          repeat_interval: 4h
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            relativeTimeRange: {{from: 900, to: 0}}
+            model:
+              refId: A
+              instant: true
+              range: false
+              expr: |
+{indent(expression, '                ')}
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: {{type: gt, params: [0]}}
+                  operator: {{type: and}}
+                  reducer: {{type: last}}
+                  query: {{params: [B]}}
+                  type: query
+"""
+    return result
+
+
+if __name__ == '__main__':
+    OUTPUT.write_text(render(), encoding='utf-8')

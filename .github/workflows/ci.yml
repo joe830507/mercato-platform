@@ -48,6 +48,9 @@ jobs:
       - name: Check IAM Grafana queries with synthetic time series
         run: python3 mercato-infra/local/grafana/test_rules.py
 
+      - name: Check Catalog and Search Grafana queries
+        run: python3 mercato-infra/local/grafana/test_catalog.py
+
       - name: Test local IAM launcher
         working-directory: mercato-infra/local
         run: python3 -B -m unittest test_start_iam
