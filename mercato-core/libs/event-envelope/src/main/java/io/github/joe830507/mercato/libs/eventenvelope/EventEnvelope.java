@@ -54,6 +54,13 @@ public record EventEnvelope<T>(
         Objects.requireNonNull(data, "data must not be null");
     }
 
+    /** This envelope with another {@code traceparent}. */
+    public EventEnvelope<T> withTraceparent(String traceparent) {
+        return new EventEnvelope<>(specversion, eventId, eventType, schemaVersion, source, occurredAt,
+                aggregateType, aggregateId, aggregateVersion, partitionKey, checkoutId, sellerId,
+                idempotencyKey, correlationId, causationId, traceparent, datacontenttype, data);
+    }
+
     public static <T> Builder<T> builder() {
         return new Builder<>();
     }

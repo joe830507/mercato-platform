@@ -125,6 +125,37 @@ class AdminSkuIntegrationTest {
     }
 
     @Test
+    void theAuditAndTheOutboxEventCarryTheTraceOfTheRequest() throws Exception {
+        JsonNode draft = create(category(null), code());
+        String product = draft.get("productId").asString();
+        String id = draft.get("skus").get(0).get("skuId").asString();
+
+        long version = 1;
+        for (String flags : List.of("01", "00")) {
+            String traceId = UUID.randomUUID().toString().replace("-", "");
+            String path = skus(product) + "/" + id + "/price";
+            HttpRequest request = HttpRequest.newBuilder(URI.create("http://localhost:" + port + path))
+                    .header("Content-Type", "application/json")
+                    .header("Authorization", "Bearer " + TestTokens.staff(admin))
+                    .header("traceparent", "00-" + traceId + "-00f067aa0ba902b7-" + flags)
+                    .POST(HttpRequest.BodyPublishers.ofString(
+                            objectMapper.writeValueAsString(price(129000 + version * 100, version))))
+                    .build();
+            version = ok(HTTP.send(request, HttpResponse.BodyHandlers.ofString()), 200).get("version").asLong();
+
+            assertThat(jdbc.queryForList("SELECT trace_id FROM mercato_iam.audit_logs"
+                    + " WHERE resource_id = ? AND action = 'SKU_PRICE_CHANGE'", String.class, id)).contains(traceId);
+            Map<String, Object> event = jdbc.queryForMap("""
+                    SELECT traceparent, payload ->> 'traceparent' AS in_payload
+                    FROM mercato_outbox.outbox_events WHERE aggregate_id = ? ORDER BY sequence_id DESC LIMIT 1
+                    """, product);
+            assertThat((String) event.get("traceparent"))
+                    .matches("00-" + traceId + "-[0-9a-f]{16}-" + flags)
+                    .isEqualTo(event.get("in_payload"));
+        }
+    }
+
+    @Test
     void aSkuOfAnotherProductIsNotFoundAndNothingChanges() throws Exception {
         String category = category(null);
         JsonNode mine = create(category, code());

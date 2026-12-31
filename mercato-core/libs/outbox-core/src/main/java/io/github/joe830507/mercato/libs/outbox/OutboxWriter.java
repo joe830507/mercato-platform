@@ -1,10 +1,14 @@
 package io.github.joe830507.mercato.libs.outbox;
 
 import io.github.joe830507.mercato.libs.eventenvelope.EventEnvelope;
+import io.opentelemetry.api.trace.propagation.W3CTraceContextPropagator;
+import io.opentelemetry.context.Context;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.Objects;
 import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
@@ -26,6 +30,9 @@ import tools.jackson.databind.ObjectMapper;
  * {@code sequence_id} allocation order strictly matches commit order per {@code (topic, partition_key)}.
  * Callers emitting events for multiple distinct {@code (topic, partition_key)} pairs within a single
  * transaction should emit them in a consistent order to avoid cross-lock deadlocks.
+ *
+ * <p>An envelope without a {@code traceparent} gets the one of the current OpenTelemetry context,
+ * sampled or not; without such a context it stays {@code null}. The column and the payload always agree.
  */
 public class OutboxWriter {
 
@@ -141,6 +148,13 @@ public class OutboxWriter {
         return topic.length() + ":" + topic + ":" + partitionKey;
     }
 
+    /** {@code null} when the current context carries no valid span. */
+    private static String currentTraceparent() {
+        Map<String, String> headers = new HashMap<>();
+        W3CTraceContextPropagator.getInstance().inject(Context.current(), headers, Map::put);
+        return headers.get("traceparent");
+    }
+
     @Transactional(propagation = Propagation.MANDATORY)
     public <T> OutboxEvent write(String topic, EventEnvelope<T> envelope) {
         if (!TransactionSynchronizationManager.isActualTransactionActive()) {
@@ -152,6 +166,9 @@ public class OutboxWriter {
             throw new IllegalArgumentException("topic must not be null or blank");
         }
         Objects.requireNonNull(envelope, "envelope must not be null");
+        if (envelope.traceparent() == null) {
+            envelope = envelope.withTraceparent(currentTraceparent());
+        }
 
         String lockKey = advisoryLockKey(topic, envelope.partitionKey());
         jdbcTemplate.query(
