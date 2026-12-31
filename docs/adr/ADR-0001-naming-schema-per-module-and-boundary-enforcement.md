@@ -73,7 +73,7 @@
 - **動態探索領域模組**：`ModuleBoundaryRules.discoverDomainModules(...)` 自動掃描 `io.github.<user>.mercato.*` 下排除 `libs`、`app`、`arch` 後的所有頂層套件，並驗證涵蓋 7 個基準模組（`BASELINE_DOMAIN_MODULES`）。未來新增第 8 個模組（例如 `promotion`）時不需手動修改測試清單即可自動納入約束。
 - **跨模組僅允許存取 `<module>.api..` 白名單**：`onlyApiPackageMayBeAccessedFromOutsideModule` 禁止任何外部模組依賴目標模組的根套件、`internal..` 或任何非 `api..` 子套件；配合 Spring Modulith（2.2.0）要求子套件明確標註 `@NamedInterface("api")` 才對外暴露。
 - **`libs` 嚴格白名單**：`libsMustOnlyDependOnLibsAndExternalClasses` 僅允許 `libs..` 依賴其他 `libs..` 或外部函式庫，徹底阻斷共用技術庫反向依賴任何既有或未來領域模組與 `app`。
-- **防循環依賴與 API 洩漏**：`noCyclesBetweenDomainModules` 禁止領域模組間形成依賴環；`domainApiMustNotDependOnInternal` 禁止任何模組的 `api..` 套件引用或洩漏 `internal..` 型別。例如第 9 項的孤兒預留清理（Orphan Reservation Sweeper）由 `ordering` 發起並單向呼叫 `inventory.api`，嚴格避免 `inventory` 反向依賴 `ordering` 形成循環。
+- **防循環依賴與 API 洩漏**：`noCyclesBetweenDomainModules` 禁止領域模組間形成依賴環；`domainApiMustNotDependOnInternal` 禁止任何模組的 `api..` 套件引用或洩漏 `internal..` 型別。例如第 9 項的孤兒預留清理（Orphan Reservation Sweeper）由 `inventory` 執行，反查訂單的介面定義在 `inventory.api`、由 `ordering` 實作，編譯期相依仍是 `ordering` → `inventory.api` 單向，不形成循環（見 [ADR-0005](ADR-0005-payment-expiry-cancel-arbitration-and-inventory-fsm.md)）。
 - **Negative Fixture 自我驗證**：`ModuleArchitectureTest` 內建三組違規夾具測試（跨模組存取 `internal`、跨模組存取模組根套件、假想第 8 模組被 `libs` 反向依賴），確保規則本身不會因重構而意外失效。
 
 ### 4. 多賣家資料模型預留（`seller_id` 與 `checkout_id`）

@@ -312,7 +312,7 @@ Q1–Q33 與 N1–N11 都已由規格決定，沒有待決定的問題，章節�
 | Q29 | 比對商品與規格名稱；空白分詞、全部符合、不分大小寫、不轉換繁簡；單字可查 | 十一「第 5 項」 |
 | Q30 | 共同錯誤格式為 RFC 9457，附 `code` 與 `correlationId`；草稿與不存在的商品視同無法購買 | 六「API 錯誤語意」 |
 | Q31 | `partitionKey`、`checkoutId`、`sellerId` 放在信封最外層；`expiresAt` 就是 `payment_deadline_at` | 七 |
-| Q32 | 孤兒預留清理由 `ordering` 發起，`inventory` 不反向依賴 | 六「交易一致性規則」 |
+| Q32 | 孤兒預留清理由 `inventory` 掃描，查訂單的介面由 `ordering` 實作，`inventory` 不反向依賴 | 六「交易一致性規則」 |
 | Q33 | 檢查簽發者與 `audience`；access token 有效 5 分鐘；沒有金鑰時回 `503` | 十一「第 4 項」 |
 | N1 | CAS 搶輸後要重新檢查該轉換的全部條件；已逾時轉已付款必須先重新保留庫存成功 | 十一「第 7 項」 |
 | N2 | 同一個 key 只在第一次計入限流 | 十一「第 7 項」 |

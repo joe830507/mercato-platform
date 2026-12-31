@@ -47,6 +47,22 @@
 | `INV-NFR-004` | 錯誤語意一致 | 全面採用 RFC 9457 `application/problem+json`，附帶 `code` 與 `correlationId`，沿用全站錯誤碼規範 |
 | `INV-NFR-005` | 可觀測性與告警試跑基準 | 對接 Grafana LGTM：單次人工調帳 `\|delta\| >= 1,000` 或 5 分鐘超過 20 次試跑告警基準、預留逾時釋放積壓告警；安全庫存低庫存自動補貨提醒排 P1／P2 |
 
+### 1.3 名稱對照與設計差異（SA／SD 補註）
+
+需求範圍與數值不變。以下補充本文用語與資料庫、程式的對應，以及兩處實作方式與本文字面不同的地方。設計見 [`docs/design/inventory.md`](../design/inventory.md)。
+
+| 本文用語 | 資料庫、程式與事件使用的名稱 |
+| :--- | :--- |
+| 預留狀態 `RESERVED` | `HELD` |
+| 預留狀態 `RESTOCKED` | `CANCELLED_RESTOCKED` |
+| 流水類型 `MANUAL_ADJUST` | `ADJUST` |
+| 流水類型 `RESTOCK` | `CANCEL_RESTOCK` |
+
+`COMMITTED`、`RELEASED` 與流水類型 `RESERVE`、`COMMIT`、`RELEASE` 兩邊相同。另有流水類型 `REACQUIRE`，用於寬限期內重新扣回庫存。
+
+- **差異一：回補可從任何狀態進入終態（`INV-FR-004`）。** 本文寫回補必帶 `WHERE status = 'COMMITTED'`。付款確認與取消是兩個非同步事件，取消可能先到；若此時略過，之後到達的付款確認會把庫存扣走，這批庫存就不會再回補。因此依 [`ADR-0005`](../adr/ADR-0005-payment-expiry-cancel-arbitration-and-inventory-fsm.md)，取消回補可從任何狀態轉為 `CANCELLED_RESTOCKED`：`HELD` 退回預留、`COMMITTED` 加回可售、`RELEASED` 只改狀態。先到的釋放或取消會留下空紀錄，擋住之後才到的預留。付款後的 30 分鐘寬限期內，可用 `reacquire` 從 `RELEASED` 重新扣回庫存。每個轉換仍以明確的前置狀態做條件更新，且只生效一次。
+- **差異二：逾時由 `ordering` 判定（`INV-FR-003`、`INV-FR-004`）。** 15 分鐘到期時，由 `ordering` 以付款期限 `payment_deadline_at` 決定付款或逾時哪一方成立，再通知 `inventory` 釋放；`inventory` 不自行計時釋放。若兩邊各自計時，已付款但通知較晚到達的預留會被誤放，造成超賣。`inventory` 只保存期限，用來監控逾期未釋放的積壓，以及找出沒有訂單的孤兒預留（超過 45 分鐘，且先向 `ordering` 查證）。
+
 ---
 
 ## 二、角色與權限對接（接軌模組一 IAM）
@@ -350,7 +366,7 @@ flowchart TD
 
 | 資產／PR 編號 | 位置／主題 | 現況摘要 | 給 Henry（SA／SD）的盤點與收斂建議 |
 | :--- | :--- | :--- | :--- |
-| **既有模組程式碼** | `mercato-core/modules/inventory` | `main` 已有初版庫存預留、狀態機、Outbox／Inbox 事件消費與 H1 公開查詢（`GET /api/v1/inventory/availability`），尚未套用 `ADR-0012` jOOQ，亦缺後台 Delta 人工調帳 API、10M 總庫存上限、1–99 預留上限與流水帳 DB Trigger | 對照本 PRD `INV-FR-001` ～ `INV-FR-009` 盤點缺口，於 SA／SD 統一規劃補齊流水帳 Trigger、後台 Delta 調帳 API、`Idempotency-Key` 衝突檢核、數值硬上限與 jOOQ 資料存取遷移 |
+| **既有模組程式碼** | `mercato-core/modules/inventory` | `main` 已有初版庫存預留、狀態機、Outbox／Inbox 事件消費與 H1 公開查詢（`GET /api/v1/inventory/availability`），已部分套用 `ADR-0012` jOOQ（產生碼與批次可售查詢已使用；其餘 SQL 仍為 `JdbcClient`，依 ADR-0012 不必改寫），尚缺後台 Delta 人工調帳 API、10M 總庫存上限、1–99 預留上限與流水帳 DB Trigger | 對照本 PRD `INV-FR-001` ～ `INV-FR-009` 盤點缺口，於 SA／SD 統一規劃補齊流水帳 Trigger、後台 Delta 調帳 API、`Idempotency-Key` 衝突檢核與數值硬上限；新查詢使用 jOOQ，既有 SQL 不必為此改寫 |
 | **既有設計文件與 ADR** | [`docs/design/inventory.md`](../design/inventory.md)、[`ADR-0003`](../adr/ADR-0003-postgresql-conditional-update-for-inventory.md)、[`ADR-0005`](../adr/ADR-0005-payment-expiry-cancel-arbitration-and-inventory-fsm.md) | 既有文件採用 `HELD`／`CANCELLED_RESTOCKED` 狀態命名，並包含 `ReReserveAndCommit` 寬限期恢復、亂序吸收與空紀錄規則；未涵蓋後台人工調帳 API、`reason` 驗證、10M／100K／99 硬上限與流水帳防刪改 Trigger | 核對本 PRD 狀態命名（`RESERVED`／`COMMITTED`／`RELEASED`／`RESTOCKED`）與既有 `ADR-0005` 命名／寬限期規則之對應，決定統一命名或映射，並同步更新 `docs/design/inventory.md` 與相關 ADR |
 | **擱置 PR #19** | 一次回報全部缺貨 SKU（`feat/inventory-all-shortages`） | 原實作方向為多品項預留缺貨時一次回報所有缺貨 SKU，而非僅回第一個 | 需求方向已正式納入本 PRD `INV-FR-003`；請 Henry 評估於模組三新實作整合該設計後關閉 PR #19 或沿用其核心邏輯 |
 | **擱置 PR #22** | `ADR-0004`／`ADR-0005` 修正 | 針對 Outbox／Inbox 與庫存狀態機 ADR 之修訂稿，先前擱置待模組三統整 | 請 Henry 逐條核對有效條文，將仍適用之修訂併入模組三 SA／SD 與 ADR 收尾後處置該 PR |
