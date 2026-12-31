@@ -4,15 +4,18 @@
 
 ## 2026-12-31 後端驗收
 
-[632170d 逐案結果、測試名稱與證據](../qa/catalog-632170d/README.md)｜[main CI](https://github.com/joe830507/mercato-platform/actions/runs/52943254487/job/163914623862)。結果只計當期後端子條件。
+- **最新重驗（`ed6e4da`，#81）**：[CAT-QA-23 事件追蹤與 Loki 重驗紀錄](../qa/catalog-ed6e4da/README.md)（含前輪 `47dd2fe` #79 事件追蹤四項與本輪 `ed6e4da` #81 Loki 匯出六項）。
+- **初驗歷史（`632170d`，#78）**：[632170d 逐案結果、測試名稱與證據](../qa/catalog-632170d/README.md)｜[main CI](https://github.com/joe830507/mercato-platform/actions/runs/52943254487/job/163914623862)。
 
-| 案例 | 判定 | 適用範圍與待驗項目 |
-|---|---|---|
-| CAT-QA-01～20 | 通過 | FR-001～010、NFR-001、002、004 的當期 API、交易、資料與架構檢核。05 畫面換算、舊單及新結帳，08～10 圖片、庫存及篩選畫面，13 購物車與結帳，16 衝突 UI，19 購物車與訂單，20 頁面權限均未到階段。 |
-| CAT-QA-21、22、24 | 未到階段 | HTML 快取與清除、NFR-003 百萬 SKU 與 OpenSearch、後續媒體、審核、促銷和賣家功能。 |
-| CAT-QA-23 | 失敗 | FR-008 的重試、阻塞、授權重送及收斂通過。NFR-005 指標與告警演練見[紀錄](../qa/catalog-632170d/alerts.md)。以下兩項獨立失敗。 |
-| CAT-NFR-005 事件追蹤 | 失敗 | Outbox 7/7 缺 traceparent，改價 correlationId `29127716-4195-43ab-a948-48187c384e80` 可對應審計與 Tempo。Relay 失敗與重試缺原事件關聯欄位。Kafka 消費端接續追蹤未到階段。 |
-| CAT-NFR-005 Loki | 失敗 | 已知日誌匯出缺口。相同 OTLP 端點的 qa-canary 控制訊息可見，mercato-core 查無紀錄。stdout、Tempo、Prometheus 各自列證。 |
+結果只計當期後端子條件；以下保留 `632170d` 歷史判定並並列 `ed6e4da` 重驗結果。
+
+| 案例 | 初驗（632170d） | 重驗（ed6e4da） | 適用範圍與待驗項目 |
+|---|---|---|---|
+| CAT-QA-01～20 | 通過 | —（沿用 632170d） | FR-001～010、NFR-001、002、004 的當期 API、交易、資料與架構檢核。05 畫面換算、舊單及新結帳，08～10 圖片、庫存及篩選畫面，13 購物車與結帳，16 衝突 UI，19 購物車與訂單，20 頁面權限均未到階段。 |
+| CAT-QA-21、22、24 | 未到階段 | 未到階段 | HTML 快取與清除、NFR-003 百萬 SKU 與 OpenSearch、後續媒體、審核、促銷和賣家功能。 |
+| CAT-QA-23 | 失敗 | 通過 | FR-008 的重試、阻塞、授權重送及收斂與 NFR-005 指標告警（[632170d 紀錄](../qa/catalog-632170d/alerts.md)），加上下兩項重驗皆通過。Kafka 消費端接續追蹤未到階段。 |
+| CAT-NFR-005 事件追蹤 | 失敗 | 通過（47dd2fe） | 632170d 原缺 Outbox traceparent 與 Relay 原事件關聯；47dd2fe（#79）重驗 HTTP 寫入 10/10 traceparent 與 Tempo、無請求脈絡、Relay stdout 與重送四項通過。Kafka 消費端接續追蹤未到階段。 |
+| CAT-NFR-005 Loki | 失敗 | 通過（ed6e4da） | 632170d 原缺應用日誌匯出；ed6e4da（#81）重驗 Loki INFO/WARN/ERROR、Relay retry/FAILED 關聯、日誌 trace_id 查 Tempo、低基數索引標籤、合成密鑰與句尾信箱遮蔽零命中、停 LGTM 不阻塞且 stdout 繼續六項通過。已接受啟動早期僅 stdout、長停機佇列溢出不補送、無名稱或固定形狀密鑰無法辨識之限制。 |
 
 ## 需求對照
 

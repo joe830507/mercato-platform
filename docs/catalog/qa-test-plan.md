@@ -1,6 +1,6 @@
 # 商品目錄與搜尋驗收計畫
 
-基準為遠端 main 的 `17f1718`。以下 24 個案例全部**規劃中，尚未實測**。設計中的 PostgreSQL 原型與既有測試只供選取回歸範圍，不能證明交付版 SQL、migration、Java 或前端已通過。[需求追蹤矩陣](qa-rtm.md)
+原計畫基準為遠端 main 的 `17f1718`。實測結果與證據見：[需求追蹤矩陣](qa-rtm.md)｜[632170d 後端驗收紀錄](../qa/catalog-632170d/README.md)（CAT-QA-01～20 通過，CAT-QA-23 原失敗）｜[ed6e4da CAT-QA-23 重驗紀錄](../qa/catalog-ed6e4da/README.md)（含 `47dd2fe` 事件追蹤與 `ed6e4da` Loki 匯出重驗通過）。前端畫面子條件、CAT-QA-21／22／24 與 Kafka 消費端接續追蹤仍屬未到階段。設計中的 PostgreSQL 原型與既有測試只供選取回歸範圍，不能代替各階段交付版實測。
 
 ## 執行與紀錄
 
