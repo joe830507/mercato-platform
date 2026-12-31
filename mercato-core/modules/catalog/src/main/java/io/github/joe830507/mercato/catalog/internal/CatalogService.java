@@ -30,6 +30,7 @@ import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
@@ -97,7 +98,7 @@ class CatalogService implements CatalogModuleApi {
             requireFreeName(parentId, nameKey, categoryId, name);
             Category created = new Category(categoryId, parentId, name, List.copyOf(path), 1);
             OffsetDateTime now = now();
-            if (!unique(() -> repository.insertCategory(created, nameKey, now))) {
+            if (!unique(null, () -> repository.insertCategory(created, nameKey, now))) {
                 throw duplicate(categoryId);
             }
             writeCategoryEvent(created, false, now);
@@ -116,7 +117,7 @@ class CatalogService implements CatalogModuleApi {
             String nameKey = CatalogText.normalize(newName);
             requireFreeName(current.parentId(), nameKey, categoryId, newName);
             OffsetDateTime now = now();
-            unique(() -> {
+            unique(null, () -> {
                 repository.renameCategory(categoryId, newName, nameKey, now);
                 return true;
             });
@@ -175,7 +176,7 @@ class CatalogService implements CatalogModuleApi {
             // Always in the same order, so two products with the same codes cannot deadlock.
             IntStream.range(0, skus.size()).boxed()
                     .sorted(Comparator.comparing((Integer i) -> lower(skus.get(i).skuCode())))
-                    .forEach(i -> insertSku(productId, sellerId, i + 1, skus.get(i), now));
+                    .forEach(i -> insertSku(productId, sellerId, i + 1, skus.get(i), skuField(i, "skuCode"), now));
             return writeProductEvent(productId, now);
         });
     }
@@ -222,8 +223,8 @@ class CatalogService implements CatalogModuleApi {
                 throw tooManySkus();
             }
             requireSpecFits(current.skus(), added.attributes());
-            requireFreeCode(current.sellerId(), added.skuCode(), added.skuId());
-            insertSku(productId, current.sellerId(), current.skus().size() + 1, added, now);
+            requireFreeCode(current.sellerId(), added.skuCode(), added.skuId(), "skuCode");
+            insertSku(productId, current.sellerId(), current.skus().size() + 1, added, "skuCode", now);
             return true;
         });
     }
@@ -241,8 +242,8 @@ class CatalogService implements CatalogModuleApi {
                 return false;
             }
             requireSpecFits(current.skus().stream().filter(s -> !s.skuId().equals(skuId)).toList(), newAttributes);
-            requireFreeCode(current.sellerId(), newCode, skuId);
-            unique(() -> {
+            requireFreeCode(current.sellerId(), newCode, skuId, "skuCode");
+            unique("skuCode", () -> {
                 repository.updateSku(skuId, newCode, newAttributes, newImage, now);
                 return true;
             });
@@ -375,38 +376,52 @@ class CatalogService implements CatalogModuleApi {
 
     /** The SKUs of one new product must be consistent among themselves and use free codes. */
     private void requireDistinct(String sellerId, List<NewSku> skus) {
-        if (skus.stream().map(sku -> names(sku.attributes())).distinct().count() > 1) {
-            throw specNamesMismatch();
+        Set<String> expected = skus.isEmpty() ? Set.of() : names(skus.getFirst().attributes());
+        for (int i = 1; i < skus.size(); i++) {
+            if (!names(skus.get(i).attributes()).equals(expected)) {
+                throw specNamesMismatch(skuField(i, "attributes"));
+            }
         }
-        if (skus.stream().map(sku -> SpecKey.of(sku.attributes())).distinct().count() < skus.size()) {
-            throw specDuplicate();
+        Set<String> specKeys = new HashSet<>();
+        for (int i = 0; i < skus.size(); i++) {
+            if (!specKeys.add(SpecKey.of(skus.get(i).attributes()))) {
+                throw specDuplicate(skuField(i, "attributes"));
+            }
         }
-        if (skus.stream().map(sku -> lower(sku.skuCode())).distinct().count() < skus.size()) {
-            throw new CatalogException(Reason.SKU_CODE_EXISTS, "SKU codes must differ");
+        Set<String> codes = new HashSet<>();
+        for (int i = 0; i < skus.size(); i++) {
+            if (!codes.add(lower(skus.get(i).skuCode()))) {
+                throw CatalogException.atField(
+                        Reason.SKU_CODE_EXISTS, "SKU codes must differ", skuField(i, "skuCode"));
+            }
         }
-        skus.forEach(sku -> requireFreeCode(sellerId, sku.skuCode(), sku.skuId()));
+        for (int i = 0; i < skus.size(); i++) {
+            requireFreeCode(sellerId, skus.get(i).skuCode(), skus.get(i).skuId(), skuField(i, "skuCode"));
+        }
     }
 
     /** @param others every other SKU of the product, retired ones included */
     private static void requireSpecFits(List<SkuSnapshot> others, List<SkuAttribute> attributes) {
         Set<String> names = names(attributes);
         if (others.stream().anyMatch(sku -> !names(sku.attributes()).equals(names))) {
-            throw specNamesMismatch();
+            throw specNamesMismatch("attributes");
         }
         String specKey = SpecKey.of(attributes);
         if (others.stream().anyMatch(sku -> SpecKey.of(sku.attributes()).equals(specKey))) {
-            throw specDuplicate();
+            throw specDuplicate("attributes");
         }
     }
 
-    private void requireFreeCode(String sellerId, String skuCode, String skuId) {
+    private void requireFreeCode(String sellerId, String skuCode, String skuId, String field) {
         if (repository.skuCodeExists(sellerId, skuCode, skuId)) {
-            throw new CatalogException(Reason.SKU_CODE_EXISTS, "SKU code " + skuCode + " is already in use");
+            throw CatalogException.atField(
+                    Reason.SKU_CODE_EXISTS, "SKU code " + skuCode + " is already in use", field);
         }
     }
 
-    private void insertSku(String productId, String sellerId, int position, NewSku sku, OffsetDateTime now) {
-        if (!unique(() -> repository.insertSku(productId, sellerId, position, sku, now))) {
+    private void insertSku(
+            String productId, String sellerId, int position, NewSku sku, String codeField, OffsetDateTime now) {
+        if (!unique(codeField, () -> repository.insertSku(productId, sellerId, position, sku, now))) {
             throw duplicate(sku.skuId());
         }
     }
@@ -415,13 +430,13 @@ class CatalogService implements CatalogModuleApi {
      * Products and root categories share no lock, so two writers can pass the checks above with the same
      * code or name. The unique index stops the second one.
      */
-    private static <T> T unique(Supplier<T> write) {
+    private static <T> T unique(String skuCodeField, Supplier<T> write) {
         try {
             return write.get();
         } catch (DuplicateKeyException ex) {
             String message = String.valueOf(ex.getMostSpecificCause().getMessage());
             if (message.contains("uq_sku_seller_code")) {
-                throw new CatalogException(Reason.SKU_CODE_EXISTS, "SKU code is already in use");
+                throw CatalogException.atField(Reason.SKU_CODE_EXISTS, "SKU code is already in use", skuCodeField);
             }
             if (message.contains("uq_category_parent_name")) {
                 throw new CatalogException(Reason.CATEGORY_NAME_EXISTS, "Category name is already in use");
@@ -497,12 +512,17 @@ class CatalogService implements CatalogModuleApi {
         return new CatalogException(Reason.CATEGORY_NOT_FOUND, "Category " + categoryId + " does not exist");
     }
 
-    private static CatalogException specNamesMismatch() {
-        return new CatalogException(Reason.SKU_SPEC_NAMES_MISMATCH, "SKUs must use the same attribute names");
+    private static String skuField(int index, String name) {
+        return "skus[" + index + "]." + name;
     }
 
-    private static CatalogException specDuplicate() {
-        return new CatalogException(Reason.SKU_SPEC_DUPLICATE, "Another SKU has the same attributes");
+    private static CatalogException specNamesMismatch(String field) {
+        return CatalogException.atField(
+                Reason.SKU_SPEC_NAMES_MISMATCH, "SKUs must use the same attribute names", field);
+    }
+
+    private static CatalogException specDuplicate(String field) {
+        return CatalogException.atField(Reason.SKU_SPEC_DUPLICATE, "Another SKU has the same attributes", field);
     }
 
     private static IllegalArgumentException tooManySkus() {

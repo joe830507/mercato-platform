@@ -695,7 +695,7 @@ paths:
         * **已知取捨**：只有 `catalog:product:write`、沒有 `catalog:product:publish` 的人，也能在上架中的商品新增可售 SKU。P2 做審核時再評估。
       security: [{staffBearer: []}]
       x-required-permissions: ['catalog:product:write']
-      x-implementation-status: planned
+      x-implementation-status: existing
       requestBody:
         required: true
         content:
@@ -754,7 +754,7 @@ paths:
         只有一個 SKU 的商品可以自由更改屬性名稱；有兩個以上時不能增加、移除或改名維度。改價與停售用專屬端點。
       security: [{staffBearer: []}]
       x-required-permissions: ['catalog:product:write']
-      x-implementation-status: planned
+      x-implementation-status: existing
       requestBody:
         required: true
         content:
@@ -811,7 +811,7 @@ paths:
         價格改變時商品的 `version` 與該 SKU 的 `priceVersion` 都加一；價格相同時回 `200` 與現況，兩者都不變。
       security: [{staffBearer: []}]
       x-required-permissions: ['catalog:product:write']
-      x-implementation-status: planned
+      x-implementation-status: existing
       requestBody:
         required: true
         content:
@@ -857,7 +857,7 @@ paths:
       description: "`INACTIVE` 改為 `ACTIVE`。已經可售時回 `200` 與現況。"
       security: [{staffBearer: []}]
       x-required-permissions: ['catalog:product:publish']
-      x-implementation-status: planned
+      x-implementation-status: existing
       requestBody:
         required: true
         content:
@@ -906,7 +906,7 @@ paths:
         商品上架中且這是最後一個可售 SKU 時回 `409 LAST_ACTIVE_SKU`，要先下架商品或恢復其他 SKU。草稿與已下架的商品沒有這個限制。
       security: [{staffBearer: []}]
       x-required-permissions: ['catalog:product:publish']
-      x-implementation-status: planned
+      x-implementation-status: existing
       requestBody:
         required: true
         content:
