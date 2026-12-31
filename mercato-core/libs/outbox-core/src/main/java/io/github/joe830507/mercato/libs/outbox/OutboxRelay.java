@@ -444,8 +444,10 @@ public class OutboxRelay {
             failedCounter(meterRegistry, failedEvent.topic()).increment();
             log.error(
                     "Outbox event transitioned to FAILED after expired lease exceeded max delivery attempts: "
-                            + "event_id={}, partition_key={}, aggregate_id={}, event_type={}, retry_count={}, last_error={}",
+                            + "event_id={}, correlation_id={}, traceparent={}, partition_key={}, aggregate_id={}, event_type={}, retry_count={}, last_error={}",
                     failedEvent.eventId(),
+                    failedEvent.correlationId(),
+                    failedEvent.traceparent(),
                     failedEvent.partitionKey(),
                     failedEvent.aggregateId(),
                     failedEvent.eventType(),
@@ -494,8 +496,10 @@ public class OutboxRelay {
                     fatalError.addSuppressed(secondary);
                 }
                 log.error(
-                        "Secondary failure while recording VirtualMachineError for outbox event: event_id={}",
+                        "Secondary failure while recording VirtualMachineError for outbox event: event_id={}, correlation_id={}, traceparent={}",
                         claimed.event().eventId(),
+                        claimed.event().correlationId(),
+                        claimed.event().traceparent(),
                         secondary
                 );
             }
@@ -504,8 +508,10 @@ public class OutboxRelay {
             }
             log.error(
                     "Fatal VirtualMachineError while publishing outbox event: "
-                            + "event_id={}, partition_key={}, aggregate_id={}, event_type={}",
+                            + "event_id={}, correlation_id={}, traceparent={}, partition_key={}, aggregate_id={}, event_type={}",
                     claimed.event().eventId(),
+                    claimed.event().correlationId(),
+                    claimed.event().traceparent(),
                     claimed.event().partitionKey(),
                     claimed.event().aggregateId(),
                     claimed.event().eventType(),
@@ -604,8 +610,10 @@ public class OutboxRelay {
             event = withRetryCountAndError(event, nextRetryCount, LEASE_EXPIRED_RETRY_ERROR);
             log.warn(
                     "Outbox lease expired; reclaiming for retry: "
-                            + "event_id={}, partition_key={}, aggregate_id={}, event_type={}, retry_count={}",
+                            + "event_id={}, correlation_id={}, traceparent={}, partition_key={}, aggregate_id={}, event_type={}, retry_count={}",
                     event.eventId(),
+                    event.correlationId(),
+                    event.traceparent(),
                     event.partitionKey(),
                     event.aggregateId(),
                     event.eventType(),
@@ -854,8 +862,10 @@ public class OutboxRelay {
             );
             log.error(
                     "Outbox event transitioned immediately to FAILED (non-retryable): "
-                            + "event_id={}, partition_key={}, aggregate_id={}, event_type={}, retry_count={}, non_retryable=true, last_error={}",
+                            + "event_id={}, correlation_id={}, traceparent={}, partition_key={}, aggregate_id={}, event_type={}, retry_count={}, non_retryable=true, last_error={}",
                     event.eventId(),
+                    event.correlationId(),
+                    event.traceparent(),
                     event.partitionKey(),
                     event.aggregateId(),
                     event.eventType(),
@@ -885,8 +895,10 @@ public class OutboxRelay {
             );
             log.error(
                     "Outbox event transitioned to FAILED after exhausting retries: "
-                            + "event_id={}, partition_key={}, aggregate_id={}, event_type={}, retry_count={}, last_error={}",
+                            + "event_id={}, correlation_id={}, traceparent={}, partition_key={}, aggregate_id={}, event_type={}, retry_count={}, last_error={}",
                     event.eventId(),
+                    event.correlationId(),
+                    event.traceparent(),
                     event.partitionKey(),
                     event.aggregateId(),
                     event.eventType(),
@@ -920,8 +932,10 @@ public class OutboxRelay {
         );
         log.warn(
                 "Outbox event delivery failed; scheduled retry: "
-                        + "event_id={}, partition_key={}, aggregate_id={}, event_type={}, retry_count={}, next_retry_at={}, last_error={}",
+                        + "event_id={}, correlation_id={}, traceparent={}, partition_key={}, aggregate_id={}, event_type={}, retry_count={}, next_retry_at={}, last_error={}",
                 event.eventId(),
+                event.correlationId(),
+                event.traceparent(),
                 event.partitionKey(),
                 event.aggregateId(),
                 event.eventType(),

@@ -13,6 +13,11 @@ import io.github.joe830507.mercato.libs.eventenvelope.EventTopics;
 import io.github.joe830507.mercato.libs.eventenvelope.UuidV7Generator;
 import io.github.joe830507.mercato.libs.testsupport.MercatoContainers;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import io.opentelemetry.api.trace.Span;
+import io.opentelemetry.api.trace.SpanContext;
+import io.opentelemetry.api.trace.TraceFlags;
+import io.opentelemetry.api.trace.TraceState;
+import io.opentelemetry.context.Scope;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.OffsetDateTime;
@@ -69,6 +74,9 @@ class OutboxInboxIntegrationTest {
     private static TransactionTemplate txTemplate;
     private static TransactionTemplate requiresNewTx;
     private static ObjectMapper objectMapper;
+
+    private static final String TRACE_ID = "0af7651916cd43dd8448eb211c80319c";
+    private static final String SPAN_ID = "b7ad6b7169203331";
 
     private MutableClock clock;
     private UuidV7Generator uuidGenerator;
@@ -1978,6 +1986,82 @@ class OutboxInboxIntegrationTest {
                 status, nextRetryAt, occurredAt, occurredAt
         );
         return Objects.requireNonNull(seq);
+    }
+
+    @Test
+    void anEnvelopeWithoutTraceparentTakesTheCurrentTraceSampledOrNot() {
+        for (TraceFlags flags : List.of(TraceFlags.getSampled(), TraceFlags.getDefault())) {
+            OutboxEvent written = writeInTrace(flags, untracedEnvelope());
+
+            String expected = "00-" + TRACE_ID + "-" + SPAN_ID + "-" + flags.asHex();
+            assertThat(written.traceparent()).isEqualTo(expected);
+            OutboxEvent stored = loadEvent(written.eventId());
+            assertThat(stored.traceparent()).isEqualTo(expected);
+            assertThat(objectMapper.readTree(stored.payload()).get("traceparent").asString()).isEqualTo(expected);
+        }
+    }
+
+    @Test
+    void anEnvelopeWithoutTraceparentStaysSoWithoutATrace() {
+        OutboxEvent written = writeInTx(EventTopics.ORDER_EVENTS_V1, untracedEnvelope());
+
+        OutboxEvent stored = loadEvent(written.eventId());
+        assertThat(stored.traceparent()).isNull();
+        assertThat(objectMapper.readTree(stored.payload()).get("traceparent").isNull()).isTrue();
+    }
+
+    @Test
+    void theCallersTraceparentIsKept() {
+        EventEnvelope<Map<String, String>> envelope = sampleEnvelope("order", "ord_kept", "ord_kept", 1, "created");
+
+        OutboxEvent written = writeInTrace(TraceFlags.getSampled(), envelope);
+
+        OutboxEvent stored = loadEvent(written.eventId());
+        assertThat(stored.traceparent()).isEqualTo(envelope.traceparent());
+        assertThat(objectMapper.readTree(stored.payload()).get("traceparent").asString())
+                .isEqualTo(envelope.traceparent());
+    }
+
+    @Test
+    void retryAndFailureLogsNameTheTraceAndReplayKeepsIt() {
+        properties.setMaxAutoRetries(1);
+        OutboxEvent written = writeInTrace(TraceFlags.getSampled(), untracedEnvelope());
+        OutboxRelay relay = new OutboxRelay(namedJdbcTemplate, txManager, event -> {
+            throw new IllegalStateException("broker down");
+        }, clock, meterRegistry, properties);
+        ListAppender<ILoggingEvent> logAppender = new ListAppender<>();
+        Logger relayLogger = (Logger) LoggerFactory.getLogger(OutboxRelay.class);
+        logAppender.start();
+        relayLogger.addAppender(logAppender);
+        try {
+            relay.pollOnce();
+            clock.advance(Duration.ofMinutes(10));
+            relay.pollOnce();
+        } finally {
+            relayLogger.detachAppender(logAppender);
+        }
+
+        assertThat(logAppender.list).extracting(ILoggingEvent::getFormattedMessage)
+                .filteredOn(message -> message.contains("event_id=" + written.eventId()))
+                .hasSize(2)
+                .allSatisfy(message -> assertThat(message).contains(
+                        "correlation_id=" + written.correlationId(), "traceparent=" + written.traceparent()));
+        assertThat(loadEvent(written.eventId()).status()).isEqualTo(OutboxStatus.FAILED);
+
+        assertThat(replayService.replay(written.eventId()).traceparent()).isEqualTo(written.traceparent());
+        assertThat(loadEvent(written.eventId()).traceparent()).isEqualTo(written.traceparent());
+    }
+
+    private OutboxEvent writeInTrace(TraceFlags flags, EventEnvelope<Map<String, String>> envelope) {
+        SpanContext context = SpanContext.createFromRemoteParent(TRACE_ID, SPAN_ID, flags, TraceState.getDefault());
+        try (Scope scope = Span.wrap(context).makeCurrent()) {
+            return writeInTx(EventTopics.ORDER_EVENTS_V1, envelope);
+        }
+    }
+
+    private EventEnvelope<Map<String, String>> untracedEnvelope() {
+        String id = "ord_" + uuidGenerator.generate();
+        return sampleEnvelope("order", id, id, 1, "created").withTraceparent(null);
     }
 
     private OutboxEvent writeInTx(String topic, EventEnvelope<Map<String, String>> envelope) {
