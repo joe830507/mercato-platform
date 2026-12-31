@@ -135,7 +135,7 @@ F10 預期目前不會通過：`main` 只設定了 OTLP 日誌的位址，沒有
 | L1 | 正常登入 | 從兩個 realm 各取得 token，呼叫各自的 API | 買家可用買家 API；`ADMIN` 可重送事件 | K |
 | L2 | 無效 token | 沒帶、格式錯誤、過期、簽章錯誤、未知簽發者、`audience` 不符、`alg: none` | 都是 `401 UNAUTHENTICATED`，沒有副作用，回應不含內部錯誤；只寫日誌與指標，不寫審計 | A、K |
 | L3 | realm 互斥 | 買家 token 呼叫 `/api/v1/admin/**`；員工 token 呼叫買家 API；買家 token 自帶 `ADMIN` 角色；兩個 realm 有相同的使用者 ID | 都是 `403 FORBIDDEN`，兩邊身分不會混用 | A、K |
-| L4 | 預設拒絕 | 列出所有已註冊的路徑與 HTTP 方法，逐一比對權限規則；另呼叫不存在的路徑、沒有版本號的 `/api/admin/**`、公開路徑的 `POST` 等寫入方法，並在測試中加入一個沒設規則的路徑 | 沒登入時，只有 `GET /api/v1/products/**`、`GET /api/v1/search/**` 與 `/actuator/health/**` 可用；業務與後台 API 都在 `/api/v1` 之下；`/actuator/info` 等其他端點與沒設規則的路徑一律拒絕；API 文件只在本機設定下公開 | A |
+| L4 | 預設拒絕 | 列出所有已註冊的路徑與 HTTP 方法，逐一比對權限規則；另呼叫不存在的路徑、沒有版本號的 `/api/admin/**`、公開路徑的 `POST` 等寫入方法，並在測試中加入一個沒設規則的路徑 | 沒登入時，只有 `/api/v1/products/**`、`/api/v1/search/**`、`/api/v1/inventory/availability` 與 `/actuator/health/**` 的 `GET`、`HEAD` 可用（`HEAD` 狀態碼同 `GET`、不帶內容），其他方法含 `OPTIONS` 與需要登入的端點的 `HEAD` 一律拒絕；業務與後台 API 都在 `/api/v1` 之下；`/actuator/info` 等其他端點與沒設規則的路徑一律拒絕；API 文件只在本機設定下公開 | A |
 | L5 | 路徑繞過 | 尾端斜線、重複斜線、大小寫、URL 編碼、`..`、`X-HTTP-Method-Override` | 不能繞過後台權限 | A |
 | L6 | 買家資料隔離 | 第 4 項用測試用路徑，第 7 項用 `GET /api/v1/orders/{orderId}` 與 `GET /api/v1/orders`：買家乙查買家甲的訂單，並與不存在的編號比較；在請求內容或參數塞入別人的 `customerId` | 兩者的狀態碼與內容相同，都是 `404 NOT_FOUND`（`correlationId` 除外）；清單只有自己的訂單；身分只取自 token | A |
 | L7 | 員工角色 | `ADMIN`、`OPERATOR`、沒有角色的員工分別呼叫 `GET /api/v1/admin/outbox/events?status=FAILED` 與 `POST /api/v1/admin/outbox/{eventId}/replay` | 查詢：前兩者成功；重送：只有 `ADMIN` 成功；其他是 `403`。`OPERATOR` 的其他權限在第 11 項驗收 | A、K |
@@ -295,7 +295,7 @@ Q1–Q33 與 N1–N11 都已由規格決定，沒有待決定的問題，章節�
 | Q12 | 由訂單事件觸發，只扣一次，最多扣到 0；失敗不影響訂單與庫存 | 七「Topic 總表」、十一「第 7 項」 |
 | Q13 | 獨立 topic `mercato.inventory.commands.v1`，三種指令，由狀態轉換寫出；不認得的指令直接轉 `FAILED` | 七「庫存指令」 |
 | Q14 | 各 5,000 筆時單次認領 p95 低於 100 毫秒；CI 只檢查成長比例 | 十一「第一批收尾」 |
-| Q15 | 另一個 realm 的有效 token 回 `403`；公開路徑只有 `GET /api/v1/products/**`、`GET /api/v1/search/**` 與 `/actuator/health/**` | 十一「第 4 項」 |
+| Q15 | 另一個 realm 的有效 token 回 `403`；公開路徑只有 `/api/v1/products/**`、`/api/v1/search/**`、`/api/v1/inventory/availability` 與 `/actuator/health/**` 的 `GET`、`HEAD` | 十一「第 4 項」 |
 | Q16 | 以資料庫 trigger 擋下 `UPDATE`、`DELETE`、`TRUNCATE`；不防範資料庫管理者 | 十一「第 4 項」 |
 | Q17 | 詳情與結帳立即生效；搜尋正常情況 5 秒內 | 十一「第 5 項」 |
 | Q18 | 游標分頁，預設 20 筆、最多 100 筆；資料不變時才保證不重複、不遺漏 | 十一「第 5 項」 |

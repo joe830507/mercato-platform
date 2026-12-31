@@ -11,6 +11,7 @@ import io.github.joe830507.mercato.iam.internal.account.InvalidFieldException;
 import io.github.joe830507.mercato.iam.internal.security.CorrelationIdFilter;
 import io.github.joe830507.mercato.iam.internal.security.LogSanitizer;
 import io.github.joe830507.mercato.iam.internal.security.MercatoAccessDeniedHandler;
+import io.github.joe830507.mercato.iam.internal.security.MercatoRequestRejectedHandler;
 import io.github.joe830507.mercato.iam.internal.sync.KeycloakUnavailableException;
 import io.github.joe830507.mercato.libs.outbox.OutboxEventNotFoundException;
 import io.github.joe830507.mercato.libs.outbox.OutboxReplayNotAllowedException;
@@ -35,6 +36,7 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.core.AuthenticationException;
+import org.springframework.security.web.firewall.RequestRejectedException;
 import org.springframework.web.HttpMediaTypeNotAcceptableException;
 import org.springframework.web.HttpMediaTypeNotSupportedException;
 import org.springframework.web.HttpRequestMethodNotSupportedException;
@@ -383,6 +385,22 @@ public class IamExceptionHandler {
         return ResponseEntity.status(HttpStatus.BAD_REQUEST)
                 .contentType(MediaType.APPLICATION_PROBLEM_JSON)
                 .body(problem);
+    }
+
+    /**
+     * The firewall checks parameter names and headers only when they are read, which may be as late as
+     * in a controller. Rejections before that go to {@link MercatoRequestRejectedHandler}.
+     */
+    @ExceptionHandler(RequestRejectedException.class)
+    public ResponseEntity<ProblemDetail> handleRequestRejected(
+            RequestRejectedException ex,
+            HttpServletRequest request
+    ) {
+        String correlationId = CorrelationIdFilter.resolve(request);
+        log.warn("Request rejected by HTTP firewall (correlationId={})", correlationId);
+        return ResponseEntity.status(HttpStatus.BAD_REQUEST)
+                .contentType(MediaType.APPLICATION_PROBLEM_JSON)
+                .body(MercatoRequestRejectedHandler.problem(correlationId));
     }
 
     @ExceptionHandler(Exception.class)
