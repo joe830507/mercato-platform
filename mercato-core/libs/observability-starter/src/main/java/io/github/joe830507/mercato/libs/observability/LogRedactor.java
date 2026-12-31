@@ -42,7 +42,7 @@ final class LogRedactor {
     private static final Pattern URL_PASSWORD = Pattern.compile("(://[^/\\s:@]*+:)[^/\\s@]++@");
     private static final Pattern EMAIL = Pattern.compile(
             "(?<![\\p{L}\\p{N}._%+-])(?:[\\p{L}\\p{N}._+-]|%(?!40))++(?:@|%40)"
-                    + "(?:[\\p{L}\\p{N}-]++\\.)++\\p{L}{2,}+");
+                    + "[\\p{L}\\p{N}-]++(?:\\.[\\p{L}\\p{N}-]++)++");
 
     private LogRedactor() {
     }

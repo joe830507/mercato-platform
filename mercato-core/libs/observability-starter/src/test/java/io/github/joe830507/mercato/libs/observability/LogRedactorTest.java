@@ -59,8 +59,10 @@ class LogRedactorTest {
         "使用者@example.com",
     })
     void removesEmailAddresses(String address) {
-        assertThat(LogRedactor.redact("account " + address + " locked"))
-                .isEqualTo("account [REDACTED_EMAIL] locked");
+        for (String after : new String[] {" locked", ".", ". Next", "...", ".) done"}) {
+            assertThat(LogRedactor.redact("account " + address + after))
+                    .isEqualTo("account [REDACTED_EMAIL]" + after);
+        }
     }
 
     @ParameterizedTest
@@ -95,6 +97,7 @@ class LogRedactorTest {
             LogRedactor.redact(word);
             LogRedactor.redact(word + "@" + word);
             LogRedactor.redact("a.".repeat(50_000) + "@");
+            LogRedactor.redact("x@" + "a.".repeat(50_000));
             LogRedactor.redact("password=".repeat(10_000));
             LogRedactor.redact("Basic ".repeat(10_000) + word);
         });
