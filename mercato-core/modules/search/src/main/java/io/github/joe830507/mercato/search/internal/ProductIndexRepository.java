@@ -1,5 +1,9 @@
 package io.github.joe830507.mercato.search.internal;
 
+import static io.github.joe830507.mercato.search.internal.jooq.Tables.PRODUCT_INDEX;
+
+import io.github.joe830507.mercato.catalog.api.CatalogText;
+import io.github.joe830507.mercato.catalog.api.ProductImage;
 import io.github.joe830507.mercato.catalog.api.ProductSnapshot;
 import io.github.joe830507.mercato.catalog.api.SkuSnapshot;
 import io.github.joe830507.mercato.search.api.ProductHit;
@@ -8,11 +12,15 @@ import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
+import org.jooq.DSLContext;
+import org.jooq.impl.DSL;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
 
@@ -20,10 +28,14 @@ import org.springframework.stereotype.Repository;
 @Repository
 class ProductIndexRepository {
 
-    /** @param keyword normalized; empty for none */
+    /**
+     * @param keyword normalized; empty for none
+     * @param termCategories for each term, the categories whose name contains it
+     * @param brandKey {@link CatalogText#normalize normalized}, or {@code null} for any brand
+     */
     record Criteria(
-            String keyword, String categoryId, Long minPriceMinor, Long maxPriceMinor,
-            ProductSort sort, SearchCursor after, int limit) {
+            String keyword, List<List<String>> termCategories, String categoryId, String brandKey,
+            Long minPriceMinor, Long maxPriceMinor, ProductSort sort, SearchCursor after, int limit) {
 
         List<String> terms() {
             return SearchText.terms(keyword);
@@ -33,59 +45,60 @@ class ProductIndexRepository {
     record Statement(String sql, Map<String, Object> params) {
     }
 
-    record Row(ProductHit hit, int rank, long sortKey) {
+    record Row(
+            String productId, String categoryId, String title, String brand, String primaryImageUrl,
+            long minPriceMinor, long maxPriceMinor, String currency, List<String> activeSkuIds,
+            int rank, long sortKey) {
+
+        ProductHit hit(Set<String> inStockSkuIds) {
+            return new ProductHit(productId, categoryId, title, brand, primaryImageUrl, minPriceMinor, maxPriceMinor,
+                    currency, activeSkuIds.stream().anyMatch(inStockSkuIds::contains));
+        }
     }
 
     private final JdbcClient jdbc;
 
-    ProductIndexRepository(JdbcClient jdbc) {
+    private final DSLContext dsl;
+
+    ProductIndexRepository(JdbcClient jdbc, DSLContext dsl) {
         this.jdbc = jdbc;
+        this.dsl = dsl;
     }
 
     /** Writes the product unless the index already has this version or a newer one. */
     boolean upsertIfNewer(ProductSnapshot product) {
         List<SkuSnapshot> skus = product.listedSkus();
-        String text = SearchText.normalize(
-                Stream.concat(Stream.of(product.title()), skus.stream().map(SkuSnapshot::specName))
-                        .collect(Collectors.joining(" ")));
+        String brand = product.brand() == null || CatalogText.trim(product.brand()).isEmpty() ? null : product.brand();
+        String base = brand == null ? product.title() : product.title() + " " + brand;
+        String text = SearchText.normalize(Stream.concat(Stream.of(base), skus.stream().map(SkuSnapshot::specName))
+                .collect(Collectors.joining(" ")));
         List<Long> prices = skus.stream().map(SkuSnapshot::priceMinor).distinct().sorted().toList();
-        return jdbc.sql("""
-                        INSERT INTO mercato_search.product_index AS current
-                            (product_id, version, visible, title, category_id, category_path, currency,
-                             min_price_minor, max_price_minor, sku_prices, listed_at, title_text, search_text, tokens)
-                        VALUES (:productId, :version, :visible, :title, :categoryId, :categoryPath, :currency,
-                                :minPrice, :maxPrice, :prices, :listedAt, :titleText, :text, :tokens)
-                        ON CONFLICT (product_id) DO UPDATE
-                           SET version = EXCLUDED.version,
-                               visible = EXCLUDED.visible,
-                               title = EXCLUDED.title,
-                               category_id = EXCLUDED.category_id,
-                               category_path = EXCLUDED.category_path,
-                               currency = EXCLUDED.currency,
-                               min_price_minor = EXCLUDED.min_price_minor,
-                               max_price_minor = EXCLUDED.max_price_minor,
-                               sku_prices = EXCLUDED.sku_prices,
-                               listed_at = EXCLUDED.listed_at,
-                               title_text = EXCLUDED.title_text,
-                               search_text = EXCLUDED.search_text,
-                               tokens = EXCLUDED.tokens
-                         WHERE current.version < EXCLUDED.version
-                        """)
-                .param("productId", product.productId())
-                .param("version", product.version())
-                .param("visible", !skus.isEmpty())
-                .param("title", product.title())
-                .param("categoryId", product.categoryId())
-                .param("categoryPath", product.categoryPath().toArray(String[]::new))
-                .param("currency", skus.isEmpty() ? null : skus.getFirst().currency())
-                .param("minPrice", prices.isEmpty() ? null : prices.getFirst())
-                .param("maxPrice", prices.isEmpty() ? null : prices.getLast())
-                .param("prices", prices.toArray(Long[]::new))
-                .param("listedAt", product.listedAt() == null ? null : product.listedAt().atOffset(ZoneOffset.UTC))
-                .param("titleText", SearchText.normalize(product.title()))
-                .param("text", text)
-                .param("tokens", SearchText.indexTokens(text).toArray(String[]::new))
-                .update() == 1;
+        return dsl.insertInto(PRODUCT_INDEX)
+                .set(PRODUCT_INDEX.PRODUCT_ID, product.productId())
+                .set(PRODUCT_INDEX.VERSION, product.version())
+                .set(PRODUCT_INDEX.VISIBLE, !skus.isEmpty())
+                .set(PRODUCT_INDEX.TITLE, product.title())
+                .set(PRODUCT_INDEX.BRAND, brand)
+                .set(PRODUCT_INDEX.BRAND_KEY, brand == null ? null : CatalogText.normalize(brand))
+                .set(PRODUCT_INDEX.PRIMARY_IMAGE_URL, product.images().stream()
+                        .filter(ProductImage::primary).map(ProductImage::url).findFirst().orElse(null))
+                .set(PRODUCT_INDEX.CATEGORY_ID, product.categoryId())
+                .set(PRODUCT_INDEX.CATEGORY_PATH, product.categoryPath().toArray(String[]::new))
+                .set(PRODUCT_INDEX.CURRENCY, skus.isEmpty() ? null : skus.getFirst().currency())
+                .set(PRODUCT_INDEX.MIN_PRICE_MINOR, prices.isEmpty() ? null : prices.getFirst())
+                .set(PRODUCT_INDEX.MAX_PRICE_MINOR, prices.isEmpty() ? null : prices.getLast())
+                .set(PRODUCT_INDEX.SKU_PRICES, prices.toArray(Long[]::new))
+                .set(PRODUCT_INDEX.ACTIVE_SKU_IDS, skus.stream().map(SkuSnapshot::skuId).toArray(String[]::new))
+                .set(PRODUCT_INDEX.LISTED_AT, product.listedAt())
+                .set(PRODUCT_INDEX.TITLE_TEXT, SearchText.normalize(product.title()))
+                .set(PRODUCT_INDEX.BASE_TEXT, SearchText.normalize(base))
+                .set(PRODUCT_INDEX.SEARCH_TEXT, text)
+                .set(PRODUCT_INDEX.TOKENS, SearchText.indexTokens(text).toArray(String[]::new))
+                .onConflict(PRODUCT_INDEX.PRODUCT_ID)
+                .doUpdate()
+                .setAllToExcluded()
+                .where(PRODUCT_INDEX.VERSION.lt(DSL.excluded(PRODUCT_INDEX.VERSION)))
+                .execute() == 1;
     }
 
     /** One rebuild at a time; released when the transaction ends. */
@@ -97,16 +110,11 @@ class ProductIndexRepository {
 
     /** @param upTo inclusive, or {@code null} for no upper bound */
     List<String> deleteRange(String after, String upTo) {
-        return jdbc.sql("""
-                        DELETE FROM mercato_search.product_index
-                         WHERE product_id > :after
-                           AND (CAST(:upTo AS text) IS NULL OR product_id <= :upTo)
-                        RETURNING product_id
-                        """)
-                .param("after", after)
-                .param("upTo", upTo)
-                .query(String.class)
-                .list();
+        return dsl.deleteFrom(PRODUCT_INDEX)
+                .where(PRODUCT_INDEX.PRODUCT_ID.gt(after))
+                .and(upTo == null ? DSL.noCondition() : PRODUCT_INDEX.PRODUCT_ID.le(upTo))
+                .returningResult(PRODUCT_INDEX.PRODUCT_ID)
+                .fetch(PRODUCT_INDEX.PRODUCT_ID);
     }
 
     List<Row> search(Criteria criteria) {
@@ -117,13 +125,15 @@ class ProductIndexRepository {
         return jdbc.sql(statement.sql())
                 .params(statement.params())
                 .query((rs, row) -> new Row(
-                        new ProductHit(
-                                rs.getString("product_id"),
-                                rs.getString("category_id"),
-                                rs.getString("title"),
-                                rs.getLong("min_price_minor"),
-                                rs.getLong("max_price_minor"),
-                                rs.getString("currency")),
+                        rs.getString("product_id"),
+                        rs.getString("category_id"),
+                        rs.getString("title"),
+                        rs.getString("brand"),
+                        rs.getString("primary_image_url"),
+                        rs.getLong("min_price_minor"),
+                        rs.getLong("max_price_minor"),
+                        rs.getString("currency"),
+                        List.of((String[]) rs.getArray("active_sku_ids").getArray()),
                         rs.getInt("rank"),
                         isByPrice(criteria.sort())
                                 ? rs.getLong("min_price_minor")
@@ -133,26 +143,42 @@ class ProductIndexRepository {
 
     static Statement searchStatement(Criteria criteria) {
         Map<String, Object> params = new HashMap<>();
+        List<String> terms = criteria.terms();
+        // Where a term is found through the name of a category.
+        String[] inCategory = new String[terms.size()];
+        for (int i = 0; i < terms.size(); i++) {
+            params.put("term" + i, terms.get(i));
+            List<String> categories = criteria.termCategories().get(i);
+            if (!categories.isEmpty()) {
+                inCategory[i] = "category_path && CAST(:categories" + i + " AS text[])";
+                params.put("categories" + i, categories.toArray(String[]::new));
+            }
+        }
         StringBuilder sql = new StringBuilder("""
-                SELECT product_id, category_id, title, min_price_minor, max_price_minor, currency, listed_at,
-                       %s AS rank
+                SELECT product_id, category_id, title, brand, primary_image_url, min_price_minor, max_price_minor,
+                       currency, active_sku_ids, listed_at, %s AS rank
                   FROM mercato_search.product_index
                  WHERE visible
-                """.formatted(criteria.sort() == ProductSort.RELEVANCE ? rank(criteria.keyword(), criteria.terms(), params) : "0"));
+                """.formatted(criteria.sort() == ProductSort.RELEVANCE
+                ? rank(criteria.keyword(), inCategory, params) : "0"));
 
-        if (!criteria.terms().isEmpty()) {
-            sql.append("   AND tokens @> CAST(:tokens AS text[])\n");
-            params.put("tokens", SearchText.queryTokens(criteria.terms()).toArray(String[]::new));
-            for (int i = 0; i < criteria.terms().size(); i++) {
-                if (!SearchText.isProvenByTokens(criteria.terms().get(i))) {
-                    sql.append("   AND strpos(search_text, :term").append(i).append(") > 0\n");
-                    params.put("term" + i, criteria.terms().get(i));
-                }
+        for (int i = 0; i < terms.size(); i++) {
+            String inProduct = "tokens @> CAST(:tokens" + i + " AS text[])";
+            params.put("tokens" + i, SearchText.queryTokens(List.of(terms.get(i))).toArray(String[]::new));
+            if (!SearchText.isProvenByTokens(terms.get(i))) {
+                inProduct += " AND strpos(search_text, :term" + i + ") > 0";
             }
+            sql.append("   AND ")
+                    .append(inCategory[i] == null ? inProduct : "((" + inProduct + ") OR " + inCategory[i] + ")")
+                    .append('\n');
         }
         if (criteria.categoryId() != null) {
             sql.append("   AND category_path @> CAST(:categoryPath AS text[])\n");
             params.put("categoryPath", new String[] {criteria.categoryId()});
+        }
+        if (criteria.brandKey() != null) {
+            sql.append("   AND brand_key = :brandKey\n");
+            params.put("brandKey", criteria.brandKey());
         }
         if (criteria.minPriceMinor() != null) {
             sql.append("   AND max_price_minor >= :minPrice\n");
@@ -167,7 +193,7 @@ class ProductIndexRepository {
             sql.append("   AND EXISTS (SELECT 1 FROM unnest(sku_prices) price")
                     .append(" WHERE price BETWEEN :minPrice AND :maxPrice)\n");
         }
-        if (!criteria.terms().isEmpty()) {
+        if (!terms.isEmpty()) {
             // Keeps the planner from reading products in sort order until enough of them happen to match:
             // fast if matches are spread evenly, but close to a full scan if they are all at the far end.
             sql.append("OFFSET 0\n");
@@ -210,17 +236,27 @@ class ProductIndexRepository {
                 + " ORDER BY " + order + "\n LIMIT :limit", params);
     }
 
-    private static String rank(String keyword, List<String> terms, Map<String, Object> params) {
+    /**
+     * 3 for a title equal to the keyword, 2 for a title with every term, 1 when title, brand and category
+     * names together have every term, and 0 when a SKU value is needed.
+     */
+    private static String rank(String keyword, String[] inCategory, Map<String, Object> params) {
+        if (inCategory.length == 0) {
+            return "0";
+        }
         params.put("keyword", keyword);
-        StringBuilder allTerms = new StringBuilder();
-        for (int i = 0; i < terms.size(); i++) {
-            allTerms.append(i == 0 ? "" : " AND ").append("strpos(title_text, :term").append(i).append(") > 0");
-            params.put("term" + i, terms.get(i));
+        List<String> inTitle = new ArrayList<>();
+        List<String> beyondSkus = new ArrayList<>();
+        for (int i = 0; i < inCategory.length; i++) {
+            inTitle.add("strpos(title_text, :term" + i + ") > 0");
+            String inBase = "strpos(base_text, :term" + i + ") > 0";
+            beyondSkus.add(inCategory[i] == null ? inBase : "(" + inBase + " OR " + inCategory[i] + ")");
         }
         return """
-                CASE WHEN title_text = :keyword THEN 2
+                CASE WHEN title_text = :keyword THEN 3
+                            WHEN %s THEN 2
                             WHEN %s THEN 1
-                            ELSE 0 END""".formatted(allTerms);
+                            ELSE 0 END""".formatted(String.join(" AND ", inTitle), String.join(" AND ", beyondSkus));
     }
 
     private static boolean isByPrice(ProductSort sort) {

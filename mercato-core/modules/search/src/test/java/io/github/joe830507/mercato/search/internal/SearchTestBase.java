@@ -3,10 +3,14 @@ package io.github.joe830507.mercato.search.internal;
 import com.zaxxer.hikari.HikariDataSource;
 import io.github.joe830507.mercato.catalog.api.CatalogEvents;
 import io.github.joe830507.mercato.catalog.api.CatalogModuleApi;
+import io.github.joe830507.mercato.catalog.api.Category;
+import io.github.joe830507.mercato.catalog.api.CategorySnapshot;
+import io.github.joe830507.mercato.catalog.api.ProductImage;
 import io.github.joe830507.mercato.catalog.api.ProductSnapshot;
 import io.github.joe830507.mercato.catalog.api.ProductStatus;
 import io.github.joe830507.mercato.catalog.api.SkuSnapshot;
 import io.github.joe830507.mercato.catalog.api.SkuStatus;
+import io.github.joe830507.mercato.inventory.api.InventoryModuleApi;
 import io.github.joe830507.mercato.libs.eventenvelope.EventEnvelope;
 import io.github.joe830507.mercato.libs.eventenvelope.EventTopics;
 import io.github.joe830507.mercato.libs.outbox.InProcessEventPublisher;
@@ -25,15 +29,21 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentSkipListMap;
 import org.flywaydb.core.Flyway;
+import org.jooq.DSLContext;
+import org.jooq.SQLDialect;
+import org.jooq.impl.DSL;
 import org.junit.jupiter.api.BeforeEach;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.jdbc.datasource.TransactionAwareDataSourceProxy;
 import org.springframework.jdbc.support.JdbcTransactionManager;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 import tools.jackson.databind.ObjectMapper;
@@ -63,22 +73,31 @@ abstract class SearchTestBase {
     static final JdbcTransactionManager TRANSACTIONS = new JdbcTransactionManager(DATA_SOURCE);
     static final JdbcClient JDBC = JdbcClient.create(DATA_SOURCE);
     static final ObjectMapper JSON = new ObjectMapper();
+    /** Joins Spring transactions, as the application's does. */
+    static final DSLContext DSL_CONTEXT =
+            DSL.using(new TransactionAwareDataSourceProxy(DATA_SOURCE), SQLDialect.POSTGRES);
 
     /** What the catalog module would return. */
     final Map<String, ProductSnapshot> catalogProducts = new ConcurrentSkipListMap<>();
-    final ProductIndexRepository repository = new ProductIndexRepository(JDBC);
+    /** What the catalog module would return. */
+    final List<Category> catalogCategories = new ArrayList<>();
+    /** SKUs the inventory module reports as in stock. */
+    final Set<String> stocked = new HashSet<>();
+    /** Set to make every stock query fail. */
+    RuntimeException inventoryFailure;
+
+    final ProductIndexRepository repository = new ProductIndexRepository(JDBC, DSL_CONTEXT);
+    final CategoryIndexRepository categories = new CategoryIndexRepository(DSL_CONTEXT);
     final InProcessEventPublisher publisher = new InProcessEventPublisher(TRANSACTIONS, new JdbcTemplate(DATA_SOURCE));
-    final ProductIndexer indexer = new ProductIndexer(
-            repository,
-            new InboxGuard(new NamedParameterJdbcTemplate(DATA_SOURCE),
-                    Clock.fixed(T0, ZoneOffset.UTC), new OutboxProperties()),
-            JSON,
-            publisher);
-    final SearchService search = new SearchService(repository, catalog(), TRANSACTIONS, 3);
+    final InboxGuard inbox = new InboxGuard(new NamedParameterJdbcTemplate(DATA_SOURCE),
+            Clock.fixed(T0, ZoneOffset.UTC), new OutboxProperties());
+    final ProductIndexer indexer = new ProductIndexer(repository, inbox, JSON, publisher);
+    final CategoryIndexer categoryIndexer = new CategoryIndexer(categories, inbox, JSON, publisher);
+    final SearchService search = new SearchService(repository, categories, catalog(), inventory(), TRANSACTIONS, 3);
 
     @BeforeEach
     void emptyIndex() {
-        JDBC.sql("TRUNCATE mercato_search.product_index").update();
+        JDBC.sql("TRUNCATE mercato_search.product_index, mercato_search.category_index").update();
     }
 
     private CatalogModuleApi catalog() {
@@ -93,8 +112,47 @@ abstract class SearchTestBase {
                                     .map(catalogProducts::get)
                                     .filter(product -> product != null)
                                     .toList();
+                            case "listCategories" -> List.copyOf(catalogCategories);
                             default -> throw new UnsupportedOperationException(method.getName());
                         });
+    }
+
+    private InventoryModuleApi inventory() {
+        return (InventoryModuleApi) Proxy.newProxyInstance(
+                getClass().getClassLoader(), new Class<?>[] {InventoryModuleApi.class}, (proxy, method, args) -> {
+                    if (!method.getName().equals("findInStockSkuIds")) {
+                        throw new UnsupportedOperationException(method.getName());
+                    }
+                    if (inventoryFailure != null) {
+                        throw inventoryFailure;
+                    }
+                    Set<String> found = new HashSet<>(stocked);
+                    found.retainAll((Collection<?>) args[0]);
+                    return found;
+                });
+    }
+
+    static OutboxEvent categoryEvent(String id, long version, String name, boolean deleted) {
+        CategorySnapshot category = new CategorySnapshot(id, null, name, List.of(id), version, deleted);
+        EventEnvelope<CategorySnapshot> envelope = categoryEnvelope(category);
+        return new OutboxEvent(1, envelope.eventId(), "category", id, id, version, CatalogEvents.CATEGORY_CHANGED, 1,
+                EventTopics.CATALOG_EVENTS_V1, envelope.idempotencyKey(), "correlation", null, null,
+                JSON.writeValueAsString(envelope), OutboxStatus.PENDING, 0, T0, null, T0, null, T0);
+    }
+
+    static EventEnvelope<CategorySnapshot> categoryEnvelope(CategorySnapshot category) {
+        return EventEnvelope.<CategorySnapshot>builder()
+                .eventId(UUID.randomUUID())
+                .eventType(CatalogEvents.CATEGORY_CHANGED)
+                .source("mercato/catalog")
+                .occurredAt(T0)
+                .aggregateType("category")
+                .aggregateId(category.categoryId())
+                .aggregateVersion(category.version())
+                .idempotencyKey("category:" + category.categoryId() + ":v" + category.version() + ":changed")
+                .correlationId("correlation")
+                .data(category)
+                .build();
     }
 
     static SkuSnapshot sku(String specName, long price) {
@@ -114,6 +172,16 @@ abstract class SearchTestBase {
             String id, long version, ProductStatus status, String title, List<String> path, Instant listedAt,
             SkuSnapshot... skus) {
         return new ProductSnapshot(id, version, status, path.getLast(), path, title, "", listedAt, List.of(skus), null, null, null);
+    }
+
+    static ProductSnapshot branded(String id, String title, String brand, List<String> path, SkuSnapshot... skus) {
+        return branded(id, title, brand, path, T0, skus);
+    }
+
+    static ProductSnapshot branded(
+            String id, String title, String brand, List<String> path, Instant listedAt, SkuSnapshot... skus) {
+        return new ProductSnapshot(id, 1, ProductStatus.ACTIVE, path.getLast(), path, title, "", listedAt,
+                List.of(skus), null, brand, List.of(new ProductImage("https://images.example.com/" + id + ".jpg", true)));
     }
 
     void index(ProductSnapshot... products) {
@@ -148,7 +216,7 @@ abstract class SearchTestBase {
     }
 
     static ProductQuery keyword(String keyword) {
-        return new ProductQuery(keyword, null, null, null, null, 100, null);
+        return new ProductQuery(keyword, null, null, null, null, null, 100, null);
     }
 
     List<String> find(String keyword) {
@@ -164,7 +232,7 @@ abstract class SearchTestBase {
         List<String> found = new ArrayList<>();
         String cursor = null;
         do {
-            ProductPage page = search.search(new ProductQuery(keyword, categoryId, min, max, sort, size, cursor));
+            ProductPage page = search.search(new ProductQuery(keyword, categoryId, null, min, max, sort, size, cursor));
             found.addAll(ids(page));
             cursor = page.nextCursor();
         } while (cursor != null);

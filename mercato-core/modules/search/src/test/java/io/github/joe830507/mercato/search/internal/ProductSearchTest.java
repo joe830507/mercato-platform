@@ -73,7 +73,7 @@ class ProductSearchTest extends SearchTestBase {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"%", "_", "\\", "'", "😀", "%%%", "' OR 1=1 --", "\u0000", "{\"a\"}", "&|!()"})
+    @ValueSource(strings = {"%", "_", "\\", "'", "😀", "%%%", "' OR 1=1 --", "{\"a\"}", "&|!()"})
     void specialCharactersAreNeverWildcardsOrErrors(String keyword) {
         index(product("a", "耳機", sku("黑", 100)));
 
@@ -124,7 +124,7 @@ class ProductSearchTest extends SearchTestBase {
         index(product("none", "b", sku("紅色", 100, SkuStatus.INACTIVE)));
 
         assertThat(search.search(keyword(null)).items())
-                .containsExactly(new ProductHit("a", "cat", "a", 500, 900, "TWD"));
+                .containsExactly(new ProductHit("a", "cat", "a", null, null, 500, 900, "TWD", false));
         assertThat(find("紅色")).isEmpty();
         assertThat(range(100L, 100L)).isEmpty();
     }
@@ -226,8 +226,8 @@ class ProductSearchTest extends SearchTestBase {
     void lastPageHasNoCursorEvenWhenFull() {
         index(product("a", "a", sku("a", 100)), product("b", "b", sku("a", 100)));
 
-        assertThat(search.search(new ProductQuery(null, null, null, null, null, 2, null)).nextCursor()).isNull();
-        assertThat(search.search(new ProductQuery(null, null, null, null, null, 1, null)).nextCursor()).isNotNull();
+        assertThat(search.search(new ProductQuery(null, null, null, null, null, null, 2, null)).nextCursor()).isNull();
+        assertThat(search.search(new ProductQuery(null, null, null, null, null, null, 1, null)).nextCursor()).isNotNull();
     }
 
     @Test
@@ -235,12 +235,12 @@ class ProductSearchTest extends SearchTestBase {
         for (int i = 0; i < 6; i++) {
             index(product("prd_" + i, "耳機", sku("a", 1_000 * (i + 1))));
         }
-        ProductPage first = search.search(new ProductQuery("耳機", null, null, null, ProductSort.PRICE_ASC, 2, null));
+        ProductPage first = search.search(new ProductQuery("耳機", null, null, null, null, ProductSort.PRICE_ASC, 2, null));
 
         index(product("prd_new", "耳機", sku("a", 100)));
         index(product("prd_3", 2, ProductStatus.INACTIVE, "耳機", List.of("cat"), T0, sku("a", 4_000)));
         ProductPage second = search.search(
-                new ProductQuery("耳機", null, null, null, ProductSort.PRICE_ASC, 100, first.nextCursor()));
+                new ProductQuery("耳機", null, null, null, null, ProductSort.PRICE_ASC, 100, first.nextCursor()));
 
         assertThat(ids(first)).containsExactly("prd_0", "prd_1");
         assertThat(ids(second)).containsExactly("prd_2", "prd_4", "prd_5");
@@ -257,33 +257,32 @@ class ProductSearchTest extends SearchTestBase {
     @Test
     void invalidQueriesAreRejected() {
         index(product("a", "a", sku("a", 100)), product("b", "b", sku("a", 100)));
-        String cursor = search.search(new ProductQuery(null, null, null, null, null, 1, null)).nextCursor();
+        String cursor = search.search(new ProductQuery(null, null, null, null, null, null, 1, null)).nextCursor();
 
-        assertInvalid(new ProductQuery("a".repeat(101), null, null, null, null, 20, null));
-        assertInvalid(new ProductQuery(null, "a b", null, null, null, 20, null));
-        assertInvalid(new ProductQuery(null, null, -1L, null, null, 20, null));
-        assertInvalid(new ProductQuery(null, null, null, -1L, null, 20, null));
-        assertInvalid(new ProductQuery(null, null, 200L, 100L, null, 20, null));
-        assertInvalid(new ProductQuery(null, null, null, null, null, 0, null));
-        assertInvalid(new ProductQuery(null, null, null, null, null, 101, null));
-        assertInvalid(new ProductQuery(null, null, null, null, null, 20, "not a cursor"));
-        assertInvalid(new ProductQuery(null, null, null, null, null, 20, "AAAA"));
-        assertInvalid(new ProductQuery(null, null, null, null, ProductSort.PRICE_ASC, 20, cursor));
-        assertInvalid(new ProductQuery("a", null, null, null, null, 20, cursor));
+        assertInvalid(new ProductQuery("a".repeat(101), null, null, null, null, null, 20, null));
+        assertInvalid(new ProductQuery(null, "a b", null, null, null, null, 20, null));
+        assertInvalid(new ProductQuery(null, null, null, -1L, null, null, 20, null));
+        assertInvalid(new ProductQuery(null, null, null, null, -1L, null, 20, null));
+        assertInvalid(new ProductQuery(null, null, null, 200L, 100L, null, 20, null));
+        assertInvalid(new ProductQuery(null, null, null, null, null, null, 0, null));
+        assertInvalid(new ProductQuery(null, null, null, null, null, null, 101, null));
+        assertInvalid(new ProductQuery(null, null, null, null, null, null, 20, "not a cursor"));
+        assertInvalid(new ProductQuery(null, null, null, null, null, null, 20, "AAAA"));
+        assertInvalid(new ProductQuery(null, null, null, null, null, ProductSort.PRICE_ASC, 20, cursor));
+        assertInvalid(new ProductQuery("a", null, null, null, null, null, 20, cursor));
     }
 
     @Test
     void anyChangeToACursorIsDetected() {
         index(product("prd_a", "a", sku("a", 100)), product("prd_b", "b", sku("a", 100)));
-        ProductQuery first = new ProductQuery(null, null, null, null, null, 1, null);
+        ProductQuery first = new ProductQuery(null, null, null, null, null, null, 1, null);
         String cursor = search.search(first).nextCursor();
 
         for (int i = 0; i < cursor.length(); i++) {
             char changed = cursor.charAt(i) == 'A' ? 'B' : 'A';
-            assertInvalid(new ProductQuery(
-                    null, null, null, null, null, 1, cursor.substring(0, i) + changed + cursor.substring(i + 1)));
+            assertInvalid(new ProductQuery(null, null, null, null, null, null, 1, cursor.substring(0, i) + changed + cursor.substring(i + 1)));
         }
-        assertInvalid(new ProductQuery(null, null, null, null, null, 1, cursor + "="));
+        assertInvalid(new ProductQuery(null, null, null, null, null, null, 1, cursor + "="));
     }
 
     private void assertInvalid(ProductQuery query) {
@@ -299,7 +298,8 @@ class ProductSearchTest extends SearchTestBase {
             single.setMaximumPoolSize(1);
             JdbcClient jdbc = JdbcClient.create(single);
             SearchService sameConnection = new SearchService(
-                    new ProductIndexRepository(jdbc), null, new JdbcTransactionManager(single));
+                    new ProductIndexRepository(jdbc, DSL_CONTEXT), new CategoryIndexRepository(DSL_CONTEXT), null, null,
+                    new JdbcTransactionManager(single));
 
             for (int i = 0; i < 20; i++) {
                 sameConnection.search(keyword("耳機"));

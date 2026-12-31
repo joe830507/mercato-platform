@@ -1028,14 +1028,17 @@ class IamSecurityAndAuditIntegrationTest {
     }
 
     @Test
-    void nulInPublicQueriesNeverFails() throws Exception {
+    void nulInPublicQueriesIsAClientError() throws Exception {
         for (String target : List.of(
                 "/api/v1/inventory/availability?skuIds=%00", "/api/v1/inventory/availability?skuIds=a,%00",
-                "/api/v1/search/products?q=%00", "/api/v1/search/products?categoryId=%00",
-                "/api/v1/search/products?cursor=%00", "/api/v1/search/products?sort=%00")) {
+                "/api/v1/search/products?keyword=%00", "/api/v1/search/products?categoryId=%00",
+                "/api/v1/search/products?brand=%00",
+                "/api/v1/search/products?cursor=%00")) {
             RawHttp.Response response = RawHttp.get(port, target, Map.of());
-            assertThat(response.status()).as(target).isLessThan(500);
+            assertThat(response.status()).as(target).isEqualTo(400);
         }
+        // Converting an enum trims the value to nothing, so this is the same as no sort at all.
+        assertThat(RawHttp.get(port, "/api/v1/search/products?sort=%00", Map.of()).status()).isEqualTo(200);
     }
 
     @Test

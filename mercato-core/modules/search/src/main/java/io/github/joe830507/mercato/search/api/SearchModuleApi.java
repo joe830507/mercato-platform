@@ -8,11 +8,13 @@ public interface SearchModuleApi {
      * once as long as the matching products do not change in the meantime.
      *
      * @throws InvalidSearchException if a condition or the cursor is invalid
+     * @throws SearchUnavailableException if stock cannot be read
      */
     ProductPage search(ProductQuery query);
 
     /**
-     * Rewrites the whole index from the catalog, repairing wrong, missing and leftover entries.
+     * Rewrites the whole index from the catalog, category names first, repairing wrong, missing and leftover
+     * entries.
      * Searches and event processing continue meanwhile, and an interrupted run can simply be repeated.
      *
      * @return number of products written
