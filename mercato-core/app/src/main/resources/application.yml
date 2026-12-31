@@ -6,6 +6,12 @@ spring:
       # No endpoint accepts uploads. While enabled, any request with a damaged multipart body, even an
       # anonymous one, makes Tomcat's parser throw arbitrary runtime exceptions (500).
       enabled: false
+  mvc:
+    formcontent:
+      filter:
+        # No endpoint accepts forms. This filter would parse PUT, PATCH and DELETE bodies before
+        # authentication and fail on damaged ones.
+        enabled: false
   datasource:
     url: ${MERCATO_DB_URL:jdbc:postgresql://localhost:5432/mercato}
     username: ${MERCATO_DB_USERNAME:mercato}

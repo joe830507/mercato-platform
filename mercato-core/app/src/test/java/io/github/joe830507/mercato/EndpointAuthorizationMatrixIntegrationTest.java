@@ -110,6 +110,8 @@ class EndpointAuthorizationMatrixIntegrationTest {
     @CsvSource(delimiter = '|', textBlock = """
             # method | path                                                               | anonymous | buyer | operator | admin | noRole
             GET      | /actuator/health                                                   | 200       | 200   | 200      | 200   | 200
+            HEAD     | /actuator/health                                                   | 200       | 200   | 200      | 200   | 200
+            OPTIONS  | /actuator/health                                                   | 401       | 403   | 403      | 403   | 403
             POST     | /actuator/health                                                   | 401       | 403   | 403      | 403   | 403
             GET      | /actuator/info                                                     | 401       | 403   | 403      | 403   | 403
             GET      | /v3/api-docs                                                       | 401       | 403   | 403      | 403   | 403
@@ -117,20 +119,29 @@ class EndpointAuthorizationMatrixIntegrationTest {
             GET      | /api/v1/products/categories                                        | 200       | 200   | 200      | 200   | 200
             GET      | /api/v1/products/01890000-0000-7000-8000-000000000001              | 404       | 404   | 404      | 404   | 404
             GET      | /api/v1/search/products                                            | 200       | 200   | 200      | 200   | 200
-            HEAD     | /api/v1/products/categories                                        | 401       | 200   | 403      | 403   | 403
+            HEAD     | /api/v1/search/products                                            | 200       | 200   | 200      | 200   | 200
+            OPTIONS  | /api/v1/search/products                                            | 401       | 200   | 403      | 403   | 403
+            HEAD     | /api/v1/products/categories                                        | 200       | 200   | 200      | 200   | 200
             POST     | /api/v1/products/categories                                        | 401       | 405   | 403      | 403   | 403
             GET      | /api/v1/inventory/availability?skuIds=sku_unknown                  | 200       | 200   | 200      | 200   | 200
-            HEAD     | /api/v1/inventory/availability?skuIds=sku_unknown                  | 401       | 200   | 403      | 403   | 403
+            HEAD     | /api/v1/inventory/availability?skuIds=sku_unknown                  | 200       | 200   | 200      | 200   | 200
+            OPTIONS  | /api/v1/inventory/availability                                     | 401       | 200   | 403      | 403   | 403
+            HEAD     | /api/v1/inventory/unknown                                          | 401       | 404   | 403      | 403   | 403
             POST     | /api/v1/inventory/availability                                     | 401       | 405   | 403      | 403   | 403
             GET      | /api/v1/inventory/unknown                                          | 401       | 404   | 403      | 403   | 403
             GET      | /api/v1/me                                                         | 401       | 200   | 403      | 403   | 403
             HEAD     | /api/v1/me                                                         | 401       | 200   | 403      | 403   | 403
+            HEAD     | /api/v1/buyers/caller/profile                                      | 401       | 200   | 403      | 403   | 403
             POST     | /api/v1/me                                                         | 401       | 405   | 403      | 403   | 403
             GET      | /api/v1/buyers/caller/profile                                      | 401       | 200   | 403      | 403   | 403
             GET      | /api/v1/buyers/someone-else/profile                                | 401       | 404   | 403      | 403   | 403
             GET      | /api/v1/unknown                                                    | 401       | 404   | 403      | 403   | 403
             GET      | /api/v1/admin/audit-logs                                           | 401       | 403   | 403      | 200   | 403
             HEAD     | /api/v1/admin/audit-logs                                           | 401       | 403   | 403      | 200   | 403
+            GET      | /error                                                             | 401       | 403   | 403      | 403   | 403
+            HEAD     | /error                                                             | 401       | 403   | 403      | 403   | 403
+            HEAD     | /actuator/info                                                     | 401       | 403   | 403      | 403   | 403
+            HEAD     | /api/v1/admin/me                                                   | 401       | 403   | 200      | 200   | 403
             POST     | /api/v1/admin/audit-logs                                           | 401       | 403   | 405      | 405   | 403
             GET      | /api/v1/admin/me                                                   | 401       | 403   | 200      | 200   | 403
             GET      | /api/v1/admin/unknown                                              | 401       | 403   | 404      | 404   | 403

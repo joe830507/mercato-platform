@@ -8,6 +8,7 @@ import io.github.joe830507.mercato.iam.internal.account.AccountAuthorizationReso
 import io.github.joe830507.mercato.libs.outbox.OutboxFailedEventQuery;
 import io.github.joe830507.mercato.libs.outbox.OutboxProperties;
 import io.micrometer.core.instrument.MeterRegistry;
+import jakarta.servlet.DispatcherType;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
@@ -18,6 +19,7 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.stream.Stream;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
@@ -68,11 +70,17 @@ public class IamSecurityConfiguration {
 
     static final RequestMatcher ADMIN_API = PathPatternRequestMatcher.withDefaults().matcher("/api/v1/admin/**");
     private static final RequestMatcher BUYER_API = PathPatternRequestMatcher.withDefaults().matcher("/api/v1/**");
-    private static final RequestMatcher PUBLIC_API = new OrRequestMatcher(
-            PathPatternRequestMatcher.withDefaults().matcher(HttpMethod.GET, "/api/v1/products/**"),
-            PathPatternRequestMatcher.withDefaults().matcher(HttpMethod.GET, "/api/v1/search/**"),
-            PathPatternRequestMatcher.withDefaults().matcher(HttpMethod.GET, "/api/v1/inventory/availability")
-    );
+    /** Readable without logging in. HEAD answers like GET, without the body; no other method is public. */
+    private static final RequestMatcher PUBLIC_API =
+            readable("/api/v1/products/**", "/api/v1/search/**", "/api/v1/inventory/availability");
+    private static final RequestMatcher PUBLIC_HEALTH = readable("/actuator/health", "/actuator/health/**");
+
+    private static RequestMatcher readable(String... patterns) {
+        PathPatternRequestMatcher.Builder paths = PathPatternRequestMatcher.withDefaults();
+        return new OrRequestMatcher(Stream.of(HttpMethod.GET, HttpMethod.HEAD)
+                .flatMap(method -> Stream.of(patterns).map(pattern -> paths.matcher(method, pattern)))
+                .toArray(RequestMatcher[]::new));
+    }
 
     @Bean
     @ConditionalOnMissingBean(OutboxFailedEventQuery.class)
@@ -167,8 +175,10 @@ public class IamSecurityConfiguration {
                         BearerTokenAuthenticationFilter.class
                 )
                 .authorizeHttpRequests(auth -> {
-                    auth.requestMatchers(HttpMethod.GET, "/actuator/health", "/actuator/health/**").permitAll();
-                    auth.requestMatchers(PUBLIC_API).permitAll();
+                    // Only the container dispatches here, to report a request that already failed (see
+                    // ProblemErrorController). Requesting /error directly is still denied.
+                    auth.dispatcherTypeMatchers(DispatcherType.ERROR).permitAll();
+                    auth.requestMatchers(PUBLIC_HEALTH, PUBLIC_API).permitAll();
                     if (localProfileActive) {
                         auth.requestMatchers("/v3/api-docs/**", "/swagger-ui/**", "/swagger-ui.html").permitAll();
                     }

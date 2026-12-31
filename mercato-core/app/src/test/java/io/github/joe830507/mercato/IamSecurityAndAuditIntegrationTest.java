@@ -967,6 +967,198 @@ class IamSecurityAndAuditIntegrationTest {
     }
 
     @Test
+    void nulInQueryParametersReturns400() throws Exception {
+        String admin = signToken(STAFF_KEY_PAIR, STAFF_ISSUER, STAFF_AUDIENCE, "staff-nul", List.of("ADMIN"), clock.instant().plusSeconds(300));
+        for (String query : List.of(
+                "audit-logs?actorId=%00", "audit-logs?resourceType=a%00", "audit-logs?resourceId=%00b",
+                "audit-logs?cursor=%00", "outbox/events?status=%00", "outbox/events?status=FAILED&cursor=%00"
+        )) {
+            String corrId = "corr-nul-query-" + UUID.randomUUID();
+            HttpResponse<String> response = get("/api/v1/admin/" + query, admin, corrId);
+            assertThat(response.statusCode()).as(query).isEqualTo(400);
+            assertProblemDetail(response, 400, "INVALID_REQUEST", corrId);
+        }
+    }
+
+    @Test
+    void headIsPublicWhereGetIsButOptionsIsNot() throws Exception {
+        for (String path : List.of("/actuator/health", "/api/v1/products/categories", "/api/v1/search/products",
+                "/api/v1/inventory/availability?skuIds=sku_unknown")) {
+            RawHttp.Response get = RawHttp.get(port, path, Map.of());
+            RawHttp.Response head = RawHttp.send(port, "HEAD", path, Map.of(), "");
+            assertThat(head.status()).as(path).isEqualTo(200);
+            assertThat(head.contentType()).isEqualTo(get.contentType());
+            assertThat(head.body()).isEmpty();
+            assertThat(RawHttp.send(port, "OPTIONS", path, Map.of(), "").status()).as(path).isEqualTo(401);
+        }
+        assertThat(RawHttp.send(port, "HEAD", "/api/v1/products/none", Map.of(), "").status()).isEqualTo(404);
+        assertThat(RawHttp.send(port, "HEAD", "/api/v1/products/categories",
+                Map.of("Authorization", "Bearer not-a-token"), "").status()).isEqualTo(401);
+        for (String path : List.of("/api/v1/me", "/api/v1/buyers/anyone/profile", "/api/v1/inventory/unknown",
+                "/api/v1/admin/me", "/api/v1/admin/audit-logs", "/api/v1/admin/outbox/events", "/error", "/actuator/info")) {
+            assertThat(RawHttp.send(port, "HEAD", path, Map.of(), "").status()).as(path).isEqualTo(401);
+        }
+    }
+
+    @Test
+    void anonymousHealthProbeWithHostileHeadersNeverFailsOrLogsAnError() throws Exception {
+        Logger rootLogger = (Logger) LoggerFactory.getLogger(org.slf4j.Logger.ROOT_LOGGER_NAME);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        rootLogger.addAppender(appender);
+        try {
+            for (String header : List.of("Accept", "Accept-Charset", "Accept-Encoding", "Accept-Language",
+                    "Authorization", "Cache-Control", "Content-Type", "Cookie", "Forwarded", "If-Modified-Since",
+                    "If-None-Match", "Origin", "Range", "User-Agent", "X-Correlation-Id", "X-Forwarded-For",
+                    "X-Forwarded-Host", "traceparent", "baggage")) {
+                for (String value : List.of("secret\u0085value", "secret\u0000value", "secret\u007fvalue")) {
+                    for (String method : List.of("GET", "HEAD")) {
+                        RawHttp.Response response = RawHttp.send(
+                                port, method, "/actuator/health", Map.of(header, value), "");
+                        assertThat(response.status()).as("%s %s", method, header).isIn(200, 400, 401);
+                        assertThat(response.head() + response.body()).as(header).doesNotContain("secret");
+                    }
+                }
+            }
+            assertThat(appender.list).noneMatch(event -> event.getLevel().isGreaterOrEqual(Level.ERROR));
+        } finally {
+            rootLogger.detachAppender(appender);
+            appender.stop();
+        }
+    }
+
+    @Test
+    void nulInPublicQueriesNeverFails() throws Exception {
+        for (String target : List.of(
+                "/api/v1/inventory/availability?skuIds=%00", "/api/v1/inventory/availability?skuIds=a,%00",
+                "/api/v1/search/products?q=%00", "/api/v1/search/products?categoryId=%00",
+                "/api/v1/search/products?cursor=%00", "/api/v1/search/products?sort=%00")) {
+            RawHttp.Response response = RawHttp.get(port, target, Map.of());
+            assertThat(response.status()).as(target).isLessThan(500);
+        }
+    }
+
+    @Test
+    void unreadableRequestBodyReturns400WithoutFakeDeniedAudit() throws Exception {
+        String adminToken = signToken(STAFF_KEY_PAIR, STAFF_ISSUER, STAFF_AUDIENCE, "staff-admin-body", List.of("ADMIN"), clock.instant().plusSeconds(300));
+        String path = "/api/v1/admin/outbox/" + UUID.randomUUID() + "/replay";
+        Map<String, List<String>> bodies = Map.of(
+                "bad chunk", List.of("Transfer-Encoding", "chunked", "ZZ\r\n"),
+                "chunk cut short", List.of("Transfer-Encoding", "chunked", "5\r\n{\"r"),
+                "shorter than announced", List.of("Content-Length", "100", "{\"re")
+        );
+        for (Map.Entry<String, List<String>> body : bodies.entrySet()) {
+            String corrId = "corr-unreadable-" + UUID.randomUUID();
+            RawHttp.Response response = RawHttp.send(port, "POST", path, Map.of(
+                    "Authorization", "Bearer " + adminToken,
+                    "X-Correlation-Id", corrId,
+                    "Content-Type", "application/json",
+                    body.getValue().get(0), body.getValue().get(1)
+            ), body.getValue().get(2));
+            assertThat(response.status()).as(body.getKey()).isEqualTo(400);
+            assertProblemDetail(response.contentType(), response.body(), 400, "INVALID_REQUEST", corrId);
+            assertThat(response.header("X-Correlation-Id")).hasValue(corrId);
+            assertNoAuditLogForCorrelation(corrId);
+        }
+    }
+
+    @Test
+    void formBodiesAreNeverParsedOutsidePost() throws Exception {
+        String adminToken = signToken(STAFF_KEY_PAIR, STAFF_ISSUER, STAFF_AUDIENCE, "staff-admin-form", List.of("ADMIN"), clock.instant().plusSeconds(300));
+        for (String method : List.of("PUT", "PATCH", "DELETE")) {
+            String corrId = "corr-form-" + UUID.randomUUID();
+            RawHttp.Response response = RawHttp.send(port, method, "/api/v1/admin/audit-logs", Map.of(
+                    "Authorization", "Bearer " + adminToken,
+                    "X-Correlation-Id", corrId,
+                    "Content-Type", "application/x-www-form-urlencoded",
+                    "Content-Length", "5"
+            ), "x=%zz");
+            assertThat(response.status()).as(method).isEqualTo(405);
+            assertProblemDetail(response.contentType(), response.body(), 405, "METHOD_NOT_ALLOWED", corrId);
+        }
+    }
+
+    @Test
+    void requestsRefusedByTheContainerReturnProblemDetail() throws Exception {
+        assertContainerError("GET", "/api/v1/products/%zz", Map.of(), 400, "INVALID_REQUEST");
+        assertContainerError("GET", "/api/v1/products/%00", Map.of(), 400, "INVALID_REQUEST");
+        assertContainerError("GET", "/api/v1/products/a%2Fb", Map.of(), 400, "INVALID_REQUEST");
+        assertContainerError("GET", "/api/v1/products/{id}", Map.of(), 400, "INVALID_REQUEST");
+        assertContainerError("GET", "/api/v1/products", Map.of("Content-Length", "abc"), 400, "INVALID_REQUEST");
+        assertContainerError("GET", "/api/v1/products", Map.of("X-Large", "a".repeat(20_000)), 400, "INVALID_REQUEST");
+        assertContainerError("GET", "/api/v1/products", Map.of("Expect", "something"), 417, "EXPECTATION_FAILED");
+        assertContainerError("GET", "/api/v1/products", Map.of("Transfer-Encoding", "unknown"), 501, "NOT_IMPLEMENTED");
+        assertContainerError("GET", "/api/v1/products?" + "a".repeat(9_000), Map.of(), 414, "URI_TOO_LONG");
+    }
+
+    private void assertContainerError(
+            String method, String target, Map<String, String> headers, int expectedStatus, String expectedCode) throws Exception {
+        RawHttp.Response response = RawHttp.send(port, method, target, headers, "");
+        String description = target.substring(0, Math.min(40, target.length())) + " " + headers.keySet();
+        assertThat(response.status()).as(description).isEqualTo(expectedStatus);
+        assertThat(response.header("X-Correlation-Id")).as(description).isPresent();
+        assertProblemDetail(response.contentType(), response.body(), expectedStatus, expectedCode,
+                response.header("X-Correlation-Id").orElseThrow());
+    }
+
+    @Test
+    void containerErrorsKeepOnlyValidCorrelationIds() throws Exception {
+        assertThat(RawHttp.get(port, "/%zz", Map.of("X-Correlation-Id", "corr-container")).header("X-Correlation-Id"))
+                .hasValue("corr-container");
+        RawHttp.Response replaced = RawHttp.get(port, "/%zz", Map.of("X-Correlation-Id", "\"<b>"));
+        assertThat(replaced.header("X-Correlation-Id").orElseThrow()).startsWith("req_");
+        assertThat(replaced.body()).doesNotContain("<b>");
+    }
+
+    @Test
+    void requestsTheFirewallRejectsLateReturn400WithoutErrorLogOrAudit() throws Exception {
+        Logger rootLogger = (Logger) LoggerFactory.getLogger(org.slf4j.Logger.ROOT_LOGGER_NAME);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        rootLogger.addAppender(appender);
+        try {
+            for (String method : List.of("GET", "HEAD")) {
+                for (String name : List.of("a%0a", "a%0d", "a%00", "a%7f", "a%C2%85")) {
+                    assertRejected(method, "/actuator/health?" + name + "=1", Map.of(), "");
+                }
+                assertRejected(method, "/actuator/health", Map.of("Content-Type", "text/plain\u0085"), "");
+                assertRejected(method, "/api/v1/products/none/unregistered", Map.of("Accept-Encoding", "gzip\u0085"), "");
+            }
+
+            String authorization = "Bearer " + signToken(STAFF_KEY_PAIR, STAFF_ISSUER, STAFF_AUDIENCE, "staff-admin-firewall", List.of("ADMIN"), clock.instant().plusSeconds(300));
+            String replay = "/api/v1/admin/outbox/" + UUID.randomUUID() + "/replay";
+            String form = "application/x-www-form-urlencoded";
+            for (String name : List.of("a%0a", "a%00")) {
+                assertRejected("POST", replay,
+                        Map.of("Authorization", authorization, "Content-Type", form, "Content-Length", "6"), name + "=1");
+            }
+            assertRejected("POST", replay,
+                    Map.of("Authorization", authorization, "Content-Type", "application/json\u0085", "Content-Length", "2"), "{}");
+            assertRejected("GET", "/api/v1/admin/does-not-exist",
+                    Map.of("Authorization", authorization, "Accept-Encoding", "gzip\u0085"), "");
+            assertThat(appender.list).noneMatch(event -> event.getLevel().isGreaterOrEqual(Level.ERROR));
+        } finally {
+            rootLogger.detachAppender(appender);
+            appender.stop();
+        }
+    }
+
+    private void assertRejected(String method, String target, Map<String, String> headers, String body) throws Exception {
+        String corrId = "corr-rejected-" + UUID.randomUUID();
+        Map<String, String> allHeaders = new LinkedHashMap<>(headers);
+        allHeaders.put("X-Correlation-Id", corrId);
+        RawHttp.Response response = RawHttp.send(port, method, target, allHeaders, body);
+        assertThat(response.status()).as("%s %s %s", method, target, headers.keySet()).isEqualTo(400);
+        if (method.equals("HEAD")) {
+            assertThat(response.contentType()).startsWith("application/problem+json");
+            assertThat(response.body()).isEmpty();
+        } else {
+            assertProblemDetail(response.contentType(), response.body(), 400, "INVALID_REQUEST", corrId);
+        }
+        assertNoAuditLogForCorrelation(corrId);
+    }
+
+    @Test
     void otherIllegalStateExceptionsStillReturn500() throws Exception {
         String adminToken = signToken(STAFF_KEY_PAIR, STAFF_ISSUER, STAFF_AUDIENCE, "staff-admin-state", List.of("ADMIN"), clock.instant().plusSeconds(300));
         String corrId = "corr-illegal-state-" + UUID.randomUUID();
