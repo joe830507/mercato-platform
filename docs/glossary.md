@@ -4,17 +4,20 @@
 
 ## 商品目錄（SPU／SKU）
 
+依據：[商品目錄與搜尋設計 2.1 狀態圖](design/catalog-search.md#21-狀態圖)、[2.2 欄位規則](design/catalog-search.md#22-欄位規則)。
+
 | 名詞 | 說明 |
 | --- | --- |
 | **SPU（Standard Product Unit）** | 商品，例如「純棉 T 恤」。包含標題、描述、分類、品牌、`seller_id` 與狀態，本身不帶價格。 |
 | **SKU（Stock Keeping Unit）** | 商品規格，也就是實際可以販售的單位，例如「純棉 T 恤／黑色／L」。包含規格屬性（例如顏色、尺寸）、價格與狀態。 |
 | **規格屬性** | 用來區分同一個 SPU 底下不同 SKU 的欄位，例如顏色、尺寸。 |
 | **單一規格商品** | 沒有顏色、尺寸等選項的商品，仍是 1 個 SPU 搭配 1 個 SKU。 |
-| **SPU 狀態** | `DRAFT`（草稿）、`ACTIVE`（上架）、`INACTIVE`（下架）、`ARCHIVED`（封存）；P2 再加入 `PENDING_REVIEW`（待審核）與 `SUSPENDED`（停權）。 |
-| **SKU 狀態** | `ACTIVE`（上架）、`INACTIVE`（下架）。 |
+| **SPU 狀態** | `DRAFT`（草稿）、`ACTIVE`（上架）、`INACTIVE`（下架）、`ARCHIVED`（封存，終態，不能再上架）；P2 再加入 `PENDING_REVIEW`（待審核）與 `SUSPENDED`（停權）。 |
+| **SKU 狀態** | `ACTIVE`（可售）、`INACTIVE`（停售）。 |
 
-* **上架條件**：SPU 至少要有一個 `ACTIVE` 的 SKU，才能轉為 `ACTIVE`。
-* **價格**：設在 SKU 上，為新台幣（TWD）整數，至少 1 元。
+* **上架條件**：SPU 至少要有一個可售（`ACTIVE`）的 SKU，而且要有主圖，才能轉為 `ACTIVE`。
+* **價格**：設在 SKU 上，只收新台幣（TWD）。資料庫、事件與 API 一律以最小單位「分」表示，必須是 100 的倍數，範圍為 1 元至 1 億元（`100` 至 `10,000,000,000` 分）；只有畫面換算成元顯示。
+* **賣家（`seller_id`）**：屬於 SPU，建立後不可改；每個 SKU 帶一份相同的賣家副本。
 * **改價**：只影響之後新建立的結帳，不影響已建立的結帳。
 
 ## 身分與授權（Keycloak）
@@ -30,6 +33,8 @@
 
 ### 架構元件
 
+本專案中 Keycloak 只負責確認身分；角色與權限以 `mercato_iam` 資料庫為準，token 內的角色**不用於授權**。依據：[ADR-0008：身分與授權邊界](adr/ADR-0008-identity-and-authorization-boundary.md)。
+
 | 名詞 | 說明 |
 | --- | --- |
 | **Realm** | Keycloak 中彼此獨立的一組空間，包含自己的使用者、角色、client 與設定。 |
@@ -37,7 +42,7 @@
 | **Client Secret** | 機密型 client 與 Keycloak 之間使用的密碼，不可放在前端或版本控制中。 |
 | **Redirect URI** | 登入完成後，Keycloak 允許導回的應用程式網址，必須事先在 client 設定中登錄。 |
 | **使用者（User）** | 可以登入的帳號，可直接建立於 Keycloak，或由外部來源匯入。 |
-| **角色（Role）** | 用來區分使用者權限的標籤，例如 `admin`、`user`。 |
+| **角色（Role）** | 用來區分使用者權限的標籤，例如 `admin`、`user`。本專案的授權不使用 Keycloak 角色，改讀 `mercato_iam`。 |
 | **聯邦（Identity Federation）** | 將 LDAP、Active Directory 或社群帳號（Google、GitHub 等）接入 Keycloak，由外部來源驗證身分。 |
 
 ### Token
@@ -55,9 +60,11 @@
 
 ### 授權流程
 
+依據：[ADR-0008：身分與授權邊界](adr/ADR-0008-identity-and-authorization-boundary.md)。
+
 | 名詞 | 說明 |
 | --- | --- |
-| **Authorization Code Flow** | 應用程式先取得一次性 `code`，再到後端換取 token，是目前最建議的網頁登入流程。 |
+| **Authorization Code Flow** | 應用程式先取得一次性 `code`，再直接向 Keycloak 以 `code` 換取 token（本專案的後台 SPA 在瀏覽器中交換），是目前最建議的網頁登入流程。 |
 | **PKCE（Proof Key for Code Exchange）** | Authorization Code 的延伸，用 `code_verifier` 與 `code_challenge` 防止授權碼被截取，適用於 SPA 與手機 App。 |
 | **Client Credentials Flow** | 服務對服務的授權方式，沒有使用者參與，直接以 client ID 與 secret 取得 token。 |
 | **MFA（多因素驗證）** | 登入時除了密碼，還需要另一種驗證因素，例如 OTP。 |
