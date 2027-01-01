@@ -676,21 +676,23 @@ public enum CheckoutOrderState {
 
 ## 八、錯誤碼
 
-格式照 `mercato.md` 第六節。多個錯誤同時成立時，依表格由上到下回第一個。
+格式照 `mercato.md` 第六節。多個錯誤同時成立時，依下列優先序由上到下回第一個：`401 → 403 → 400 → 404 → 409`（鍵衝突、可售不足、總量超限）。`503` 與 `500` 不排順序，在哪一步故障就在哪一步回應。
+
+例外：缺少必填標頭或 JSON 無法解析，同時又缺少權限點時，框架可能先回 `400`；此組合不斷言 `400` 與 `403` 先後，僅確認未執行調帳。
 
 | 狀態與 `code` | 觸發條件 | 能否重試 |
 | ----- | ----- | ----- |
-| `400 INVALID_REQUEST`（既有） | 格式、數量、`reason`、游標、`skuIds` 不合規則；缺少 `Idempotency-Key`；結帳的 SKU 重複或不在 1～99 | 修正內容後再送 |
 | `401 UNAUTHENTICATED`（既有） | 沒登入或 Token 無效 | 重新登入後 |
 | `403 FORBIDDEN`、`403 ACCOUNT_NOT_ACTIVE`（既有） | 沒有權限點、買家 Token、帳號已停用 | 否 |
+| `400 INVALID_REQUEST`（既有） | 格式、數量、`reason`、游標、`skuIds` 不合規則；缺少 `Idempotency-Key`；結帳的 SKU 重複或不在 1～99 | 修正內容後再送 |
 | `404 NOT_FOUND`（既有） | `catalog` 沒有這個 SKU | 否 |
 | `409 IDEMPOTENCY_KEY_CONFLICT`（**新增**） | 同一把鍵已用於不同的 `skuId`、`delta` 或 `reason` | 否，換新的鍵 |
 | `409 INSUFFICIENT_STOCK`（**新增**） | 負向調帳會讓可售小於 0。`details` 附 `availableQty` | 可，改數量要換鍵；原內容可用同一把鍵 |
 | `409 STOCK_LIMIT_EXCEEDED`（**新增**） | 調帳後總量超過 10,000,000。`details` 附 `totalQty`、`limit` | 同上 |
 | `409 OUT_OF_STOCK`（既有） | 結帳缺貨，由 `ordering` 回應。`details.items[]` 為 `skuId`、`requestedQty` | 調整購物車後重新結帳 |
 | `429 RATE_LIMITED`（既有） | 只用於結帳；後台調帳目前沒有限流 | 稍後 |
-| `503 SERVICE_UNAVAILABLE`（既有） | 等鎖逾時、資料庫或授權查詢故障 | 可，用同一把鍵 |
-| `500 INTERNAL_ERROR`（既有） | 未預期的錯誤，含庫存列的賣家與 `catalog` 不同 | 查明後再處理 |
+| `503 SERVICE_UNAVAILABLE`（既有，不排順序） | 等鎖逾時、資料庫或授權查詢故障（在哪一步故障就在哪一步回應） | 可，用同一把鍵 |
+| `500 INTERNAL_ERROR`（既有，不排順序） | 未預期的錯誤，含庫存列的賣家與 `catalog` 不同（在哪一步故障就在哪一步回應） | 查明後再處理 |
 
 * **不沿用 `422 IDEMPOTENCY_KEY_REUSED_WITH_DIFFERENT_PAYLOAD`**：那是 `mercato.md` 為結帳定的代碼與狀態，PRD 要求調帳回 `409`。同一個代碼不該對應兩種狀態，所以另立新碼，見[第十六節](#十六差異與已定事項)。
 * **不沿用 `OUT_OF_STOCK` 表示調帳不足**：它代表買家缺貨，會用在前台提示與缺貨統計，混用會誤導。
