@@ -9,6 +9,7 @@ info:
     僅接受通過 MFA 的 mercato-staff 員工 Token。P0 由 OPS_ADMIN、SUPER_ADMIN
     在 PLATFORM 範圍取得各操作的 x-required-permissions，依權限點授權。
     所有回應（含錯誤）均禁止快取。庫存查詢不加鎖，數量僅供顯示。
+    用戶端須容忍未知的 movementType、業務錯誤碼及欄位錯誤碼。
 
     錯誤依設計第八節優先序回第一個適用的狀態與代碼：
     400、401、403、404、409（鍵衝突、可售不足、總量超限）、503、500。
@@ -16,7 +17,7 @@ info:
 servers:
   - url: https://api.example.com
 tags:
-  - name: AdminInventory
+  - name: Admin Inventory
     description: 單倉庫存管理
 
 paths:
@@ -24,7 +25,7 @@ paths:
     parameters:
       - $ref: '#/components/parameters/CorrelationId'
     get:
-      tags: [AdminInventory]
+      tags: [Admin Inventory]
       operationId: listAdminStocks
       summary: 批次查詢庫存
       description: |
@@ -37,13 +38,14 @@ paths:
         - name: skuIds
           in: query
           required: true
-          description: 以逗號分隔 1 至 100 個 SKU ID。
+          description: |
+            以逗號分隔，合併重複 ID 後須有 1 至 100 個。缺漏、含空項（如 a,,b）、
+            任一 ID 格式不符或去重後超過 100 個均回 400。
           style: form
           explode: false
           schema:
             type: array
             minItems: 1
-            maxItems: 100
             items: {$ref: '#/components/schemas/SkuId'}
           example: [sku_01, sku_02, sku_01]
       responses:
@@ -70,7 +72,7 @@ paths:
       - $ref: '#/components/parameters/CorrelationId'
       - $ref: '#/components/parameters/SkuId'
     get:
-      tags: [AdminInventory]
+      tags: [Admin Inventory]
       operationId: getAdminStock
       summary: 查詢單一 SKU 庫存
       description: |
@@ -93,7 +95,6 @@ paths:
                 reservedQty: 2
                 totalQty: 49
                 updatedAt: '2026-12-30T08:00:00Z'
-        '400': {$ref: '#/components/responses/InvalidRequest'}
         '401': {$ref: '#/components/responses/Unauthenticated'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFound'}
@@ -105,7 +106,7 @@ paths:
       - $ref: '#/components/parameters/CorrelationId'
       - $ref: '#/components/parameters/SkuId'
     get:
-      tags: [AdminInventory]
+      tags: [Admin Inventory]
       operationId: listAdminStockMovements
       summary: 查詢唯讀異動流水帳
       description: |
@@ -162,11 +163,13 @@ paths:
       - $ref: '#/components/parameters/CorrelationId'
       - $ref: '#/components/parameters/SkuId'
     post:
-      tags: [AdminInventory]
+      tags: [Admin Inventory]
       operationId: adjustAdminStock
       summary: 以相對增減量調整可售庫存
       description: |
-        正數入庫、負數出庫，預留量不變。不接受 sellerId 或絕對數量。
+        正數入庫、負數出庫，預留量不變。只讀取 delta 與 reason，忽略其他欄位，
+        包含 sellerId 和絕對數量，不能直接覆寫庫存。
+        SKU 停售、商品下架或封存仍可調帳。skuId 格式合法時僅在 catalog 查無此 SKU 才回 404。
         可售不足不部分扣減。加總須避免溢位，超過 10,000,000 回 409，不能回 500。
         庫存、流水與審計日誌在同一交易提交或回滾。
 
@@ -241,13 +244,15 @@ components:
       in: path
       name: skuId
       required: true
+      description: 路徑中的 SKU ID 格式不符視為不存在，回 404 NOT_FOUND。
       schema: {$ref: '#/components/schemas/SkuId'}
       example: sku_01
 
   headers:
     NoStore:
       required: true
-      schema: {type: string, const: no-store}
+      description: 禁止快取。一定包含 no-store，可以另有其他指令。
+      schema: {type: string}
       example: no-store
     CorrelationId:
       description: 本次請求的追蹤 ID。
@@ -255,7 +260,7 @@ components:
 
   responses:
     InvalidRequest:
-      description: INVALID_REQUEST 參數、游標、鍵或調帳內容不合規則，修正後再送。
+      description: INVALID_REQUEST 查詢參數、游標、鍵或調帳內容不合規則，修正後再送。
       headers:
         Cache-Control: {$ref: '#/components/headers/NoStore'}
         X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
@@ -318,7 +323,7 @@ components:
                 correlationId: req_02
                 details: {}
     NotFound:
-      description: NOT_FOUND 商品目錄中沒有此 SKU。
+      description: NOT_FOUND 路徑 skuId 格式不符或商品目錄中沒有此 SKU。
       headers:
         Cache-Control: {$ref: '#/components/headers/NoStore'}
         X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
@@ -464,7 +469,9 @@ components:
       description: 十進位字串，避免 JavaScript 整數失真。
     Movement:
       type: object
-      description: 可售與預留各自滿足 Before + Delta = After。ADJUST 關聯調帳鍵，其他類型關聯結帳單。
+      description: |
+        可售與預留各自滿足 Before + Delta = After。ADJUST 關聯調帳鍵，其他類型關聯結帳單。
+        僅 V3 升級前的歷史流水可能因併發寫入順序使可售或預留的前後數量為負（設計 2.3）。
       required:
         - movementId
         - movementType
@@ -484,14 +491,16 @@ components:
         movementId: {$ref: '#/components/schemas/MovementId'}
         movementType:
           type: string
-          enum: [ADJUST, RESERVE, COMMIT, RELEASE, REACQUIRE, CANCEL_RESTOCK]
-          description: 依序為人工調帳、預留、確認扣減、釋放、寬限期重新扣回、取消回補。
+          examples: [ADJUST, RESERVE, COMMIT, RELEASE, REACQUIRE, CANCEL_RESTOCK]
+          description: |
+            ADJUST 人工調帳、RESERVE 預留、COMMIT 確認扣減、RELEASE 釋放、
+            REACQUIRE 寬限期重新扣回、CANCEL_RESTOCK 取消回補。用戶端須容忍未知類型。
         availableDelta: {type: integer}
-        availableBefore: {$ref: '#/components/schemas/Quantity'}
-        availableAfter: {$ref: '#/components/schemas/Quantity'}
+        availableBefore: {type: integer}
+        availableAfter: {type: integer}
         reservedDelta: {type: integer}
-        reservedBefore: {$ref: '#/components/schemas/Quantity'}
-        reservedAfter: {$ref: '#/components/schemas/Quantity'}
+        reservedBefore: {type: integer}
+        reservedAfter: {type: integer}
         checkoutId: {type: [string, 'null'], description: 人工調帳時為 null。}
         adjustmentId: {type: [string, 'null'], description: 非調帳時為 null。}
         reason: {type: [string, 'null'], maxLength: 500, description: 調帳原因必填。}
@@ -512,8 +521,10 @@ components:
     Reason:
       type: string
       minLength: 5
-      pattern: '^(?![\s\S]*[\u0000-\u001F\u007F-\u009F])\s*\S[\s\S]{3,498}\S\s*$'
-      description: 去除前後空白後須為 5 至 500 個 Unicode 字元，禁止控制字元，不截斷。原因永久保存，請勿填寫個資。
+      pattern: '^\s*\S[\s\S]{3,498}\S\s*$'
+      description: |
+        先去除前後空白（含 Tab、換行），再驗證為 5 至 500 個 Unicode 字元，
+        內容不得含控制字元，不符回 400，不截斷。原因永久保存，請勿填寫個資。
     AdjustmentRequest:
       type: object
       required: [delta, reason]
@@ -550,9 +561,37 @@ components:
         status: {type: integer, minimum: 400, maximum: 599}
         detail: {type: string}
         instance: {type: string, format: uri-reference}
-        code: {type: string}
+        code: {type: string, description: 用戶端須容忍未知錯誤碼。}
         correlationId: {type: string, maxLength: 128}
-        details: {type: object, additionalProperties: true}
+        details:
+          type: object
+          additionalProperties: true
+          properties:
+            errors:
+              type: array
+              description: 400 時可附欄位錯誤，無法確定欄位時省略。
+              items: {$ref: '#/components/schemas/FieldError'}
+    FieldError:
+      type: object
+      required: [field, code, reason]
+      examples:
+        - {field: delta, code: INVALID_VALUE, reason: 增減量不可為零。}
+        - {field: reason, code: TOO_SHORT, reason: 去除前後空白後至少須有 5 個字元。}
+        - {field: Idempotency-Key, code: REQUIRED, reason: 缺少必要標頭。}
+      properties:
+        field: {type: string, description: 欄位、查詢參數或標頭名稱，例如 delta、reason、Idempotency-Key。}
+        code:
+          type: string
+          description: |
+            用戶端須容忍未知值。已知代碼如下。
+
+            * REQUIRED 缺少必填欄位或清單為空
+            * TOO_SHORT 長度不足
+            * TOO_LONG 超過長度或數量上限
+            * INVALID_FORMAT 格式不符
+            * INVALID_VALUE 格式正確但值不合法，例如 delta 為零或超出範圍
+          examples: [REQUIRED, TOO_SHORT, TOO_LONG, INVALID_FORMAT, INVALID_VALUE]
+        reason: {type: string, description: 除錯說明，不含使用者輸入的內容。}
     Conflict:
       allOf:
         - $ref: '#/components/schemas/Problem'
@@ -570,7 +609,9 @@ components:
                   type: object
                   required: [availableQty]
                   properties:
-                    availableQty: {$ref: '#/components/schemas/Quantity'}
+                    availableQty:
+                      $ref: '#/components/schemas/Quantity'
+                      description: 拒絕當下的可售量，不含本次增減。
             - required: [code]
               properties:
                 code: {const: STOCK_LIMIT_EXCEEDED}
@@ -578,5 +619,7 @@ components:
                   type: object
                   required: [totalQty, limit]
                   properties:
-                    totalQty: {$ref: '#/components/schemas/Quantity'}
+                    totalQty:
+                      $ref: '#/components/schemas/Quantity'
+                      description: 拒絕當下的可售量與預留量總和，不含本次增減。
                     limit: {type: integer, const: 10000000}

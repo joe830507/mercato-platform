@@ -259,9 +259,12 @@ mercato-core/
 | 被限流 | `429 RATE_LIMITED`（請稍後再試） |
 | 商品無法購買（下架、草稿或不存在） | `409 ITEM_UNAVAILABLE`，列出全部無法購買的商品 |
 | 價格已變 | `409 PRICE_CHANGED`，列出全部變價商品與最新價格 |
-| 庫存不足 | `409 OUT_OF_STOCK`，列出這次結帳的全部缺貨商品 |
-| 同一個 `Idempotency-Key` 還在處理中 | `409 CHECKOUT_IN_PROGRESS`，稍後用同一個 key 重試 |
-| 同一個 `Idempotency-Key` 搭配不同內容 | `422 IDEMPOTENCY_KEY_REUSED_WITH_DIFFERENT_PAYLOAD` |
+| 人工調帳重用已成功的 `Idempotency-Key`，但 `skuId`、`delta` 或去除前後空白的 `reason` 不同 | `409 IDEMPOTENCY_KEY_CONFLICT` |
+| 人工調帳扣減後可售量會小於 0 | `409 INSUFFICIENT_STOCK`，`details.availableQty` 為拒絕當下的可售量，不含本次扣減 |
+| 人工調帳後可售量與預留量合計會超過 10,000,000 | `409 STOCK_LIMIT_EXCEEDED`，`details.totalQty` 為拒絕當下的總量，不含本次增量，`details.limit` 為 10,000,000 |
+| 結帳時庫存不足 | `409 OUT_OF_STOCK`，列出這次結帳的全部缺貨商品 |
+| 結帳時同一個 `Idempotency-Key` 還在處理中 | `409 CHECKOUT_IN_PROGRESS`，稍後用同一個 key 重試 |
+| 結帳時同一個 `Idempotency-Key` 搭配不同內容 | `422 IDEMPOTENCY_KEY_REUSED_WITH_DIFFERENT_PAYLOAD` |
 | 未預期的錯誤 | `500 INTERNAL_ERROR`，不透露內部細節 |
 | 沒有金鑰可驗證 token、授權查詢的資料庫故障，或開帳時 Keycloak 無法使用。搜尋時查詢庫存失敗，整個請求回 `503 SERVICE_UNAVAILABLE`，不可當成缺貨 | `503 SERVICE_UNAVAILABLE` |
 
