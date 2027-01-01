@@ -255,7 +255,7 @@ mercato-core/
 | 商品上架時沒有可售的規格 | `409 NO_ACTIVE_SKU` |
 | 商品上架時沒有主圖，或移除上架中商品的主圖 | `409 PRIMARY_IMAGE_REQUIRED` |
 | 停售上架中商品的最後一個可售規格 | `409 LAST_ACTIVE_SKU` |
-| 購物車累加後超過上限 | `409 CART_LIMIT_EXCEEDED` |
+| 購物車加入後超過種類或件數上限，或把已超過上限的數量再調高 | `409 CART_LIMIT_EXCEEDED`，`details.limitType` 分辨是種類（`DISTINCT_SKUS`）或件數（`QTY_PER_SKU`） |
 | 被限流 | `429 RATE_LIMITED`（請稍後再試） |
 | 商品無法購買（下架、草稿或不存在） | `409 ITEM_UNAVAILABLE`，列出全部無法購買的商品 |
 | 價格已變 | `409 PRICE_CHANGED`，列出全部變價商品與最新價格 |
@@ -266,7 +266,7 @@ mercato-core/
 | 結帳時同一個 `Idempotency-Key` 還在處理中 | `409 CHECKOUT_IN_PROGRESS`，稍後用同一個 key 重試 |
 | 結帳時同一個 `Idempotency-Key` 搭配不同內容 | `422 IDEMPOTENCY_KEY_REUSED_WITH_DIFFERENT_PAYLOAD` |
 | 未預期的錯誤 | `500 INTERNAL_ERROR`，不透露內部細節 |
-| 沒有金鑰可驗證 token、授權查詢的資料庫故障，或開帳時 Keycloak 無法使用。搜尋時查詢庫存失敗，整個請求回 `503 SERVICE_UNAVAILABLE`，不可當成缺貨 | `503 SERVICE_UNAVAILABLE` |
+| 沒有金鑰可驗證 token、授權查詢的資料庫故障，或開帳時 Keycloak 無法使用。搜尋時查詢庫存失敗，或購物車查詢商品、庫存失敗，整個請求回 `503 SERVICE_UNAVAILABLE`，不可當成缺貨或下架；購物車這時一定沒有寫入 | `503 SERVICE_UNAVAILABLE` |
 
 結帳 API 必須帶 `Idempotency-Key`，以及每項商品的 `expectedPriceMinor`。
 
@@ -296,7 +296,7 @@ mercato-core/
   "data": {
     "orderId": "ord_019403f08a1b70008123",
     "orderNo": "MC20261226000189",
-    "customerId": "cus_0193fa1122",
+    "customerId": "3f6c1b9e-5d0a-4c7e-9b32-8a1f0e6d2c47",
     "currency": "TWD",
     "totalAmountMinor": 128000,
     "items": [
@@ -319,6 +319,8 @@ mercato-core/
 * **排序／分區鍵**：訂單與付款事件統一使用 `checkoutId`，確保同一個 Topic 內、同一次結帳的事件有序（跨 Topic 不保證，見第八節）；其他事件使用各自的 `aggregateId`。搭配 `aggregateVersion` 防止舊事件覆蓋新狀態。
 
 * **金額欄位**：統一用整數最小貨幣單位 `*AmountMinor` ＋ `currency`，避免 JS/Python 浮點誤差。台幣依 ISO 4217 以「分」為單位：1 元＝`100`，P0 的金額必須是 `100` 的倍數。
+
+* **`customerId`**：下單買家的登入身分，也就是 Token 的 `sub`（等於 `iam` 的 `account_id`）。不另設顧客編號；購物車以它找到要扣減的購物車。
 
 * **時間欄位**：一律 UTC ISO-8601（尾綴 `Z`）。訂單事件的 `expiresAt` 就是 `payment_deadline_at`。
 
@@ -517,11 +519,12 @@ CREATE TABLE mercato_outbox.processed_events (
 **第 6 項：購物車**
 
 * 需要登入；一位買家一個購物車。訪客購物車延到 P1。
-* API：`GET /api/v1/cart` 查看、`POST /api/v1/cart/items` 加入、`PUT /api/v1/cart/items/{skuId}` 改數量、`DELETE /api/v1/cart/items/{skuId}` 移除。
+* API：`GET /api/v1/cart` 查看、`POST /api/v1/cart/items` 加入、`PUT /api/v1/cart/items/{skuId}` 改數量、`DELETE /api/v1/cart/items/{skuId}` 移除、`DELETE /api/v1/cart` 清空。兩個 `DELETE` 都回 `204`，不查商品與庫存；其餘回完整購物車。
 * 可加入、改數量、移除。「加入」逐次累加，重送也會累加；「改數量」以最後一次為準。併發操作不遺失更新。
-* 預設每種規格 1 至 99 件、最多 50 種規格，可設定。單次輸入的數量為 0 或超過上限回 `400 INVALID_REQUEST`；累加後超過件數或種類上限回 `409 CART_LIMIT_EXCEEDED`。兩者都不改變購物車。調低上限後，舊購物車保留，但不能再增加。
+* 預設每種規格 1 至 99 件、最多 50 種規格，可設定。單次輸入的數量為 0 或超過上限回 `400 INVALID_REQUEST`；累加後超過件數或種類上限回 `409 CART_LIMIT_EXCEEDED`。兩者都不改變購物車。
+* 調低上限後，舊購物車保留，兩種上限各管各的：種類已達或超過上限時，只是不能加入新的規格；某規格的件數已達或超過上限時，只是該規格不能再增加。改數量時，調低或維持原數量一律可以，即使仍超過新上限；已超過上限還要調高，回 `409 CART_LIMIT_EXCEEDED`。
 * 無法購買的商品不可加入；缺貨商品可加入並標示。
-* 查看購物車時顯示目前價格，並標示變價、庫存不足、已下架的商品。變價以最近一次加入時的價格為準，改數量與查看都不更新。不自動移除商品，也不自動改數量。
+* 查看購物車時顯示目前價格，並標示變價、缺貨、庫存不足、已下架的商品；只給警示，不顯示庫存數量。變價以最近一次加入時的價格為準，改數量與查看都不更新。不自動移除商品，也不自動改數量。
 * 購物車不鎖定價格，也不預留庫存。
 
 **第 7 項：結帳與訂單狀態**
