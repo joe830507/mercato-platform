@@ -615,7 +615,7 @@ List<StockLevel> findStocks(Collection<String> skuIds);
 | `401 UNAUTHENTICATED` | 沒登入或 Token 無效 | – |
 | `403 FORBIDDEN` | 員工 Token，或沒有權限點 | – |
 | `403 ACCOUNT_NOT_ACTIVE` | 買家帳號不是 `ACTIVE` | – |
-| `400 INVALID_REQUEST` | `skuId` 或 `quantity` 不合規則；單次數量超過上限（見 [3.3](#33-上限)） | – |
+| `400 INVALID_REQUEST` | `skuId` 或 `quantity` 不合規則；單次數量超過上限（見 [3.3](#33-上限)） | 單次數量超過上限時，`POST` 與 `PUT` 固定回 `errors` 一筆：`field: quantity`、`code: LIMIT_EXCEEDED`。其他格式錯誤不用這個 code |
 | `404 NOT_FOUND` | `PUT` 的 SKU 不在本人車內 | – |
 | `409 ITEM_UNAVAILABLE` | 加入不可購買或不存在的 SKU | `items: [{ skuId }]` |
 | `409 CART_LIMIT_EXCEEDED` | 超過種類或件數上限 | 見下方 |

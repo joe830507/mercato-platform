@@ -76,7 +76,8 @@ paths:
       summary: 加入品項或累加數量
       description: |
         每次重送都會再加入一次。新項記錄最新價，已有品項累加並刷新基準金額、幣別與版本，
-        並行寫入時不以較舊版本覆蓋新價。單次數量超過 limits.maxQtyPerSku 回 400。
+        並行寫入時不以較舊版本覆蓋新價。單次數量超過 limits.maxQtyPerSku 回 400，
+        details.errors 固定一筆 quantity、LIMIT_EXCEEDED。
         SKU 不存在、停售，或商品為草稿、下架、封存，先回 409 ITEM_UNAVAILABLE。
         商品可售但暫時缺貨或庫存不足仍可加入，立即帶 OUT_OF_STOCK 或 INSUFFICIENT_STOCK。
         新增 SKU 時種類已達上限，或既有 SKU 累加後超過件數上限，回 409 CART_LIMIT_EXCEEDED。
@@ -125,6 +126,7 @@ paths:
         其後才檢查件數上限，不受種類上限影響。維持或減少一律允許，增加至上限也允許。
         調高到超過上限時，原數量未超限回 400，原已超限回 409 CART_LIMIT_EXCEEDED。
         例如上限降為 20，原有 60 件可改為 40 或維持 60，改為 61 回 409，原有 20 改為 21 回 400。
+        因數量超過上限回的 400，details.errors 固定一筆 quantity、LIMIT_EXCEEDED。
       security: [{buyerBearer: []}]
       x-required-permissions: ['cart:own:manage']
       x-implementation-status: planned
@@ -212,7 +214,9 @@ components:
         Cache-Control: {$ref: '#/components/headers/NoStore'}
         X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
     InvalidRequest:
-      description: skuId 或 quantity 不合規則。
+      description: |
+        skuId 或 quantity 不合規則。POST 與 PUT 單次數量超過上限時，details.errors 固定一筆，
+        field 為 quantity、code 為 LIMIT_EXCEEDED；其他格式錯誤不使用此 code。
       headers:
         Cache-Control: {$ref: '#/components/headers/NoStore'}
         X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
@@ -221,6 +225,7 @@ components:
           schema: {$ref: '#/components/schemas/Problem'}
           examples:
             INVALID_REQUEST: {$ref: '#/components/examples/INVALID_REQUEST'}
+            QuantityOverLimit: {$ref: '#/components/examples/QuantityOverLimit'}
     Unauthenticated:
       description: 未登入或 Token 無效、過期。
       headers:
@@ -421,14 +426,14 @@ components:
           properties:
             errors:
               type: array
-              description: 400 可附欄位錯誤，無法確定欄位時省略。
+              description: 400 可附欄位錯誤，無法確定欄位時省略。單次數量超過上限時固定回一筆。
               items: {$ref: '#/components/schemas/FieldError'}
     FieldError:
       type: object
       required: [field, code, reason]
       properties:
         field: {type: string, examples: [skuId, quantity]}
-        code: {type: string, examples: [REQUIRED, TOO_SHORT, TOO_LONG, INVALID_FORMAT, INVALID_VALUE]}
+        code: {type: string, examples: [REQUIRED, TOO_SHORT, TOO_LONG, INVALID_FORMAT, INVALID_VALUE, LIMIT_EXCEEDED]}
         reason: {type: string, description: 不含使用者輸入內容的除錯說明。}
 
     AddConflict:
@@ -586,6 +591,18 @@ components:
         details:
           errors:
             - {field: skuId, code: INVALID_FORMAT, reason: SKU 識別碼格式不符。}
+    QuantityOverLimit:
+      summary: POST 或 PUT 單次數量超過上限
+      value:
+        type: https://mercato.dev/problems/invalid-request
+        title: Bad Request
+        status: 400
+        detail: quantity 超過上限。
+        code: INVALID_REQUEST
+        correlationId: req_01
+        details:
+          errors:
+            - {field: quantity, code: LIMIT_EXCEEDED, reason: 數量超過單一 SKU 上限。}
     UNAUTHENTICATED:
       value:
         type: https://mercato.dev/problems/unauthenticated
