@@ -1,21 +1,23 @@
 # 庫存管理（Inventory）需求追蹤矩陣
 
-本表逐條對應 [PRD／SRS §一、三、四及 §7.1](prd-srs.md)（含 §1.3 補註）與[驗收測試計畫](qa-test-plan.md)。計畫基準為遠端 `main` 的 `ad279e8`，9 條功能需求（`INV-FR-001`～`009`）與 5 條非功能需求（`INV-NFR-001`～`005`）均已配置對應測試案例。
+本表逐條對應 [PRD／SRS §一、三、四及 §7.1](prd-srs.md)（含 §1.3 補註）與[驗收測試計畫](qa-test-plan.md)。計畫基準為遠端 `main` 的 `ab559e9`，9 條功能需求（`INV-FR-001`～`009`）與 5 條非功能需求（`INV-NFR-001`～`005`）均已配置對應測試案例。
 
 ## 執行狀態總覽（目前為規劃中／尚未實測）
 
-> 所有案例目前均為**規劃中（待實測）**。實測將待後端 B1～B6、後續模組（`ordering`／`payment`）、P0b 壓測與前端 SPA 交付後分階段執行並更新本表。
+> 所有案例目前均為**規劃中（待實測）**。實測將待後端 B1～B6、DevOps 告警規則、後續模組（`ordering`／`payment`）、P0b 壓測與前端 SPA 交付後分階段執行並更新本表。
 
 | 案例 | 目前狀態 | 適用範圍與需待後續模組驗證之項目 |
 | --- | --- | --- |
-| INV-QA-01、02、05、09～15、17～19 | 待實測（P0a 模組 B1～B6） | 本模組單倉帳本、後台 4 支 API、狀態機與取消回補亂序、3s 鎖逾時、V2→V3 升級與歷史負數回填、雙 Trigger、Delta 調帳冪等／邊界／10M 上限、回補超限與 `replay`、RBAC 與審計白名單、模組邊界與 RFC 9457、LGTM 指標與 6 條試跑告警。 |
+| INV-QA-01、02、05、09～15、17、18 | 待實測（P0a 模組 B1～B6） | 本模組單倉帳本、後台 4 支 API、狀態機與取消回補亂序、3s 鎖逾時與 10s 整筆上限、V2→V3 升級與歷史負數回填、雙 Trigger、Delta 調帳冪等／邊界／10M 上限、回補超限與 `replay`、RBAC 與審計白名單、模組邊界與 RFC 9457 錯誤優先序。 |
+| INV-QA-19（模組內指標與日誌／Trace） | 待實測（P0a 模組 B5） | 全部庫存指標初始歸零、交易提交後遞增、重送不計、低基數標籤、逾期快取／NaN 降級、獨立 DB 帳實不符指標與 `correlationId`/`traceparent` 關聯。 |
+| INV-QA-19（Grafana 6 條試跑告警） | 待實測（需待 DevOps 建置庫存告警規則） | **需待 Dennis 建好 Grafana 庫存告警規則後**才能以真實服務＋期限已過資料＋真實等待實測 6 條試跑告警之觸發與恢復。 |
 | INV-QA-03、04、08、16 | 待實測（部分需待 `ordering`） | 模組介面層（`reserve` 全部缺貨清單、重複 SKU、1–99 件、1,000 搶 1、100 輪反序鎖、停售後既有預留 `commit`/`release`）可於 B2～B3 實測；**需待 `ordering` 結帳 API 交付**才能端到端驗證：加購物車不預留、50 種 SKU 上限、`409 OUT_OF_STOCK` HTTP 回應不洩漏剩餘量、關閉限流之 1,000 併發 HTTP 搶購、以及已停售／下架 SKU 禁止建立新預留（`409 ITEM_UNAVAILABLE`）。 |
-| INV-QA-06、07 | 待實測（部分需待 `ordering`／`payment`） | `inventory` 側之 `reacquire` 狀態轉換與 `CheckoutOrderLookup` 替身孤兒掃描可於 B3／B6 實測；**需待 `ordering` 逾時排程、正式 `CheckoutOrderLookup` 實作與 `payment` 退款補償交付**才能端到端驗證：15 分鐘逾時與付款併發仲裁、寬限期缺貨自動退款、以及開啟 `orphan-scan.enabled=true` 之情境 B。 |
-| INV-QA-20 | 未到階段（P0b／P1／P2） | **需待後台 React SPA、P0b 壓測環境與 P1／P2 模組交付**：後台兩段載入與調帳防呆 UI、k6 熱點與 200 RPS 壓測、安全庫存低庫存提醒、多倉、賣家自助調帳、以及流水帳時間分區與 `DETACH PARTITION` 歸檔。 |
+| INV-QA-06、07 | 待實測（部分需待 `ordering`／`payment`） | `inventory` 側之 `reacquire` 狀態轉換與 `CheckoutOrderLookup` 替身孤兒掃描（含雙門檻分開測與 101 筆翻頁）可於 B3／B6 實測；**需待 `ordering` 逾時排程、正式 `CheckoutOrderLookup` 實作與 `payment` 退款補償交付**才能端到端驗證：15 分鐘逾時與付款併發仲裁、寬限期缺貨自動退款、以及開啟 `orphan-scan.enabled=true` 之情境 B。 |
+| INV-QA-20 | 未到階段（P0b／P1／P2） | **需待後台 React SPA（依 [ui-spec.md](ui-spec.md)）、P0b 壓測環境與 P1／P2 模組交付**：後台 `INV-UI-A01`～`A04` 選商品→商品詳情取 SKU→批次查庫存、網址商品核對、調帳結果未確認與沿用原鍵、k6 熱點與 200 RPS 壓測、安全庫存低庫存提醒、多倉、賣家自助調帳、以及流水帳時間分區與 `DETACH PARTITION` 歸檔。 |
 
 ## 需求對照
 
-來源欄的「設計」指[庫存系統分析與設計](../design/inventory.md)，「API」指[後台 OpenAPI](../api/inventory-openapi.yaml)，「平台」指[mercato.md](../mercato.md)，「ADR-0003」指[條件更新 ADR](../adr/ADR-0003-postgresql-conditional-update-for-inventory.md)，「ADR-0005」指[仲裁與狀態機 ADR](../adr/ADR-0005-payment-expiry-cancel-arbitration-and-inventory-fsm.md)，「ADR-0014」指[流水帳 ADR](../adr/ADR-0014-append-only-stock-ledger-as-adjustment-idempotency-record.md)。每列另以同編號的 PRD 條文為依據。
+來源欄的「設計」指[庫存系統分析與設計](../design/inventory.md)，「API」指[後台 OpenAPI](../api/inventory-openapi.yaml)，「UI」指[後台畫面規格](ui-spec.md)，「平台」指[mercato.md](../mercato.md)，「ADR-0003」指[條件更新 ADR](../adr/ADR-0003-postgresql-conditional-update-for-inventory.md)，「ADR-0005」指[仲裁與狀態機 ADR](../adr/ADR-0005-payment-expiry-cancel-arbitration-and-inventory-fsm.md)，「ADR-0014」指[流水帳 ADR](../adr/ADR-0014-append-only-stock-ledger-as-adjustment-idempotency-record.md)。每列另以同編號的 PRD 條文為依據。
 
 | 需求 | 驗收子條件 | 案例 | 補充來源 | 後續模組／階段依賴 |
 | --- | --- | --- | --- | --- |
@@ -31,5 +33,5 @@
 | `INV-NFR-001` | `mercato_inventory` Schema 嚴格隔離、禁止跨 Schema JOIN／FK／View；無模組循環依賴（`CheckoutOrderLookup` 由 `inventory.api` 定義）；`arch-tests/`（ArchUnit＋Spring Modulith）於 CI 自動守門。 | [INV-QA-02](qa-test-plan.md#inv-qa-02)、[INV-QA-07](qa-test-plan.md#inv-qa-07)、[INV-QA-18](qa-test-plan.md#inv-qa-18) | 設計 §1.2、7.1；平台 §一、六 | —（B4／B6 合併時即由 CI 把關） |
 | `INV-NFR-002` | PostgreSQL 單語句條件式原子更新防超賣；1,000 執行緒搶最後 1 件連 5 輪零超賣零 `5xx`；昇冪排序零死鎖；先鎖列保流水連續；`SET LOCAL lock_timeout = '3s'`、`statement_timeout = '5s'`、外層交易 10 秒上限與等鎖 `503`／消費端重試。 | [INV-QA-03](qa-test-plan.md#inv-qa-03)、[INV-QA-05](qa-test-plan.md#inv-qa-05)、[INV-QA-06](qa-test-plan.md#inv-qa-06)、[INV-QA-08](qa-test-plan.md#inv-qa-08)、[INV-QA-09](qa-test-plan.md#inv-qa-09)、[INV-QA-20](qa-test-plan.md#inv-qa-20) | 設計 §5.3、十五；ADR-0003；平台 §十 | `ordering`（1,000 併發 HTTP 搶購）；P0b k6 壓測 |
 | `INV-NFR-003` | 流水帳雙 Trigger 防 `UPDATE`/`DELETE`/`TRUNCATE`（含 `CASCADE`）；DB `CHECK` 強制非負、`available + reserved <= 10,000,000`（轉 `BIGINT`）與流水前後平衡；V2→V3 自帶對帳回滾；§十一兩句帳實核對 SQL（每案必檢＋每日排程）皆為 0 列。 | [INV-QA-01](qa-test-plan.md#inv-qa-01)、[INV-QA-10](qa-test-plan.md#inv-qa-10)、[INV-QA-11](qa-test-plan.md#inv-qa-11)、[INV-QA-12](qa-test-plan.md#inv-qa-12)、[INV-QA-14](qa-test-plan.md#inv-qa-14) | 設計 §2.2–2.4、十一；ADR-0014 | 正式環境上線前拆分 DB Role 並 `REVOKE` |
-| `INV-NFR-004` | 全部 HTTP 錯誤採 RFC 9457 `application/problem+json`、附 `code`、`correlationId` 與 `Cache-Control: no-store`；錯誤優先序與 `mercato.md` §六一致（含三個新 409 錯誤碼：`IDEMPOTENCY_KEY_CONFLICT`、`INSUFFICIENT_STOCK`、`STOCK_LIMIT_EXCEEDED`，且後台 4 支 API 不混用 `OUT_OF_STOCK`/`429`/`422`）。 | [INV-QA-02](qa-test-plan.md#inv-qa-02)、[INV-QA-03](qa-test-plan.md#inv-qa-03)、[INV-QA-04](qa-test-plan.md#inv-qa-04)、[INV-QA-09](qa-test-plan.md#inv-qa-09)、[INV-QA-10](qa-test-plan.md#inv-qa-10)、[INV-QA-13](qa-test-plan.md#inv-qa-13)、[INV-QA-14](qa-test-plan.md#inv-qa-14)、[INV-QA-17](qa-test-plan.md#inv-qa-17)、[INV-QA-18](qa-test-plan.md#inv-qa-18) | 設計 §八；API `components.responses`；平台 §六 | `ordering`（結帳 `409 OUT_OF_STOCK`、`422`、`429`） |
+| `INV-NFR-004` | 全部 HTTP 錯誤採 RFC 9457 `application/problem+json`、附 `code`、`correlationId` 與 `Cache-Control: no-store`；錯誤優先序 `401 → 403 → 400 → 404 → 409`（`503`/`500` 不排順序；缺標頭／壞 JSON 併缺權限時不斷言先後），與 `mercato.md` §六一致（含三個新 409 錯誤碼：`IDEMPOTENCY_KEY_CONFLICT`、`INSUFFICIENT_STOCK`、`STOCK_LIMIT_EXCEEDED`，後台 4 支 API 不混用 `OUT_OF_STOCK`/`429`/`422`）。 | [INV-QA-02](qa-test-plan.md#inv-qa-02)、[INV-QA-03](qa-test-plan.md#inv-qa-03)、[INV-QA-04](qa-test-plan.md#inv-qa-04)、[INV-QA-09](qa-test-plan.md#inv-qa-09)、[INV-QA-10](qa-test-plan.md#inv-qa-10)、[INV-QA-13](qa-test-plan.md#inv-qa-13)、[INV-QA-14](qa-test-plan.md#inv-qa-14)、[INV-QA-17](qa-test-plan.md#inv-qa-17)、[INV-QA-18](qa-test-plan.md#inv-qa-18) | 設計 §八；API `components.responses`；UI §2.2；平台 §六 | `ordering`（結帳 `409 OUT_OF_STOCK`、`422`、`429`） |
 | `INV-NFR-005` | 接入 OTel／Grafana LGTM、低基數標籤、日誌／Trace 以 `correlationId`/`traceparent`/`checkoutId`/`skuId` 串聯；驗證全部庫存指標與 6 條試跑告警（單次 `\|delta\| >= 1,000`、5 分鐘 > 20 次、最舊逾期 > 300 秒持續 5 分鐘、仲裁拒絕、指令失敗、帳實不符／> 26 小時未核對）；安全庫存低庫存提醒留 P1／P2。 | [INV-QA-07](qa-test-plan.md#inv-qa-07)、[INV-QA-09](qa-test-plan.md#inv-qa-09)、[INV-QA-11](qa-test-plan.md#inv-qa-11)、[INV-QA-15](qa-test-plan.md#inv-qa-15)、[INV-QA-19](qa-test-plan.md#inv-qa-19)、[INV-QA-20](qa-test-plan.md#inv-qa-20) | 設計 §十；PRD §四告警表 | DevOps 建置 Grafana 庫存告警規則；P1／P2 低庫存補貨提醒 |

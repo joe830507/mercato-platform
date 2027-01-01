@@ -1,13 +1,13 @@
 # 庫存管理（Inventory）驗收測試計畫
 
 > **目前狀態：規劃中／尚未實測。**
-> 本計畫基準為遠端 `main` 的 `ad279e8`（含 PRD v1.0、設計文件與後台 OpenAPI v0.1.0）。需求對應與待驗範圍見[需求追蹤矩陣](qa-rtm.md)。主幹既有之原型整合測試與設計中的 PostgreSQL 18.7 SQL 實測僅供回歸範圍參考，不能代替後端 B1～B6 交付版與跨模組整合之正式驗收實測。
+> 本計畫基準為遠端 `main` 的 `ab559e9`（含 PRD v1.0、設計文件、後台 OpenAPI v0.1.0 與後台畫面規格 `ui-spec.md`）。需求對應與待驗範圍見[需求追蹤矩陣](qa-rtm.md)。主幹既有之原型整合測試與設計中的 PostgreSQL 18.7 SQL 實測僅供回歸範圍參考，不能代替後端 B1～B6 交付版與跨模組整合之正式驗收實測。
 
 ## 執行與紀錄
 
 | 階段 | 環境與資料 | 執行與門檻 |
 | --- | --- | --- |
-| 文件核對 | 對照 [PRD §一、三、四、七](prd-srs.md)（含 §1.3 補註）、[設計 §三～十一、十四～十七](../design/inventory.md)、[OpenAPI](../api/inventory-openapi.yaml)、[mercato.md §六、十、十一](../mercato.md)、[ADR-0003](../adr/ADR-0003-postgresql-conditional-update-for-inventory.md)、[ADR-0005](../adr/ADR-0005-payment-expiry-cancel-arbitration-and-inventory-fsm.md)、[ADR-0014](../adr/ADR-0014-append-only-stock-ledger-as-adjustment-idempotency-record.md) | 核對 9 條 FR、5 條 NFR 及其子條件，確認每個案例可回查來源；設計與 PRD 差異列於末節。 |
+| 文件核對 | 對照 [PRD §一、三、四、七](prd-srs.md)（含 §1.3 補註）、[設計 §三～十一、十四～十七](../design/inventory.md)、[OpenAPI](../api/inventory-openapi.yaml)、[後台 UI 規格](ui-spec.md)、[mercato.md §六、十、十一](../mercato.md)、[ADR-0003](../adr/ADR-0003-postgresql-conditional-update-for-inventory.md)、[ADR-0005](../adr/ADR-0005-payment-expiry-cancel-arbitration-and-inventory-fsm.md)、[ADR-0014](../adr/ADR-0014-append-only-stock-ledger-as-adjustment-idempotency-record.md) | 核對 9 條 FR、5 條 NFR 及其子條件，確認每個案例可回查來源；設計與 PRD 差異列於末節。 |
 | P0a 模組與 DB 整合（B1～B6） | 隔離的 PostgreSQL 18.7（Testcontainers）、正式 Flyway（含 V2→V3 升級驗證）、候選版 `inventory`／`iam`／`catalog` 模組、Outbox／Inbox 與 4 個併發 Relay、兩條以上獨立 DB 連線、可注入 `Clock`、`CheckoutOrderLookup` 替身、不同權限與狀態測試帳號。 | 執行 INV-QA-01～19 的當期模組與後台 API 部分；單靠 mock 無法驗收鎖序、Trigger、V3 回填與交易一致性。硬性預期逐項符合，失敗附缺陷與重驗證據。 |
 | P0a 跨模組端到端（待 `ordering`／`payment`） | 接入 `ordering`（結帳、50 品項上限、15 分鐘逾時排程、正式 `CheckoutOrderLookup`）與 `payment`（退款補償）之整合環境。 | 補驗 INV-QA-03／04／06／07／08／16 中需由 `ordering`／`payment` 端到端串接之子條件（`409 OUT_OF_STOCK` HTTP、停售禁止新預留、寬限期失敗退款、正式孤兒掃描啟用）。 |
 | P0b 壓測與故障演練 | 固定硬體規格、k6 壓測腳本、PostgreSQL＋LGTM 全套觀測堆疊。 | 補驗 INV-QA-20 的 1,000 併發熱點搶購 HTTP 壓測與結帳 200 RPS 基準。 |
@@ -18,7 +18,7 @@
 1. **強制不變量與帳實核對**：每個整合測試案例結束後，須自動檢核不變量 **I1～I3**（`available_qty >= 0`、`reserved_qty >= 0`、`available_qty + reserved_qty <= 10,000,000`），以及[設計 §十一](../design/inventory.md#十一帳實核對)的兩句核對 SQL（庫存與流水加總及 `HELD` 明細三者相符；每筆流水「前」接得上前一筆「後」），結果皆須為 0 列。
 2. **不清空流水表**：`stock_movement` 具 append-only Trigger 保護，測試不可清空流水表；每個案例使用獨立新 SKU 隔離資料。
 3. **併發斷言原則**：所有併發競態案例僅斷言不變量、單一勝出與合法最終狀態，不綁定哪一方必須勝出。
-4. **時間控制與條件等待**：所有時間相關測試（15 分鐘付款期限、30 分鐘寬限期、45 分鐘孤兒掃描門檻、30 秒積壓快取等）**一律使用可注入的 `Clock`** 推進時間，非同步事件與指標收斂使用 **Awaitility** 條件等待，**嚴禁使用 `Thread.sleep`** 避免偶發失敗。
+4. **時間控制與條件等待**：程式內的整合測試（15 分鐘付款期限、30 分鐘寬限期、45 分鐘孤兒掃描門檻等）**一律使用可注入的 `Clock`** 推進時間，非同步事件收斂使用 **Awaitility** 條件等待，**嚴禁使用 `Thread.sleep`** 避免偶發失敗。**適用例外**：接 Grafana LGTM 之告警驗證（INV-QA-19）為實際執行的服務，且 Grafana 的「持續 5 分鐘」條件依真實時間計算，不適用程式內可注入 `Clock`，改以期限已過的測試資料搭配真實等待驗證。
 5. **執行紀錄**：每次實測記錄案例 ID、commit SHA、環境版本、測試資料識別、操作者、UTC 時間、步驟、實際值、證據位置與通過／失敗／受阻判定，並以同一 `correlationId` 串聯 HTTP、DB、流水帳、審計與 LGTM 日誌／Trace。
 
 ### 預留狀態機與仲裁對齊圖
@@ -95,9 +95,12 @@ stateDiagram-v2
 
 ### INV-QA-07 孤兒預留掃描與 `CheckoutOrderLookup` 安全護欄
 
-- **前提與步驟**　使用可注入 `Clock` 建立 `HELD` 預留，精準測試門檻前後 1 毫秒（建立時間超過 45 分鐘且超過 `payment_deadline_at` 30 分鐘才符合）。以 `CheckoutOrderLookup` 替身覆蓋全部 6 種 `CheckoutOrderState`（`PAID`、`CANCELLING`、`CANCELLED`、`EXPIRED`、`NOT_FOUND`、`PENDING_PAYMENT`）、查詢拋出例外、以及回傳 Map 刻意漏列某 `checkoutId`。另測：(1) 查完訂單到執行釋放之間該預留已被 `reacquire` 轉 `COMMITTED`、(2) 批次中單筆失敗、(3) 多實例同時掃描、(4) 設定 `mercato.inventory.orphan-scan.enabled=true` 但無 `CheckoutOrderLookup` Bean 時啟動應用。待 `ordering` 實作正式 `CheckoutOrderLookup` 後補驗情境 B。
-- **預期**　未滿 45 分鐘或未超期限 30 分鐘者不被掃描；跨過門檻後：`PAID` 執行 `commit`、`CANCELLING`/`CANCELLED` 執行 `cancelRestock`、`EXPIRED`/`NOT_FOUND` 執行 `release`、`PENDING_PAYMENT` 跳過並記告警與遞增 `skipped_pending`。查詢拋例外或 Map 漏列均視為失敗並跳過（寫 `WARN`、遞增 `lookup_failed`），**絕不當成 `NOT_FOUND` 誤放庫存**。中途已轉 `COMMITTED` 時 `release` 成為 No-Op；單筆失敗不影響後續筆；多實例只生效一次；開啟開關卻缺實作時應用啟動失敗。
-- **可查證據**　`Clock` 邊界（±1 ms）紀錄、6 狀態與失敗注入矩陣、啟動失敗日誌、指標 `mercato_inventory_orphan_scan_total`。
+- **前提與步驟**　使用可注入 `Clock` 建立 `HELD` 預留，分開驗證兩個門檻（避免預設 15 分鐘期限讓「建立滿 45 分鐘」與「超過期限 30 分鐘」落於同一時間點而漏測其一）：
+  1. **雙條件分開驗證**：(a) 建立滿 45 分鐘但尚未超過 `payment_deadline_at` 30 分鐘（例：`payment_deadline_at = created_at + 20m`，於建立後 46 分鐘掃描）；(b) 已超過 `payment_deadline_at` 30 分鐘但建立未滿 45 分鐘（例：`payment_deadline_at = created_at + 5m`，於建立後 40 分鐘掃描）；(c) 兩個條件皆成立之門檻前後 1 毫秒。
+  2. **狀態與查詢異常**：以 `CheckoutOrderLookup` 替身覆蓋全部 6 種 `CheckoutOrderState`（`PAID`、`CANCELLING`、`CANCELLED`、`EXPIRED`、`NOT_FOUND`、`PENDING_PAYMENT`）、查詢拋出例外、以及回傳 Map 刻意漏列某 `checkoutId`。
+  3. **翻頁跳過、併發與啟動防護**：建立逾 100 筆符合掃描條件的 `HELD` 預留，讓前 100 筆全數被跳過（如 `PENDING_PAYMENT` 或查詢漏列），第 101 筆為 `EXPIRED`／`NOT_FOUND`；另測查完訂單到執行釋放間該預留已被 `reacquire` 轉 `COMMITTED`、批次中單筆失敗、多實例同時掃描，以及設定 `mercato.inventory.orphan-scan.enabled=true` 但無 `CheckoutOrderLookup` Bean 時啟動應用。待 `ordering` 實作正式 `CheckoutOrderLookup` 後補驗情境 B。
+- **預期**　僅單一條件成立（(a) 或 (b)）或任一條件差 1 毫秒者皆不被掃描；雙條件皆成立後：`PAID` 執行 `commit`、`CANCELLING`/`CANCELLED` 執行 `cancelRestock`、`EXPIRED`/`NOT_FOUND` 執行 `release`、`PENDING_PAYMENT` 跳過並記告警與遞增 `skipped_pending`。查詢拋例外或 Map 漏列均視為失敗並跳過（寫 `WARN`、遞增 `lookup_failed`），**絕不當成 `NOT_FOUND` 誤放庫存**。前 100 筆全被跳過時，以 `(payment_deadline_at, checkout_id)` 翻頁後**第 101 筆仍正常處理**不被擋住。中途已轉 `COMMITTED` 時 `release` 成為 No-Op；單筆失敗不影響後續筆；多實例只生效一次；開啟開關卻缺實作時應用啟動失敗。
+- **可查證據**　兩組單條件與 ±1 ms 門檻紀錄、6 狀態與失敗注入矩陣、101 筆翻頁處理紀錄、啟動失敗日誌、指標 `mercato_inventory_orphan_scan_total`。
 
 <a id="inv-qa-08"></a>
 
@@ -109,11 +112,11 @@ stateDiagram-v2
 
 <a id="inv-qa-09"></a>
 
-### INV-QA-09 交易鎖逾時（3s `lock_timeout`）與故障降級
+### INV-QA-09 交易鎖逾時（3s `lock_timeout`、10s 整筆上限）與故障降級
 
-- **前提與步驟**　以獨立 DB 連線對目標 SKU 執行 `SELECT ... FOR UPDATE` 持鎖不釋放，分別發起：(1) 後台人工調帳 API、(2) Outbox 庫存指令消費（`commit`／`release`），以 Awaitility 等待消費端重試並在釋放鎖後觀察恢復。另模擬 DB／授權查詢中斷，以及刻意讓 `stock.seller_id` 與 `catalog` 該 SKU 的 `seller_id` 不一致後呼叫調帳。
-- **預期**　庫存寫入交易開頭設定 `SET LOCAL lock_timeout = '3s'` 與 `statement_timeout = '5s'`、外層交易上限 10 秒。調帳等鎖超過 3 秒回 `503 SERVICE_UNAVAILABLE`、零資料變更、遞增 `mercato_inventory_lock_timeouts_total{operation="adjust"}`，且釋放鎖後以**原 `Idempotency-Key`** 重試可成功。消費端等鎖逾時由 Relay 自動重試，鎖釋放後收斂成功。DB 或授權故障回 `503 SERVICE_UNAVAILABLE`。賣家不一致時回滾、記 `ERROR` 日誌並回 `500 INTERNAL_ERROR`。
-- **可查證據**　雙連線持鎖與逾時耗時、HTTP 503／500 回應、Relay 重試日誌與指標、重試成功快照。
+- **前提與步驟**　(1) 以獨立 DB 連線對目標 SKU 執行 `SELECT ... FOR UPDATE` 持鎖不釋放，分別發起：**`reserve` 預留**、後台人工調帳 API、以及 Outbox 庫存指令消費（`commit`／`release`），以 Awaitility 等待消費端重試並在釋放鎖後觀察恢復。(2) **外層交易 10 秒上限驗證**：準備 5 個 SKU 的多品項 `reserve`，由其他連線依序分別持有各 SKU 的 `stock` 列鎖約 2.5 秒後釋放（每筆等鎖皆低於單句 3 秒 `lock_timeout`，但多 SKU 累計等鎖超過 10 秒）。(3) 模擬 DB／授權查詢中斷，以及刻意讓 `stock.seller_id` 與 `catalog` 該 SKU 的 `seller_id` 不一致後呼叫調帳。
+- **預期**　庫存寫入交易開頭設定 `SET LOCAL lock_timeout = '3s'` 與 `statement_timeout = '5s'`、外層交易上限 10 秒。`reserve` 等鎖超過 3 秒失敗並回滾、遞增 `mercato_inventory_lock_timeouts_total{operation="reserve"}`；調帳等鎖超過 3 秒回 `503 SERVICE_UNAVAILABLE`、零資料變更、遞增 `operation="adjust"`，且釋放鎖後以**原 `Idempotency-Key`** 重試可成功；消費端等鎖逾時遞增 `operation="command"` 並由 Relay 自動重試，鎖釋放後收斂成功。多 SKU 累計等鎖超過 10 秒時外層交易中止並整筆回滾，零部分預留。DB 或授權故障回 `503 SERVICE_UNAVAILABLE`。賣家不一致時回滾、記 `ERROR` 日誌並回 `500 INTERNAL_ERROR`。
+- **可查證據**　三種操作（`reserve`/`adjust`/`command`）等鎖逾時耗時與指標、多 SKU 累計超 10 秒回滾紀錄、HTTP 503／500 回應、重試成功快照。
 
 <a id="inv-qa-10"></a>
 
@@ -127,8 +130,8 @@ stateDiagram-v2
 
 ### INV-QA-11 V2 升 V3 Migration、歷史負數流水回填與帳實核對
 
-- **前提與步驟**　在真實 PostgreSQL 18.7 先套用 V1、V2，植入合法歷史資料：含既有 `HELD` 預留、調帳與系統流水，以及模擬升級前先寫流水後鎖列造成的**歷史負數前後數量流水**（中間值為負但最終加總與 `stock` 相符）；執行 `V3__harden_stock_ledger.sql` 並查詢 `GET /movements`。另建兩組異常資料庫（一組 `stock` 與流水加總不符、一組 `available_qty + reserved_qty > 10,000,000`）執行 V3。升級後執行[設計 §十一](../design/inventory.md#十一帳實核對)兩句帳實核對 SQL 及應用內核對排程，並分別注入「手動改動 `stock`」與「斷鏈流水」驗證檢出能力。
-- **預期**　合法資料升 V3 成功：`HELD` 回填 `payment_deadline_at = created_at + 15m`；歷史調帳 `actor_id = 'UNKNOWN'`、其餘 `'SYSTEM'`；歷史負數前後數量成功回填（因不對前後數量加 `>= 0` CHECK）且 API 可正常回傳；`chk_stock_total`、`chk_stock_movement_balance`、`chk_stock_movement_reason` 與雙 Trigger 啟用（`tgenabled = 'O'`）。帳不平或超 10M 時 V3 整份回滾並停在 V2（不殘留新欄位）。正常資料兩句核對皆 0 列、指標 `mismatched_skus = 0`；注入不符時精準列出 `skuId`、記 `ERROR` 日誌並更新不符指標（不自動修正資料）。
+- **前提與步驟**　在真實 PostgreSQL 18.7 先套用 V1、V2，植入合法歷史資料：含既有 `HELD` 預留、調帳與系統流水，以及模擬升級前先寫流水後鎖列造成的**歷史負數前後數量流水**（中間值為負但最終加總與 `stock` 相符）；執行 `V3__harden_stock_ledger.sql` 並查詢 `GET /movements`。另於**獨立且用完即丟的資料庫**建置異常破壞情境：(1) `stock` 與流水加總不符或 `available_qty + reserved_qty > 10,000,000` 後執行 V3；(2) V3 升級完成後，透過獨立測試 DB 分別注入「手動改動 `stock`」與「插入斷鏈流水」並執行[設計 §十一](../design/inventory.md#十一帳實核對)兩句帳實核對 SQL 及應用內核對排程（**註：上述故意破壞情境使用獨立用完即丟資料庫，不適用共用規則 1「每案結束核對為 0 列」**）。
+- **預期**　合法資料升 V3 成功：`HELD` 回填 `payment_deadline_at = created_at + 15m`；歷史調帳 `actor_id = 'UNKNOWN'`、其餘 `'SYSTEM'`；歷史負數前後數量成功回填（因不對前後數量加 `>= 0` CHECK）且 API 可正常回傳；`chk_stock_total`、`chk_stock_movement_balance`、`chk_stock_movement_reason` 與雙 Trigger 啟用（`tgenabled = 'O'`）。帳不平或超 10M 時 V3 整份回滾並停在 V2（不殘留新欄位）。正常資料兩句核對皆 0 列、指標 `mismatched_skus = 0`；獨立 DB 注入不符時精準列出 `skuId`、記 `ERROR` 日誌並更新不符指標（不自動修正資料）。
 - **可查證據**　Flyway history、升級前後資料與歷史負數流水 API 回應、`pg_trigger` 查詢、回滾日誌、核對 SQL 與指標輸出。
 
 <a id="inv-qa-12"></a>
@@ -143,25 +146,25 @@ stateDiagram-v2
 
 ### INV-QA-13 人工調帳 `Idempotency-Key` 全域冪等與併發衝突
 
-- **前提與步驟**　測缺少 `Idempotency-Key` 或非法格式（超 64 字、含空白／符號）。成功調帳後，以同鍵重送：(1) 完全相同參數、(2) `reason` 僅多出前後空白／Tab／換行、(3) 換另一位具權限員工帳號送相同參數（且中間已被他人再次調帳改變當前庫存）、(4) 不同 `delta`、(5) 不同 `reason`、(6) 不同 `skuId`。另發起 40 個併發連線以同一把鍵，其中 20 筆調 SKU-A、20 筆調 SKU-B（SKU-B 原本無庫存列）。最後測因 `INSUFFICIENT_STOCK` 或 `STOCK_LIMIT_EXCEEDED` 遭拒後，先補貨／調降再用原鍵原內容重送。
-- **預期**　缺鍵或格式不符回 `400 INVALID_REQUEST`。同鍵同 `skuId`、同 `delta`、同 trim 後 `reason` 重送（含換操作者）一律回第一次的 `200` 與完全相同內容（含首次 `actorId`、當時 `availableBefore`/`availableAfter`、`occurredAt`），不重複異動、不重寫流水與審計。任一比對欄位不同回 `409 IDEMPOTENCY_KEY_CONFLICT`（非 `422`）。40 併發結果恰好 1 筆生效、19 筆重送原結果、20 筆 `409`，且落敗 SKU 不留下空的 `0/0` 庫存列。業務 `409`（不足／超限）拒絕不佔用鍵，排除條件後原內容可沿用同鍵成功。
-- **可查證據**　各重送回應逐欄比對、40 併發統計、SKU-B 庫存表列數、被拒後重試成功紀錄。
+- **前提與步驟**　測缺少 `Idempotency-Key` 或非法格式（超 64 字、含空白／符號）。成功調帳後，以同鍵重送：(1) 完全相同參數、(2) `reason` 僅多出前後空白／Tab／換行、(3) 換另一位具權限員工帳號送相同參數（且中間已被他人再次調帳改變當前庫存）、(4) 不同 `delta`、(5) 不同 `reason`、(6) 不同 `skuId`。併發測試兩組：(a) **同一把鍵、同一個 SKU、不同 `delta` 或不同 `reason`** 的多連線併發；(b) 40 個併發連線以同一把鍵，其中 20 筆調 SKU-A、20 筆調 SKU-B（SKU-B 原本無庫存列）。最後測因 `INSUFFICIENT_STOCK` 或 `STOCK_LIMIT_EXCEEDED` 遭拒後，先補貨／調降再用原鍵原內容重送。
+- **預期**　缺鍵或格式不符回 `400 INVALID_REQUEST`。同鍵同 `skuId`、同 `delta`、同 trim 後 `reason` 重送（含換操作者）一律回第一次的 `200` 與完全相同內容（含首次 `actorId`、當時 `availableBefore`/`availableAfter`、`occurredAt`），不重複異動、不重寫流水與審計。任一比對欄位不同回 `409 IDEMPOTENCY_KEY_CONFLICT`（非 `422`）。同鍵同 SKU 不同內容併發時，**恰好 1 筆生效，其餘皆回 `409 IDEMPOTENCY_KEY_CONFLICT`**。40 併發跨 SKU 結果恰好 1 筆生效、19 筆重送原結果、20 筆 `409`，且落敗 SKU 不留下空的 `0/0` 庫存列。業務 `409`（不足／超限）拒絕不佔用鍵，排除條件後原內容可沿用同鍵成功。
+- **可查證據**　各重送回應逐欄比對、兩組併發統計、SKU-B 庫存表列數、被拒後重試成功紀錄。
 
 <a id="inv-qa-14"></a>
 
 ### INV-QA-14 調帳輸入邊界（`delta`、`reason`）與 10,000,000 總量硬上限
 
-- **前提與步驟**　`delta` 逐一測試：`0`、`1`、`-1`、`100,000`、`-100,000`、`100,001`、`-100,001`、`1.5`、`"5"`、超過 32 位元整數。`reason` 逐一測試：缺值、空字串、全空白、含控制字元（如 `\u0000`、`\u0007`）、trim 後 4／5／500／501 個 Unicode 字元（含中文與 emoji 非 BMP 字元）。總量上限測試：設 `availableQty + reservedQty` 達 `9,999,999`、`10,000,000`（恰好達上限）與 `10,000,001`（超限），並於 DB 層直接測 `chk_stock_total` 對 `INTEGER` 極值相加（轉 `BIGINT`）。
+- **前提與步驟**　`delta` 逐一測試：`0`、`1`、`-1`、`100,000`、`-100,000`、`100,001`、`-100,001`、`1.5`、`"5"`、超過 32 位元整數。`reason` 逐一測試：缺值、空字串、全空白、含控制字元（如 `\u0000`、`\u0007`）、trim 後 4／5／500／501 個 Unicode 字元（含中文與 emoji 非 BMP 字元）。**總量上限起始資料**：因單次調帳最多 100,000（連續調一百次會觸發 5 分鐘 > 20 次告警，直接改 `stock` 則會破壞帳實核對），須以**測試專用 SQL 於同一交易寫入 `stock` 與一筆前後數量相符的 `ADJUST` 流水**建立接近上限之初始狀態（如 `available_qty + reserved_qty = 9,999,998`），再經 API 測調至 `9,999,999`、`10,000,000`（恰好達上限）與 `10,000,001`（超限），並於 DB 層直接測 `chk_stock_total` 對 `INTEGER` 極值相加（轉 `BIGINT`）。
 - **預期**　`delta` 僅非零整數且 `|delta| <= 100,000` 通過，其餘一律 `400 INVALID_REQUEST`（附 `details.errors` 欄位錯誤）。`reason` trim 後 5 與 500 個 Unicode 字元通過並存去除前後空白的完整內容，其餘一律 `400` 且**絕不靜默截斷**。總量達 `10,000,000` 成功；達 `10,000,001` 回 `409 STOCK_LIMIT_EXCEEDED`，且 `details.totalQty` 為**調帳前現值**（含 `available + reserved`）、`details.limit` 為 `10,000,000`；極值相加不發生整數溢位、絕不回 `500`。
-- **可查證據**　邊界矩陣、HTTP 400／409 JSON、DB `stock` 與 `stock_movement.reason` 實存值。
+- **可查證據**　邊界矩陣、起始資料同交易 SQL、HTTP 400／409 JSON、DB `stock` 與 `stock_movement.reason` 實存值。
 
 <a id="inv-qa-15"></a>
 
 ### INV-QA-15 取消回補超過總量上限與人工重送（`replay`）流程
 
-- **前提與步驟**　建立並確認付款（`COMMITTED`）一筆預留（如 5 件），再以人工調帳將該 SKU 的 `available_qty + reserved_qty` 調至 `9,999,998`。透過 Outbox 投遞 `mercato.inventory.cancel_restock` 指令，並同時對另一筆不同 `checkoutId` 投遞正常指令。待事件轉為 `FAILED` 後，由 `OPS_ADMIN` 先執行負向調帳 `-10` 騰出空間，再分別以 `OPS_ADMIN` 與 `SUPER_ADMIN` 呼叫 `POST /api/v1/admin/outbox/{eventId}/replay`（以 Awaitility 等待重送收斂）。
+- **前提與步驟**　以**測試專用 SQL 於同一交易寫入 `stock` 與前後數量相符的 `ADJUST` 流水**（避免多次調帳觸發頻率告警或破壞帳實核對）將測試 SKU 起始庫存置於接近上限（如 `available_qty = 9,999,998`），並建立且確認付款（`COMMITTED`）一筆 5 件預留後（或先售出再以同交易測試 SQL 補至 `9,999,998`），透過 Outbox 投遞 `mercato.inventory.cancel_restock` 指令，同時對另一筆不同 `checkoutId` 投遞正常指令。待事件轉為 `FAILED` 後，由 `OPS_ADMIN` 先執行負向調帳 `-10` 騰出空間，再分別以 `OPS_ADMIN` 與 `SUPER_ADMIN` 呼叫 `POST /api/v1/admin/outbox/{eventId}/replay`（以 Awaitility 等待重送收斂）。
 - **預期**　初次 `cancel_restock` 因總量將超 `10,000,000` 而整筆回滾（不部分回補），`cancelRestock` 回 `STOCK_LIMIT_EXCEEDED`，消費者拋 `NonRetryableEventException` 使事件直接轉 `FAILED`（不重試）並觸發告警；僅阻擋該 `checkoutId` 分區後續指令，其他 `checkoutId` 正常處理。調降庫存後，`OPS_ADMIN` 呼叫 `replay` 回 `403 FORBIDDEN`；`SUPER_ADMIN` 呼叫 `replay` 成功，事件收斂後狀態轉 `CANCELLED_RESTOCKED` 且恰好回補 5 件一次。
-- **可查證據**　Outbox `FAILED` 紀錄與 `last_error`、另一分區正常發布證據、兩角色 `replay` HTTP 回應、最終庫存與流水。
+- **可查證據**　起始資料同交易 SQL、Outbox `FAILED` 紀錄與 `last_error`、另一分區正常發布證據、兩角色 `replay` HTTP 回應、最終庫存與流水。
 
 <a id="inv-qa-16"></a>
 
@@ -183,15 +186,17 @@ stateDiagram-v2
 
 ### INV-QA-18 模組邊界、事件消費容錯與 RFC 9457 錯誤契約
 
-- **前提與步驟**　執行 `arch-tests/`（ArchUnit＋Spring Modulith）並檢視 migration 與 SQL 計畫。於 Outbox／Inbox 注入 `mercato.inventory.commands.v1` 重複投遞、亂序、消費端處理中斷、4 個 Relay 併發，以及壞訊息（無法解析 JSON、不支援 `schemaVersion`、未知 `eventType`、`partitionKey` 與 `checkoutId` 不符），以 Awaitility 等待收斂。逐項觸發 OpenAPI 4 支端點所有錯誤（含多錯誤同時成立），核對 RFC 9457 結構與優先序。
-- **預期**　`arch-tests/` 全綠：無跨 Schema JOIN／FK／View、無模組循環依賴（`inventory → catalog/iam`、`ordering → inventory`，`CheckoutOrderLookup` 由 `inventory.api` 定義）。消費端重複／亂序／中斷與 4 Relay 併發最終庫存與 Inbox 紀錄完全正確；壞訊息直接轉 `FAILED`（不重試）；`REJECTED`/`NOT_FOUND` 標為處理完成、寫 `ERROR` 日誌、不擋後續指令。所有 HTTP 錯誤為 `application/problem+json`、附 `code` 與 `correlationId`、`Cache-Control: no-store`，依優先序 `400 → 401 → 403 → 404 → 409（IDEMPOTENCY_KEY_CONFLICT / INSUFFICIENT_STOCK / STOCK_LIMIT_EXCEEDED）→ 503 → 500` 回應，且後台 4 支端點不使用 `OUT_OF_STOCK`、`429`、`422`。
+- **前提與步驟**　執行 `arch-tests/`（ArchUnit＋Spring Modulith）並檢視 migration 與 SQL 計畫。於 Outbox／Inbox 注入 `mercato.inventory.commands.v1` 重複投遞、亂序、消費端處理中斷、4 個 Relay 併發，以及壞訊息（無法解析 JSON、不支援 `schemaVersion`、未知 `eventType`、`partitionKey` 與 `checkoutId` 不符），以 Awaitility 等待收斂。逐項觸發 OpenAPI 4 支端點所有錯誤（含多錯誤同時成立，並單獨測缺必填標頭／壞 JSON 且同時缺權限點之組合），核對 RFC 9457 結構與優先序。
+- **預期**　`arch-tests/` 全綠：無跨 Schema JOIN／FK／View、無模組循環依賴（`inventory → catalog/iam`、`ordering → inventory`，`CheckoutOrderLookup` 由 `inventory.api` 定義）。消費端重複／亂序／中斷與 4 Relay 併發最終庫存與 Inbox 紀錄完全正確；壞訊息直接轉 `FAILED`（不重試）；`REJECTED`/`NOT_FOUND` 標為處理完成、寫 `ERROR` 日誌、不擋後續指令。所有 HTTP 錯誤為 `application/problem+json`、附 `code` 與 `correlationId`、`Cache-Control: no-store`，依優先序 **`401 → 403 → 400 → 404 → 409（IDEMPOTENCY_KEY_CONFLICT / INSUFFICIENT_STOCK / STOCK_LIMIT_EXCEEDED）`** 回應；`503` 與 `500` 不排順序，在哪一步故障就在哪一步回應。**例外**：缺少必填標頭或 JSON 無法解析且同時缺權限點時，框架可能先回 `400`，此組合不斷言 `400` 與 `403` 先後，只確認未執行調帳。後台 4 支端點不使用 `OUT_OF_STOCK`、`429`、`422`。
 - **可查證據**　CI `arch-tests` 報表、Outbox/Inbox 收斂紀錄、逐錯誤 RFC 9457 回應對照表。
 
 <a id="inv-qa-19"></a>
 
 ### INV-QA-19 可觀測性、LGTM 指標與試跑告警驗證
 
-- **前提與步驟**　於接入 OTel＋Grafana LGTM 之測試環境啟動服務，先檢查初始指標註冊；依序觸發：一般調帳、單次 `|delta| >= 1,000` 調帳、冪等重送、5 分鐘內逾 20 次調帳、以可注入 `Clock` 製造逾期 > 300 秒之 `HELD` 預留（另模擬逾期查詢連 3 次失敗）、遲到 `commit` 命中 `RELEASED`、壞訊息／回補超限轉 `FAILED`、孤兒掃描各結果、等鎖逾時、以及帳實核對不符。於 Prometheus／Mimir、Loki、Tempo 與 Grafana Alerting 檢視（以 Awaitility 等待抓取／觸發）。
+- **前提與步驟**　分為兩階段驗證：
+  1. **模組內指標與日誌／Trace（B5 可測）**：於整合環境檢查初始指標註冊；依序觸發一般調帳、單次 `|delta| >= 1,000` 調帳、冪等重送、以可注入 `Clock` 製造逾期 `HELD` 預留（另模擬逾期查詢連 3 次失敗）、遲到 `commit` 命中 `RELEASED`、壞訊息／回補超限轉 `FAILED`、孤兒掃描各結果、等鎖逾時；並於**獨立且用完即丟的資料庫**故意改壞資料觸發帳實核對不符（**不適用共用規則 1「每案結束核對為 0 列」**）。
+  2. **LGTM 試跑告警驗證（待 Dennis 建置 Grafana 庫存告警規則後實測）**：於實際執行的服務＋Grafana LGTM 環境，觸發單次 `|delta| >= 1,000`、5 分鐘內逾 20 次調帳、透過測試專用 SQL 植入**期限已超過 300 秒之 `HELD` 預留並以真實時間等待超過 5 分鐘**（不適用程式內可注入 `Clock`）、仲裁拒絕、指令失敗，以及於獨立用完即丟資料庫觸發帳實不符告警，於 Prometheus／Mimir、Loki、Tempo 與 Grafana Alerting 檢視觸發與恢復。
 - **預期**　全部指標啟動時以 0 註冊、交易提交後才遞增、重送不計，且**不含**商品／SKU／結帳／操作者高基數標籤：
   - `mercato_inventory_adjustments_total{direction,size}`（達 1,000 為 `large`）
   - `mercato_inventory_overdue_held_reservations` 與 `mercato_inventory_oldest_overdue_held_seconds`（30 秒快取、連 3 次失敗回 NaN、跨實例取 `max`）
@@ -204,10 +209,13 @@ stateDiagram-v2
 ### INV-QA-20 後續階段驗收（後台 UI、P0b 壓測與 P1／P2 演進）
 
 - **前提與步驟**　待對應階段交付時執行：
-  1. **P1 後台管理 SPA（React）**：驗證庫存列表兩段載入（先查商品清單再批次查庫存）各自載入中與失敗態；調帳表單明確分開入庫／出庫、`|delta| >= 1,000` 二次確認、`reason` 即時字數與禁填個資／不可修改提醒、開啟表單產生 UUID（逾時／503 沿用同鍵、修改內容換鍵）、成功後重新查詢最新庫存；流水帳顯示中文類型與前後數量，無編輯／刪除按鈕。
+  1. **P1 後台管理 SPA（React，依 [ui-spec.md](ui-spec.md) `INV-UI-A01`～`A04`）**：
+     - **選商品與查 SKU 庫存（`A01`、`A02`）**：於 `A01` 先選商品（或以 SKU ID 直達 `A03`），於 `A02` 從商品詳情取得 SKU 後一次批次查庫存（無 SKU 時不呼叫庫存 API）；驗證兩段載入各自骨架／「查詢中…」／失敗態，讀取失敗顯示「—」不可顯示為 0。
+     - **SKU 詳情與網址商品核對（`A03`）**：確認網址帶 `productId` 且商品詳情含此 `skuId` 才顯示商品名稱與貨號；**網址的商品不含該 SKU**（或無 `productId`／無 `catalog:product:read`／商品查詢失敗）時**只顯示 SKU ID**，庫存與調帳功能照常。流水帳顯示中文類型、前後數量與 `actorId`（`SYSTEM`→系統、`UNKNOWN`→不明（歷史資料）），無編輯／刪除／篩選按鈕。
+     - **人工調帳與結果未確認（`A04`）**：入庫／出庫分開且不預選、`|delta| >= 1,000` 二次確認、`reason` 字數與禁填個資／不可修改提醒（純文字輸出不解析 HTML）、表單開啟產生記憶體內 UUID（改方向／數量／原因換新鍵，只改前後空白不換鍵）。驗證 **`500`、`503`、逾時與連線中斷皆進入「結果未確認」畫面並沿用原鍵**（欄位轉唯讀、不自動重送、離開前提示、支援「查看異動紀錄」以 `adjustmentId` 比對）；**結果未確認後按「再送一次」收到 `401`／`403`／`404` 被拒時，維持「結果未確認」並引導查看異動紀錄，絕不可顯示成「沒有調整」**。成功後顯示該次 `availableBefore`→`availableAfter` 並重新讀取目前庫存與流水帳第一頁。
   2. **P0b 壓測**：固定硬體下執行 k6 熱點 1,000 人搶 1 件（不超賣、不崩潰、不拖垮其他商品下單）與結帳 200 RPS 80/20 分佈（p95 < 800 ms）。
   3. **P1／P2 演進**：安全庫存與低庫存自動補貨提醒；多倉（`warehouse_id` 主鍵、鎖序與 10M 上限定義）；賣家（`SELLER_OWNER`/`SELLER_STAFF`/`WAREHOUSE`）依 `seller_id` 隔離調帳（跨賣家 404）；流水帳時間分區表（獨立不分區 `stock_adjustment_key` 保冪等、各分區獨立 `TRUNCATE` Trigger、`DETACH PARTITION` 歸檔與區間核對）。
-- **預期**　各項功能、效能、隔離與歸檔不變量均符合該階段驗收門檻，不破壞 P0 防超賣與不可竄改帳本保證。
+- **預期**　各項畫面流程、冪等鍵與結果未確認處理、效能、隔離與歸檔不變量均符合該階段驗收門檻，不破壞 P0 防超賣與不可竄改帳本保證。
 - **可查證據**　UI 錄影／HAR、k6 壓測報告（含硬體規格）、P2 隔離與分區歸檔實測紀錄。
 
 ## 規格差異與依據
