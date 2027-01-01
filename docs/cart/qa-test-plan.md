@@ -103,7 +103,7 @@ flowchart LR
 
 ### CART-QA-06 輸入格式驗證、單次數量上限與雙上限（50 SKU／99 件）邊界（對應 C7）
 
-- **前提與步驟**　對 `POST` 與 `PUT` 逐一測試非法輸入：`quantity` 為 `0`、`-1`、`1.0`、`1e0`、`1.5`、`"1"`、`true`、`null`、超過 `int` 上限（`2147483648`）；`skuId` 為空、含空白／斜線／非法符號、65 字元；請求 body 夾帶多餘欄位（`buyerId`、`cartId`、`priceMinor`）。再測試預設上限（`max-distinct-skus = 50`、`max-qty-per-sku = 99`）：
+- **前提與步驟**　對 `POST` 與 `PUT` 逐一測試非法輸入：`quantity` 為 `0`、`-1`、`1.0`、`1e0`、`1.5`、`"1"`、`true`、`null`、超過 `int` 上限（`2147483648`）；`skuId` 依參數位置分開測試——`POST`（Request Body）測空字串、含空白／斜線（`/`）／非法符號、65 字元，路徑參數（`PUT` 與單品 `DELETE`）改用可到達端點之非法值（如含點號 `sku.bad`、URL 編碼空白 `sku%20bad`、65 字元，不以空字串或未編碼斜線測路徑端點之 `400`）；請求 body 夾帶多餘欄位（`buyerId`、`cartId`、`priceMinor`）。再測試預設上限（`max-distinct-skus = 50`、`max-qty-per-sku = 99`）：
   1. `POST` 單次 `1`、`99`、`100`；既有 60 件再 `POST` 39 件（達 99）與再 `POST` 1 件（達 100）；既有 60 件再 `POST` 50 件。
   2. 車內已有 49 種 SKU，加入第 50 種（成功）與第 51 種（拒絕）；50 種時對**既有** SKU 累加至 99 件。
   3. `PUT` 對既有 60 件設為 `1`、`99`、`100`；驗證系統設定超出允許範圍（`max-distinct-skus` 非 `1..100` 或 `max-qty-per-sku` 非 `1..999`）時應用啟動失敗。
@@ -114,11 +114,11 @@ flowchart LR
 
 ### CART-QA-07 調低容量上限後的相容保護（獨立上限、`POST`/`PUT`/`DELETE` 完整矩陣）（對應 C7）
 
-- **前提與步驟**　對齊 [設計 §3.3](../design/cart.md#33-上限) 與 `docs/p0a-test-plan.md` `C7`：先在預設上限下建立含 5 種不同 SKU（其中 SKU-A 為 60 件、SKU-B 為 10 件）之購物車，再將設定調低為 `max-distinct-skus = 3`、`max-qty-per-sku = 20` 並重啟。逐格驗證：
+- **前提與步驟**　對齊 [設計 §3.3](../design/cart.md#33-上限) 與 `docs/p0a-test-plan.md` `C7`：先在預設上限下建立初始購物車（共 5 種不同 SKU，其中 SKU-A 為 60 件、SKU-B 為 10 件），再將設定調低為 `max-distinct-skus = 3`、`max-qty-per-sku = 20` 並重啟。**下列第 2～4 項的每一子項（每一格）皆先還原成此初始購物車（5 種 SKU、SKU-A 60 件、SKU-B 10 件）後再執行**，確保前置狀態獨立自洽：
   1. `GET /api/v1/cart`：確認舊品項與數量完整保留，`limits` 反映新值 `{ maxDistinctSkus: 3, maxQtyPerSku: 20 }`。
   2. **種類已超標（5 > 3）**：(a) `POST` 新增第 6 種 SKU；(b) `POST` 對既有 SKU-B（10 件）加 5 件（總 15 ≤ 20）；(c) `PUT` 將 SKU-B 由 10 調高至 20；(d) `PUT` 將 SKU-B 由 10 調高至 25（`cur <= M` 且 `q > M`）。
-  3. **單品件數已超標（SKU-A 60 > 20）**：(a) `PUT` 將 SKU-A 由 60 調降為 40（仍 > 20）；(b) `PUT` 將 SKU-A 維持為 40（`q == cur`）；(c) `PUT` 將 SKU-A 調降為 15（≤ 20）；(d) `PUT` 將仍超標之 SKU-A（60）調高為 61（`cur > M` 且 `q > cur`）；(e) `POST` 對 SKU-A（60）再加 1 件。
-  4. **清理操作**：`DELETE` 移除單一超標品項與清空整車。
+  3. **單品件數已超標（SKU-A 60 > 20）**：(a) `PUT` 將 SKU-A 由 60 調降為 40（仍 > 20）；(b) `PUT` 將 SKU-A 維持為 60（`q == cur`，仍 > 20）；(c) `PUT` 將 SKU-A 由 60 調降為 15（≤ 20）；(d) `PUT` 將 SKU-A 由 60 調高為 61（`cur > M` 且 `q > cur`）；(e) `POST` 對 SKU-A（60 件）再加 1 件。
+  4. **清理操作**：`DELETE` 移除單一超標品項（SKU-A）與清空整車。
 - **預期**　兩種上限各管各的：
   - 舊內容完整保留不自動刪改。
   - 種類超標時：(a) 新增第 6 種回 `409 CART_LIMIT_EXCEEDED`（`DISTINCT_SKUS`）；(b)(c) 既有 SKU-B 在新件數上限 20 內**允許增加**（`200`）；(d) SKU-B 原數量 `10 <= 20` 但 `PUT` 設 25 回 `400 INVALID_REQUEST`。
