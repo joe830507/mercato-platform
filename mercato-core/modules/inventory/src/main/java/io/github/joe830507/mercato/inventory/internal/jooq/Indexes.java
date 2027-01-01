@@ -4,6 +4,7 @@
 package io.github.joe830507.mercato.inventory.internal.jooq;
 
 
+import io.github.joe830507.mercato.inventory.internal.jooq.tables.Reservation;
 import io.github.joe830507.mercato.inventory.internal.jooq.tables.ReservationLine;
 import io.github.joe830507.mercato.inventory.internal.jooq.tables.StockMovement;
 
@@ -23,6 +24,7 @@ public class Indexes {
     // INDEX definitions
     // -------------------------------------------------------------------------
 
+    public static final Index IDX_RESERVATION_HELD_DEADLINE = Internal.createIndex(DSL.name("idx_reservation_held_deadline"), Reservation.RESERVATION, new OrderField[] { Reservation.RESERVATION.PAYMENT_DEADLINE_AT, Reservation.RESERVATION.CHECKOUT_ID }, false);
     public static final Index IDX_RESERVATION_LINE_SKU = Internal.createIndex(DSL.name("idx_reservation_line_sku"), ReservationLine.RESERVATION_LINE, new OrderField[] { ReservationLine.RESERVATION_LINE.SKU_ID }, false);
     public static final Index IDX_STOCK_MOVEMENT_SKU = Internal.createIndex(DSL.name("idx_stock_movement_sku"), StockMovement.STOCK_MOVEMENT, new OrderField[] { StockMovement.STOCK_MOVEMENT.SKU_ID, StockMovement.STOCK_MOVEMENT.MOVEMENT_ID }, false);
 }

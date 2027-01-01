@@ -12,6 +12,7 @@ import io.github.joe830507.mercato.libs.eventenvelope.EventEnvelope;
 import io.github.joe830507.mercato.libs.eventenvelope.UuidV7Generator;
 import io.github.joe830507.mercato.libs.outbox.OutboxWriter;
 import io.github.joe830507.mercato.libs.testsupport.MercatoContainers;
+import java.time.Instant;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.sql.Statement;
@@ -129,8 +130,8 @@ class AuditPurgeIsolationIntegrationTest {
     }
 
     private void writeOutboxEvent() {
-        inventory.adjustStock(new StockAdjustment("adj_purge", "sel_self_operated", "sku_purge", 1, "initial stock"));
-        inventory.reserve("chk_purge", List.of(new ReservationLine("sku_purge", 1)));
+        inventory.adjustStock(new StockAdjustment("adj_purge", "sel_self_operated", "sku_purge", 1, "initial stock", "acc_staff", "test"));
+        inventory.reserve("chk_purge", Instant.now().plusSeconds(900), List.of(new ReservationLine("sku_purge", 1)));
         new TransactionTemplate(transactionManager).executeWithoutResult(tx -> outbox.write(
                 InventoryCommandType.TOPIC,
                 EventEnvelope.<InventoryCommand>builder()

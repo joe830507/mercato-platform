@@ -4,6 +4,7 @@
 package io.github.joe830507.mercato.inventory.internal.jooq.tables;
 
 
+import io.github.joe830507.mercato.inventory.internal.jooq.Indexes;
 import io.github.joe830507.mercato.inventory.internal.jooq.Keys;
 import io.github.joe830507.mercato.inventory.internal.jooq.MercatoInventory;
 import io.github.joe830507.mercato.inventory.internal.jooq.tables.records.ReservationRecord;
@@ -16,6 +17,7 @@ import java.util.List;
 import org.jooq.Check;
 import org.jooq.Condition;
 import org.jooq.Field;
+import org.jooq.Index;
 import org.jooq.Name;
 import org.jooq.PlainSQL;
 import org.jooq.QueryPart;
@@ -75,6 +77,12 @@ public class Reservation extends TableImpl<ReservationRecord> {
      */
     public final TableField<ReservationRecord, Instant> UPDATED_AT = createField(DSL.name("updated_at"), SQLDataType.INSTANT.nullable(false), this, "");
 
+    /**
+     * The column
+     * <code>mercato_inventory.reservation.payment_deadline_at</code>.
+     */
+    public final TableField<ReservationRecord, Instant> PAYMENT_DEADLINE_AT = createField(DSL.name("payment_deadline_at"), SQLDataType.INSTANT, this, "");
+
     private Reservation(Name alias, Table<ReservationRecord> aliased) {
         this(alias, aliased, (Field<?>[]) null, null);
     }
@@ -112,6 +120,11 @@ public class Reservation extends TableImpl<ReservationRecord> {
     }
 
     @Override
+    public List<Index> getIndexes() {
+        return Arrays.asList(Indexes.IDX_RESERVATION_HELD_DEADLINE);
+    }
+
+    @Override
     public UniqueKey<ReservationRecord> getPrimaryKey() {
         return Keys.PK_RESERVATION;
     }
@@ -119,6 +132,7 @@ public class Reservation extends TableImpl<ReservationRecord> {
     @Override
     public List<Check<ReservationRecord>> getChecks() {
         return Arrays.asList(
+            Internal.createCheck(this, DSL.name("chk_reservation_deadline"), "((((status)::text <> 'HELD'::text) OR (payment_deadline_at IS NOT NULL)))", true),
             Internal.createCheck(this, DSL.name("chk_reservation_status"), "(((status)::text = ANY ((ARRAY['HELD'::character varying, 'COMMITTED'::character varying, 'RELEASED'::character varying, 'CANCELLED_RESTOCKED'::character varying])::text[])))", true)
         );
     }

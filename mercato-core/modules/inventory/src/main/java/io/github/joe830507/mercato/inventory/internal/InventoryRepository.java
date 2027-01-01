@@ -1,16 +1,22 @@
 package io.github.joe830507.mercato.inventory.internal;
 
+import static io.github.joe830507.mercato.inventory.internal.jooq.Tables.RESERVATION;
 import static io.github.joe830507.mercato.inventory.internal.jooq.Tables.STOCK;
+import static io.github.joe830507.mercato.inventory.internal.jooq.Tables.STOCK_MOVEMENT;
 
 import io.github.joe830507.mercato.inventory.api.ReservationLine;
 import io.github.joe830507.mercato.inventory.api.ReservationStatus;
 import io.github.joe830507.mercato.inventory.api.StockAdjustment;
 import io.github.joe830507.mercato.inventory.api.StockLevel;
-import java.time.OffsetDateTime;
+import io.github.joe830507.mercato.inventory.internal.jooq.tables.records.StockMovementRecord;
+import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import org.jooq.DSLContext;
+import org.jooq.Field;
+import org.jooq.InsertSetMoreStep;
 import org.jooq.impl.DSL;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
@@ -18,6 +24,12 @@ import org.springframework.stereotype.Repository;
 /** SQL for the {@code mercato_inventory} schema. Callers own transactions, ordering and time. */
 @Repository
 class InventoryRepository {
+
+    /** Upper limit of available plus reserved stock of one SKU, also enforced by {@code chk_stock_total}. */
+    private static final long MAX_TOTAL_QTY = 10_000_000;
+
+    /** Actor of every movement that no employee made. */
+    private static final String SYSTEM_ACTOR = "SYSTEM";
 
     private final JdbcClient jdbc;
 
@@ -28,31 +40,52 @@ class InventoryRepository {
         this.dsl = dsl;
     }
 
-    /**
-     * Applies both deltas in one statement, only if available stock stays non-negative. PostgreSQL
-     * re-evaluates the condition after waiting for the row lock, which is what prevents overselling.
-     *
-     * @return the SKU's seller, or empty if stock is short or the SKU does not exist
-     */
-    Optional<String> changeStock(String skuId, int availableDelta, int reservedDelta, OffsetDateTime now) {
-        return jdbc.sql("""
-                        UPDATE mercato_inventory.stock
-                           SET available_qty = available_qty + :availableDelta,
-                               reserved_qty = reserved_qty + :reservedDelta,
-                               updated_at = :now
-                         WHERE sku_id = :skuId
-                           AND available_qty + :availableDelta >= 0
-                        RETURNING seller_id
-                        """)
-                .param("availableDelta", availableDelta)
-                .param("reservedDelta", reservedDelta)
-                .param("now", now)
-                .param("skuId", skuId)
-                .query(String.class)
-                .optional();
+    /** What a stock row looks like right after a change. */
+    record StockChange(String sellerId, int availableAfter, int reservedAfter) {
     }
 
-    void insertStockIfAbsent(String skuId, String sellerId, OffsetDateTime now) {
+    /**
+     * Bounds every wait of the surrounding transaction, until it ends: one lock, one statement, and
+     * the transaction as a whole. PostgreSQL drops the connection when the last one expires.
+     */
+    void limitWaits() {
+        dsl.fetch("""
+                SELECT set_config('lock_timeout', '3s', true),
+                       set_config('statement_timeout', '5s', true),
+                       set_config('transaction_timeout', '10s', true)
+                """);
+    }
+
+    /**
+     * Applies both deltas in one statement, only if available stock stays non-negative and the total
+     * within its limit. PostgreSQL re-evaluates the condition after waiting for the row lock, which is
+     * what prevents overselling. The sums are {@code BIGINT}, so no delta can overflow them.
+     *
+     * @return empty if a limit would be broken or the SKU does not exist
+     */
+    Optional<StockChange> changeStock(String skuId, int availableDelta, int reservedDelta, Instant now) {
+        Field<Long> available = STOCK.AVAILABLE_QTY.cast(Long.class).plus(availableDelta);
+        return dsl.update(STOCK)
+                .set(STOCK.AVAILABLE_QTY, STOCK.AVAILABLE_QTY.plus(availableDelta))
+                .set(STOCK.RESERVED_QTY, STOCK.RESERVED_QTY.plus(reservedDelta))
+                .set(STOCK.UPDATED_AT, now)
+                .where(STOCK.SKU_ID.eq(skuId))
+                .and(available.ge(0L))
+                .and(available.plus(STOCK.RESERVED_QTY).plus(reservedDelta).le(MAX_TOTAL_QTY))
+                .returningResult(STOCK.SELLER_ID, STOCK.AVAILABLE_QTY, STOCK.RESERVED_QTY)
+                .fetchOptional(row -> new StockChange(row.value1(), row.value2(), row.value3()));
+    }
+
+    /** Locks the stock row until the transaction ends and returns its seller. */
+    Optional<String> lockStock(String skuId) {
+        return dsl.select(STOCK.SELLER_ID)
+                .from(STOCK)
+                .where(STOCK.SKU_ID.eq(skuId))
+                .forUpdate()
+                .fetchOptional(STOCK.SELLER_ID);
+    }
+
+    void insertStockIfAbsent(String skuId, String sellerId, Instant now) {
         jdbc.sql("""
                         INSERT INTO mercato_inventory.stock
                             (sku_id, seller_id, available_qty, reserved_qty, created_at, updated_at)
@@ -61,7 +94,7 @@ class InventoryRepository {
                         """)
                 .param("skuId", skuId)
                 .param("sellerId", sellerId)
-                .param("now", now)
+                .param("now", now.atOffset(ZoneOffset.UTC))
                 .update();
     }
 
@@ -89,17 +122,22 @@ class InventoryRepository {
                 .fetchSet(STOCK.SKU_ID);
     }
 
-    /** Waits for a concurrent insert of the same checkout to finish; false means the row exists. */
-    boolean insertReservationIfAbsent(String checkoutId, ReservationStatus status, OffsetDateTime now) {
-        return jdbc.sql("""
-                        INSERT INTO mercato_inventory.reservation (checkout_id, status, created_at, updated_at)
-                        VALUES (:checkoutId, :status, :now, :now)
-                        ON CONFLICT (checkout_id) DO NOTHING
-                        """)
-                .param("checkoutId", checkoutId)
-                .param("status", status.name())
-                .param("now", now)
-                .update() == 1;
+    /**
+     * Waits for a concurrent insert of the same checkout to finish; false means the row exists.
+     *
+     * @param paymentDeadlineAt required for {@code HELD}, {@code null} for the empty records
+     */
+    boolean insertReservationIfAbsent(
+            String checkoutId, ReservationStatus status, Instant paymentDeadlineAt, Instant now) {
+        return dsl.insertInto(RESERVATION)
+                .set(RESERVATION.CHECKOUT_ID, checkoutId)
+                .set(RESERVATION.STATUS, status.name())
+                .set(RESERVATION.PAYMENT_DEADLINE_AT, paymentDeadlineAt)
+                .set(RESERVATION.CREATED_AT, now)
+                .set(RESERVATION.UPDATED_AT, now)
+                .onConflict(RESERVATION.CHECKOUT_ID)
+                .doNothing()
+                .execute() == 1;
     }
 
     Optional<ReservationStatus> lockReservation(String checkoutId) {
@@ -127,16 +165,18 @@ class InventoryRepository {
                 .map(ReservationStatus::valueOf);
     }
 
-    void updateReservationStatus(String checkoutId, ReservationStatus status, OffsetDateTime now) {
-        jdbc.sql("""
-                        UPDATE mercato_inventory.reservation
-                           SET status = :status, updated_at = :now
-                         WHERE checkout_id = :checkoutId
-                        """)
-                .param("status", status.name())
-                .param("now", now)
-                .param("checkoutId", checkoutId)
-                .update();
+    /** Fails, undoing the transaction, if the reservation is not in the expected status. */
+    void updateReservationStatus(
+            String checkoutId, ReservationStatus expected, ReservationStatus target, Instant now) {
+        int updated = dsl.update(RESERVATION)
+                .set(RESERVATION.STATUS, target.name())
+                .set(RESERVATION.UPDATED_AT, now)
+                .where(RESERVATION.CHECKOUT_ID.eq(checkoutId))
+                .and(RESERVATION.STATUS.eq(expected.name()))
+                .execute();
+        if (updated != 1) {
+            throw new IllegalStateException("Reservation " + checkoutId + " is no longer " + expected);
+        }
     }
 
     void insertLine(String checkoutId, ReservationLine line, String sellerId) {
@@ -167,58 +207,57 @@ class InventoryRepository {
             MovementType type,
             String checkoutId,
             String skuId,
-            String sellerId,
+            StockChange change,
             int availableDelta,
             int reservedDelta,
-            OffsetDateTime now
+            String correlationId,
+            Instant now
     ) {
-        jdbc.sql("""
-                        INSERT INTO mercato_inventory.stock_movement
-                            (sku_id, seller_id, movement_type, checkout_id,
-                             available_delta, reserved_delta, occurred_at)
-                        VALUES (:skuId, :sellerId, :type, :checkoutId, :availableDelta, :reservedDelta, :now)
-                        """)
-                .param("skuId", skuId)
-                .param("sellerId", sellerId)
-                .param("type", type.name())
-                .param("checkoutId", checkoutId)
-                .param("availableDelta", availableDelta)
-                .param("reservedDelta", reservedDelta)
-                .param("now", now)
-                .update();
+        movement(type, skuId, change, availableDelta, reservedDelta, now)
+                .set(STOCK_MOVEMENT.CHECKOUT_ID, checkoutId)
+                .set(STOCK_MOVEMENT.ACTOR_ID, SYSTEM_ACTOR)
+                .set(STOCK_MOVEMENT.CORRELATION_ID, correlationId)
+                .execute();
     }
 
-    /** Returns false if the adjustment ID was used before. */
-    boolean insertAdjustmentIfAbsent(StockAdjustment adjustment, OffsetDateTime now) {
-        return jdbc.sql("""
-                        INSERT INTO mercato_inventory.stock_movement
-                            (sku_id, seller_id, movement_type, adjustment_id,
-                             available_delta, reserved_delta, reason, occurred_at)
-                        VALUES (:skuId, :sellerId, 'ADJUST', :adjustmentId, :delta, 0, :reason, :now)
-                        ON CONFLICT (adjustment_id) DO NOTHING
-                        """)
-                .param("skuId", adjustment.skuId())
-                .param("sellerId", adjustment.sellerId())
-                .param("adjustmentId", adjustment.adjustmentId())
-                .param("delta", adjustment.quantityDelta())
-                .param("reason", adjustment.reason())
-                .param("now", now)
-                .update() == 1;
+    /** Returns the new movement, or empty if the adjustment ID was used before. */
+    Optional<StockMovementRecord> insertAdjustmentIfAbsent(
+            StockAdjustment adjustment, StockChange change, Instant now) {
+        return movement(MovementType.ADJUST, adjustment.skuId(), change, adjustment.quantityDelta(), 0, now)
+                .set(STOCK_MOVEMENT.ADJUSTMENT_ID, adjustment.adjustmentId())
+                .set(STOCK_MOVEMENT.REASON, adjustment.reason())
+                .set(STOCK_MOVEMENT.ACTOR_ID, adjustment.actorId())
+                .set(STOCK_MOVEMENT.CORRELATION_ID, adjustment.correlationId())
+                .onConflict(STOCK_MOVEMENT.ADJUSTMENT_ID)
+                .doNothing()
+                .returning()
+                .fetchOptional();
     }
 
-    Optional<StockAdjustment> findAdjustment(String adjustmentId) {
-        return jdbc.sql("""
-                        SELECT adjustment_id, seller_id, sku_id, available_delta, reason
-                          FROM mercato_inventory.stock_movement
-                         WHERE adjustment_id = :adjustmentId
-                        """)
-                .param("adjustmentId", adjustmentId)
-                .query((rs, row) -> new StockAdjustment(
-                        rs.getString("adjustment_id"),
-                        rs.getString("seller_id"),
-                        rs.getString("sku_id"),
-                        rs.getInt("available_delta"),
-                        rs.getString("reason")))
-                .optional();
+    Optional<StockMovementRecord> findAdjustment(String adjustmentId) {
+        return dsl.selectFrom(STOCK_MOVEMENT)
+                .where(STOCK_MOVEMENT.ADJUSTMENT_ID.eq(adjustmentId))
+                .fetchOptional();
+    }
+
+    private InsertSetMoreStep<StockMovementRecord> movement(
+            MovementType type,
+            String skuId,
+            StockChange change,
+            int availableDelta,
+            int reservedDelta,
+            Instant now
+    ) {
+        return dsl.insertInto(STOCK_MOVEMENT)
+                .set(STOCK_MOVEMENT.SKU_ID, skuId)
+                .set(STOCK_MOVEMENT.SELLER_ID, change.sellerId())
+                .set(STOCK_MOVEMENT.MOVEMENT_TYPE, type.name())
+                .set(STOCK_MOVEMENT.AVAILABLE_DELTA, availableDelta)
+                .set(STOCK_MOVEMENT.RESERVED_DELTA, reservedDelta)
+                .set(STOCK_MOVEMENT.AVAILABLE_BEFORE, change.availableAfter() - availableDelta)
+                .set(STOCK_MOVEMENT.AVAILABLE_AFTER, change.availableAfter())
+                .set(STOCK_MOVEMENT.RESERVED_BEFORE, change.reservedAfter() - reservedDelta)
+                .set(STOCK_MOVEMENT.RESERVED_AFTER, change.reservedAfter())
+                .set(STOCK_MOVEMENT.OCCURRED_AT, now);
     }
 }

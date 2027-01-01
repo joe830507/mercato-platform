@@ -96,7 +96,7 @@ class ReservationLifecycleTest extends InventoryTestBase {
         assertApplied(send(command, checkoutId));
         assertThat(send(command, checkoutId).outcome()).isEqualTo(Outcome.UNCHANGED);
 
-        assertThat(inventory.reserve(checkoutId, List.of(line(sku, 1))).outcome())
+        assertThat(inventory.reserve(checkoutId, DEADLINE, List.of(line(sku, 1))).outcome())
                 .isEqualTo(ReserveResult.Outcome.CHECKOUT_CLOSED);
         assertStock(sku, 1, 0);
     }
@@ -125,7 +125,7 @@ class ReservationLifecycleTest extends InventoryTestBase {
         String checkoutId = reserved(line(sku, 1));
         inventory.release(checkoutId);
 
-        assertThat(inventory.reserve(checkoutId, List.of(line(sku, 1))).outcome())
+        assertThat(inventory.reserve(checkoutId, DEADLINE, List.of(line(sku, 1))).outcome())
                 .isEqualTo(ReserveResult.Outcome.CHECKOUT_CLOSED);
         assertStock(sku, 1, 0);
     }

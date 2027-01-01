@@ -128,7 +128,8 @@ public class Stock extends TableImpl<StockRecord> {
     public List<Check<StockRecord>> getChecks() {
         return Arrays.asList(
             Internal.createCheck(this, DSL.name("chk_stock_available"), "((available_qty >= 0))", true),
-            Internal.createCheck(this, DSL.name("chk_stock_reserved"), "((reserved_qty >= 0))", true)
+            Internal.createCheck(this, DSL.name("chk_stock_reserved"), "((reserved_qty >= 0))", true),
+            Internal.createCheck(this, DSL.name("chk_stock_total"), "((((available_qty)::bigint + reserved_qty) <= 10000000))", true)
         );
     }
 

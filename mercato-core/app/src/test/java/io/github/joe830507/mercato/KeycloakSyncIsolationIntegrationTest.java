@@ -13,6 +13,7 @@ import io.github.joe830507.mercato.libs.eventenvelope.UuidV7Generator;
 import io.github.joe830507.mercato.libs.outbox.OutboxWriter;
 import io.github.joe830507.mercato.libs.testsupport.MercatoContainers;
 import io.micrometer.core.instrument.MeterRegistry;
+import java.time.Instant;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.net.InetAddress;
@@ -146,8 +147,8 @@ class KeycloakSyncIsolationIntegrationTest {
     }
 
     private void writeOutboxEvent() {
-        inventory.adjustStock(new StockAdjustment("adj_sync", "sel_self_operated", "sku_sync", 1, "initial stock"));
-        inventory.reserve("chk_sync", List.of(new ReservationLine("sku_sync", 1)));
+        inventory.adjustStock(new StockAdjustment("adj_sync", "sel_self_operated", "sku_sync", 1, "initial stock", "acc_staff", "test"));
+        inventory.reserve("chk_sync", Instant.now().plusSeconds(900), List.of(new ReservationLine("sku_sync", 1)));
         new TransactionTemplate(transactionManager).executeWithoutResult(tx -> outbox.write(
                 InventoryCommandType.TOPIC,
                 EventEnvelope.<InventoryCommand>builder()

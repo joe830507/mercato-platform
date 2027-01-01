@@ -76,6 +76,22 @@ public class ReservationRecord extends UpdatableRecordImpl<ReservationRecord> {
         return (Instant) get(3);
     }
 
+    /**
+     * Setter for
+     * <code>mercato_inventory.reservation.payment_deadline_at</code>.
+     */
+    public void setPaymentDeadlineAt(Instant value) {
+        set(4, value);
+    }
+
+    /**
+     * Getter for
+     * <code>mercato_inventory.reservation.payment_deadline_at</code>.
+     */
+    public Instant getPaymentDeadlineAt() {
+        return (Instant) get(4);
+    }
+
     // -------------------------------------------------------------------------
     // Primary key information
     // -------------------------------------------------------------------------
@@ -99,13 +115,14 @@ public class ReservationRecord extends UpdatableRecordImpl<ReservationRecord> {
     /**
      * Create a detached, initialised ReservationRecord
      */
-    public ReservationRecord(String checkoutId, String status, Instant createdAt, Instant updatedAt) {
+    public ReservationRecord(String checkoutId, String status, Instant createdAt, Instant updatedAt, Instant paymentDeadlineAt) {
         super(Reservation.RESERVATION);
 
         setCheckoutId(checkoutId);
         setStatus(status);
         setCreatedAt(createdAt);
         setUpdatedAt(updatedAt);
+        setPaymentDeadlineAt(paymentDeadlineAt);
         resetTouchedOnNotNull();
     }
 }

@@ -33,7 +33,7 @@ class ReservationConcurrencyTest extends InventoryTestBase {
 
         List<Outcome> outcomes = runTogether(IntStream.range(0, 1_000)
                 .<Callable<Outcome>>mapToObj(i -> () ->
-                        inventory.reserve(newId("chk"), List.of(line(sku, 1))).outcome())
+                        inventory.reserve(newId("chk"), DEADLINE, List.of(line(sku, 1))).outcome())
                 .toList());
 
         assertThat(Collections.frequency(outcomes, Outcome.RESERVED)).isEqualTo(1);
@@ -50,8 +50,8 @@ class ReservationConcurrencyTest extends InventoryTestBase {
             String b = newSku("b", stock);
 
             List<Outcome> outcomes = runTogether(List.of(
-                    () -> inventory.reserve(newId("chk"), List.of(line(a, 1), line(b, 1))).outcome(),
-                    () -> inventory.reserve(newId("chk"), List.of(line(b, 1), line(a, 1))).outcome()));
+                    () -> inventory.reserve(newId("chk"), DEADLINE, List.of(line(a, 1), line(b, 1))).outcome(),
+                    () -> inventory.reserve(newId("chk"), DEADLINE, List.of(line(b, 1), line(a, 1))).outcome()));
 
             assertThat(Collections.frequency(outcomes, Outcome.RESERVED)).isEqualTo(stock);
             assertStock(a, 0, stock);
@@ -72,9 +72,9 @@ class ReservationConcurrencyTest extends InventoryTestBase {
             int blockerPid = backendPid(blocker);
 
             Future<ReserveResult> forward = executor.submit(() ->
-                    inventory.reserve(newId("chk"), List.of(line(a, 1), line(b, 1))));
+                    inventory.reserve(newId("chk"), DEADLINE, List.of(line(a, 1), line(b, 1))));
             Future<ReserveResult> backward = executor.submit(() ->
-                    inventory.reserve(newId("chk"), List.of(line(b, 1), line(a, 1))));
+                    inventory.reserve(newId("chk"), DEADLINE, List.of(line(b, 1), line(a, 1))));
             try {
                 await().atMost(Duration.ofSeconds(20)).until(() -> waitingBehind(blockerPid) == 2);
                 // NOWAIT fails if either reservation already locked B.
@@ -98,7 +98,7 @@ class ReservationConcurrencyTest extends InventoryTestBase {
         String c = newSku("c", 1);
 
         List<ReserveResult> results = runTogether(IntStream.range(0, 200)
-                .<Callable<ReserveResult>>mapToObj(i -> () -> inventory.reserve(newId("chk"), i % 2 == 0
+                .<Callable<ReserveResult>>mapToObj(i -> () -> inventory.reserve(newId("chk"), DEADLINE, i % 2 == 0
                         ? List.of(line(a, 1), line(b, 1), line(c, 1))
                         : List.of(line(c, 1), line(b, 1), line(a, 1))))
                 .toList());
@@ -119,9 +119,9 @@ class ReservationConcurrencyTest extends InventoryTestBase {
             String wanted = newSku("b", 1);
 
             List<Callable<ReserveResult>> tasks = new ArrayList<>(Collections.nCopies(10,
-                    () -> inventory.reserve(newId("chk"),
+                    () -> inventory.reserve(newId("chk"), DEADLINE,
                             List.of(line(alsoScarce, 2), line(wanted, 1), line(scarce, 2)))));
-            tasks.add(() -> inventory.reserve(newId("chk"), List.of(line(wanted, 1))));
+            tasks.add(() -> inventory.reserve(newId("chk"), DEADLINE, List.of(line(wanted, 1))));
             List<ReserveResult> results = runTogether(tasks);
 
             assertThat(results.getLast()).isEqualTo(ReserveResult.of(Outcome.RESERVED));
@@ -141,7 +141,7 @@ class ReservationConcurrencyTest extends InventoryTestBase {
             String holder = reserved(line(b, 1));
 
             List<Object> results = runTogether(List.<Callable<Object>>of(
-                    () -> inventory.reserve(newId("chk"), List.of(line(c, 2), line(b, 1), line(a, 2))),
+                    () -> inventory.reserve(newId("chk"), DEADLINE, List.of(line(c, 2), line(b, 1), line(a, 2))),
                     () -> adjust(a, 1),
                     () -> inventory.release(holder)));
 
@@ -161,7 +161,7 @@ class ReservationConcurrencyTest extends InventoryTestBase {
         String checkoutId = newId("chk");
 
         List<Outcome> outcomes = runTogether(Collections.nCopies(20,
-                () -> inventory.reserve(checkoutId, List.of(line(sku, 3))).outcome()));
+                () -> inventory.reserve(checkoutId, DEADLINE, List.of(line(sku, 3))).outcome()));
 
         assertThat(Collections.frequency(outcomes, Outcome.RESERVED)).isEqualTo(1);
         assertThat(Collections.frequency(outcomes, Outcome.ALREADY_RESERVED)).isEqualTo(19);
@@ -196,7 +196,7 @@ class ReservationConcurrencyTest extends InventoryTestBase {
             String checkoutId = newId("chk");
 
             runTogether(List.<Callable<Object>>of(
-                    () -> inventory.reserve(checkoutId, List.of(line(sku, 1))),
+                    () -> inventory.reserve(checkoutId, DEADLINE, List.of(line(sku, 1))),
                     () -> inventory.cancelRestock(checkoutId)));
 
             assertThat(inventory.findReservationStatus(checkoutId))
@@ -218,7 +218,7 @@ class ReservationConcurrencyTest extends InventoryTestBase {
             int lineCount = 2 + random.nextInt(3);
             tasks.add(() -> {
                 String checkoutId = newId("chk");
-                inventory.reserve(checkoutId, shuffled.subList(0, lineCount).stream()
+                inventory.reserve(checkoutId, DEADLINE, shuffled.subList(0, lineCount).stream()
                         .map(sku -> line(sku, 1))
                         .toList());
                 switch (random.nextInt(4)) {

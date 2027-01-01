@@ -13,9 +13,11 @@ import io.github.joe830507.mercato.inventory.api.ReservationStatus;
 import io.github.joe830507.mercato.inventory.api.ReserveResult;
 import io.github.joe830507.mercato.inventory.api.StockAdjustment;
 import io.github.joe830507.mercato.inventory.api.StockLevel;
+import io.github.joe830507.mercato.inventory.internal.InventoryRepository.StockChange;
+import io.github.joe830507.mercato.inventory.internal.jooq.tables.records.StockMovementRecord;
+import io.github.joe830507.mercato.libs.observability.CorrelationId;
 import java.time.Clock;
-import java.time.OffsetDateTime;
-import java.time.ZoneOffset;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
@@ -25,10 +27,13 @@ import java.util.Optional;
 import java.util.Set;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.TransactionStatus;
+import org.springframework.transaction.TransactionSystemException;
+import org.springframework.transaction.support.TransactionCallback;
 import org.springframework.transaction.support.TransactionTemplate;
 
 /**
@@ -43,10 +48,17 @@ class InventoryService implements InventoryModuleApi {
     private final InventoryRepository repository;
     private final TransactionTemplate transaction;
     private final Clock clock;
+    private final int maxQuantityPerLine;
 
-    InventoryService(InventoryRepository repository, PlatformTransactionManager transactionManager, Clock clock) {
+    InventoryService(
+            InventoryRepository repository,
+            PlatformTransactionManager transactionManager,
+            Clock clock,
+            @Value("${mercato.inventory.max-quantity-per-line:99}") int maxQuantityPerLine
+    ) {
         this.repository = repository;
         this.clock = clock;
+        this.maxQuantityPerLine = maxQuantityPerLine;
         this.transaction = new TransactionTemplate(transactionManager);
         // A savepoint inside a caller's transaction, a new transaction otherwise. A refused command
         // can then undo its own partial work without marking the caller's transaction rollback-only.
@@ -54,29 +66,33 @@ class InventoryService implements InventoryModuleApi {
     }
 
     @Override
-    public ReserveResult reserve(String checkoutId, List<ReservationLine> lines) {
+    public ReserveResult reserve(String checkoutId, Instant paymentDeadlineAt, List<ReservationLine> lines) {
         requireCheckoutId(checkoutId);
-        requireDistinctLines(lines);
-        return transaction.execute(tx -> {
-            OffsetDateTime now = now();
-            if (!repository.insertReservationIfAbsent(checkoutId, HELD, now)) {
+        if (paymentDeadlineAt == null) {
+            throw new IllegalArgumentException("paymentDeadlineAt must not be null");
+        }
+        requireValidLines(lines);
+        return inTransaction(tx -> {
+            Instant now = clock.instant();
+            String correlationId = CorrelationId.current();
+            if (!repository.insertReservationIfAbsent(checkoutId, HELD, paymentDeadlineAt, now)) {
                 return replayReserve(checkoutId, lines);
             }
             // After a shortage the remaining lines are still tried, only to report every short SKU;
             // the rollback then returns whatever they took.
             List<String> unavailableSkuIds = new ArrayList<>();
             for (ReservationLine line : inLockOrder(lines)) {
-                Optional<String> sellerId =
+                Optional<StockChange> change =
                         repository.changeStock(line.skuId(), -line.quantity(), line.quantity(), now);
-                if (sellerId.isEmpty()) {
+                if (change.isEmpty()) {
                     unavailableSkuIds.add(line.skuId());
                 }
                 if (!unavailableSkuIds.isEmpty()) {
                     continue;
                 }
-                repository.insertLine(checkoutId, line, sellerId.get());
+                repository.insertLine(checkoutId, line, change.get().sellerId());
                 repository.insertCheckoutMovement(MovementType.RESERVE, checkoutId, line.skuId(),
-                        sellerId.get(), -line.quantity(), line.quantity(), now);
+                        change.get(), -line.quantity(), line.quantity(), correlationId, now);
             }
             if (!unavailableSkuIds.isEmpty()) {
                 tx.setRollbackOnly();
@@ -100,7 +116,7 @@ class InventoryService implements InventoryModuleApi {
     @Override
     public CommandResult commit(String checkoutId) {
         requireCheckoutId(checkoutId);
-        return transaction.execute(tx -> {
+        return inTransaction(tx -> {
             Optional<ReservationStatus> current = repository.lockReservation(checkoutId);
             if (current.isEmpty()) {
                 return new CommandResult(CommandResult.Outcome.NOT_FOUND, null);
@@ -116,13 +132,13 @@ class InventoryService implements InventoryModuleApi {
     @Override
     public CommandResult release(String checkoutId) {
         requireCheckoutId(checkoutId);
-        return transaction.execute(tx -> {
-            if (repository.insertReservationIfAbsent(checkoutId, RELEASED, now())) {
+        return inTransaction(tx -> {
+            if (repository.insertReservationIfAbsent(checkoutId, RELEASED, null, clock.instant())) {
                 return applied(RELEASED);
             }
             ReservationStatus current = lockExisting(checkoutId);
             return current == HELD
-                    ? transition(tx, checkoutId, MovementType.RELEASE, RELEASED, 1, -1)
+                    ? transition(tx, checkoutId, MovementType.RELEASE, current, RELEASED, 1, -1)
                     : unchanged(current);
         });
     }
@@ -130,18 +146,18 @@ class InventoryService implements InventoryModuleApi {
     @Override
     public CommandResult cancelRestock(String checkoutId) {
         requireCheckoutId(checkoutId);
-        return transaction.execute(tx -> {
-            if (repository.insertReservationIfAbsent(checkoutId, CANCELLED_RESTOCKED, now())) {
+        return inTransaction(tx -> {
+            if (repository.insertReservationIfAbsent(checkoutId, CANCELLED_RESTOCKED, null, clock.instant())) {
                 return applied(CANCELLED_RESTOCKED);
             }
             return switch (lockExisting(checkoutId)) {
                 case HELD -> transition(
-                        tx, checkoutId, MovementType.CANCEL_RESTOCK, CANCELLED_RESTOCKED, 1, -1);
+                        tx, checkoutId, MovementType.CANCEL_RESTOCK, HELD, CANCELLED_RESTOCKED, 1, -1);
                 case COMMITTED -> transition(
-                        tx, checkoutId, MovementType.CANCEL_RESTOCK, CANCELLED_RESTOCKED, 1, 0);
+                        tx, checkoutId, MovementType.CANCEL_RESTOCK, COMMITTED, CANCELLED_RESTOCKED, 1, 0);
                 case RELEASED -> {
                     // The stock already went back on sale; only close the checkout.
-                    repository.updateReservationStatus(checkoutId, CANCELLED_RESTOCKED, now());
+                    repository.updateReservationStatus(checkoutId, RELEASED, CANCELLED_RESTOCKED, clock.instant());
                     yield applied(CANCELLED_RESTOCKED);
                 }
                 case CANCELLED_RESTOCKED -> unchanged(CANCELLED_RESTOCKED);
@@ -152,7 +168,7 @@ class InventoryService implements InventoryModuleApi {
     @Override
     public CommandResult reacquire(String checkoutId) {
         requireCheckoutId(checkoutId);
-        return transaction.execute(tx -> {
+        return inTransaction(tx -> {
             Optional<ReservationStatus> current = repository.lockReservation(checkoutId);
             if (current.isEmpty()) {
                 return new CommandResult(CommandResult.Outcome.NOT_FOUND, null);
@@ -161,7 +177,7 @@ class InventoryService implements InventoryModuleApi {
                 case HELD -> commitHeld(tx, checkoutId);
                 case RELEASED -> repository.findLines(checkoutId).isEmpty()
                         ? new CommandResult(CommandResult.Outcome.NOT_FOUND, null)
-                        : transition(tx, checkoutId, MovementType.REACQUIRE, COMMITTED, -1, 0);
+                        : transition(tx, checkoutId, MovementType.REACQUIRE, RELEASED, COMMITTED, -1, 0);
                 case COMMITTED -> unchanged(COMMITTED);
                 case CANCELLED_RESTOCKED -> rejected("Reacquire", checkoutId, CANCELLED_RESTOCKED);
             };
@@ -170,31 +186,69 @@ class InventoryService implements InventoryModuleApi {
 
     @Override
     public AdjustmentOutcome adjustStock(StockAdjustment adjustment) {
-        return transaction.execute(tx -> {
-            OffsetDateTime now = now();
-            repository.insertStockIfAbsent(adjustment.skuId(), adjustment.sellerId(), now);
-            AdjustmentOutcome outcome = applyAdjustment(adjustment, now);
-            if (outcome != AdjustmentOutcome.APPLIED) {
+        return adjust(adjustment).outcome();
+    }
+
+    /**
+     * @param movement the ledger row with the quantities before and after; for {@code ALREADY_APPLIED}
+     *     the one written the first time, empty for every refusal
+     */
+    record AdjustmentResult(AdjustmentOutcome outcome, Optional<StockMovementRecord> movement) {
+
+        private static AdjustmentResult refused(AdjustmentOutcome outcome) {
+            return new AdjustmentResult(outcome, Optional.empty());
+        }
+    }
+
+    AdjustmentResult adjust(StockAdjustment adjustment) {
+        return inTransaction(tx -> {
+            AdjustmentResult result = applyAdjustment(adjustment, clock.instant());
+            if (result.outcome() != AdjustmentOutcome.APPLIED) {
                 tx.setRollbackOnly();
             }
-            return outcome;
+            return result;
         });
     }
 
-    private AdjustmentOutcome applyAdjustment(StockAdjustment adjustment, OffsetDateTime now) {
-        if (!repository.insertAdjustmentIfAbsent(adjustment, now)) {
-            return repository.findAdjustment(adjustment.adjustmentId()).equals(Optional.of(adjustment))
-                    ? AdjustmentOutcome.ALREADY_APPLIED
-                    : AdjustmentOutcome.ID_REUSED;
+    /**
+     * The stock row is locked before the key is looked up and the stock changed, so the order of a
+     * SKU's movements is the order in which they took effect.
+     */
+    private AdjustmentResult applyAdjustment(StockAdjustment adjustment, Instant now) {
+        repository.insertStockIfAbsent(adjustment.skuId(), adjustment.sellerId(), now);
+        String sellerId = repository.lockStock(adjustment.skuId())
+                .orElseThrow(() -> new IllegalStateException("Stock vanished: " + adjustment.skuId()));
+        if (!sellerId.equals(adjustment.sellerId())) {
+            log.error("Stock seller mismatch: sku_id={}, stock_seller_id={}, given_seller_id={}",
+                    adjustment.skuId(), sellerId, adjustment.sellerId());
+            return AdjustmentResult.refused(AdjustmentOutcome.SELLER_MISMATCH);
         }
-        Optional<String> sellerId =
+        Optional<StockMovementRecord> previous = repository.findAdjustment(adjustment.adjustmentId());
+        if (previous.isPresent()) {
+            return sameContent(previous.get(), adjustment)
+                    ? new AdjustmentResult(AdjustmentOutcome.ALREADY_APPLIED, previous)
+                    : AdjustmentResult.refused(AdjustmentOutcome.ID_REUSED);
+        }
+        Optional<StockChange> change =
                 repository.changeStock(adjustment.skuId(), adjustment.quantityDelta(), 0, now);
-        if (sellerId.isEmpty()) {
-            return AdjustmentOutcome.INSUFFICIENT_STOCK;
+        if (change.isEmpty()) {
+            // Removing stock can only run short, adding stock can only run over.
+            return AdjustmentResult.refused(adjustment.quantityDelta() < 0
+                    ? AdjustmentOutcome.INSUFFICIENT_STOCK
+                    : AdjustmentOutcome.STOCK_LIMIT_EXCEEDED);
         }
-        return sellerId.get().equals(adjustment.sellerId())
-                ? AdjustmentOutcome.APPLIED
-                : AdjustmentOutcome.SELLER_MISMATCH;
+        Optional<StockMovementRecord> movement =
+                repository.insertAdjustmentIfAbsent(adjustment, change.get(), now);
+        // Empty only if another SKU's adjustment took the same key in the meantime.
+        return movement.isPresent()
+                ? new AdjustmentResult(AdjustmentOutcome.APPLIED, movement)
+                : AdjustmentResult.refused(AdjustmentOutcome.ID_REUSED);
+    }
+
+    private static boolean sameContent(StockMovementRecord movement, StockAdjustment adjustment) {
+        return movement.getSkuId().equals(adjustment.skuId())
+                && movement.getAvailableDelta() == adjustment.quantityDelta()
+                && movement.getReason().equals(adjustment.reason());
     }
 
     @Override
@@ -213,36 +267,59 @@ class InventoryService implements InventoryModuleApi {
     }
 
     private CommandResult commitHeld(TransactionStatus tx, String checkoutId) {
-        return transition(tx, checkoutId, MovementType.COMMIT, COMMITTED, 0, -1);
+        return transition(tx, checkoutId, MovementType.COMMIT, HELD, COMMITTED, 0, -1);
     }
 
     /**
      * Moves every line of a locked reservation. The signs say how a line's quantity affects each
-     * counter. Only taking stock (a negative available sign) can fall short.
+     * counter. Taking stock (a negative available sign) can fall short; returning sold stock (which
+     * adds to the total) can run over the limit.
      */
     private CommandResult transition(
             TransactionStatus tx,
             String checkoutId,
             MovementType type,
+            ReservationStatus current,
             ReservationStatus target,
             int availableSign,
             int reservedSign
     ) {
-        OffsetDateTime now = now();
+        Instant now = clock.instant();
+        String correlationId = CorrelationId.current();
         for (ReservationLine line : inLockOrder(repository.findLines(checkoutId))) {
             int availableDelta = availableSign * line.quantity();
             int reservedDelta = reservedSign * line.quantity();
-            Optional<String> sellerId =
+            Optional<StockChange> change =
                     repository.changeStock(line.skuId(), availableDelta, reservedDelta, now);
-            if (sellerId.isEmpty()) {
+            if (change.isEmpty()) {
                 tx.setRollbackOnly();
-                return new CommandResult(CommandResult.Outcome.OUT_OF_STOCK, RELEASED);
+                return new CommandResult(availableSign < 0
+                        ? CommandResult.Outcome.OUT_OF_STOCK
+                        : CommandResult.Outcome.STOCK_LIMIT_EXCEEDED, current);
             }
-            repository.insertCheckoutMovement(
-                    type, checkoutId, line.skuId(), sellerId.get(), availableDelta, reservedDelta, now);
+            repository.insertCheckoutMovement(type, checkoutId, line.skuId(), change.get(),
+                    availableDelta, reservedDelta, correlationId, now);
         }
-        repository.updateReservationStatus(checkoutId, target, now);
+        repository.updateReservationStatus(checkoutId, current, target, now);
         return applied(target);
+    }
+
+    /** Every stock write goes through here: a savepoint or transaction with bounded waits. */
+    private <T> T inTransaction(TransactionCallback<T> work) {
+        try {
+            return transaction.execute(tx -> {
+                repository.limitWaits();
+                return work.doInTransaction(tx);
+            });
+        } catch (TransactionSystemException e) {
+            // After the transaction timeout the connection is gone, so the rollback fails too and would
+            // hide why: rethrow the failure that caused it.
+            if (e.getApplicationException() instanceof RuntimeException cause) {
+                cause.addSuppressed(e);
+                throw cause;
+            }
+            throw e;
+        }
     }
 
     private ReservationStatus lockExisting(String checkoutId) {
@@ -274,16 +351,16 @@ class InventoryService implements InventoryModuleApi {
         }
     }
 
-    private static void requireDistinctLines(List<ReservationLine> lines) {
+    private void requireValidLines(List<ReservationLine> lines) {
         if (lines == null || lines.isEmpty()) {
             throw new IllegalArgumentException("lines must not be empty");
         }
         if (lines.stream().map(ReservationLine::skuId).distinct().count() != lines.size()) {
             throw new IllegalArgumentException("lines must not repeat a skuId");
         }
-    }
-
-    private OffsetDateTime now() {
-        return OffsetDateTime.ofInstant(clock.instant(), ZoneOffset.UTC);
+        // Checked here and not in ReservationLine, which also reads lines stored under an older limit.
+        if (lines.stream().anyMatch(line -> line.quantity() > maxQuantityPerLine)) {
+            throw new IllegalArgumentException("quantity must not exceed " + maxQuantityPerLine);
+        }
     }
 }

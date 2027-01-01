@@ -5,6 +5,7 @@ import io.github.joe830507.mercato.inventory.api.InventoryCommand;
 import io.github.joe830507.mercato.inventory.api.InventoryCommandType;
 import io.github.joe830507.mercato.inventory.api.InventoryModuleApi;
 import io.github.joe830507.mercato.libs.eventenvelope.EventEnvelope;
+import io.github.joe830507.mercato.libs.observability.CorrelationId;
 import io.github.joe830507.mercato.libs.outbox.EventConsumer;
 import io.github.joe830507.mercato.libs.outbox.InProcessEventPublisher;
 import io.github.joe830507.mercato.libs.outbox.InboxGuard;
@@ -15,6 +16,7 @@ import io.micrometer.core.instrument.MeterRegistry;
 import jakarta.annotation.PostConstruct;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.slf4j.MDC;
 import org.springframework.stereotype.Component;
 import tools.jackson.core.JacksonException;
 import tools.jackson.core.type.TypeReference;
@@ -66,7 +68,10 @@ class InventoryCommandConsumer implements EventConsumer {
 
     @Override
     public void accept(OutboxEvent event) {
-        inbox.executeOnce(CONSUMER_GROUP, event, () -> handle(event));
+        // The ledger and the logs carry the ID of the request that caused the command.
+        try (MDC.MDCCloseable ignored = MDC.putCloseable(CorrelationId.MDC_KEY, event.correlationId())) {
+            inbox.executeOnce(CONSUMER_GROUP, event, () -> handle(event));
+        }
     }
 
     private void handle(OutboxEvent event) {
@@ -85,6 +90,8 @@ class InventoryCommandConsumer implements EventConsumer {
         switch (result.outcome()) {
             case APPLIED, UNCHANGED -> { }
             case REJECTED, NOT_FOUND, OUT_OF_STOCK -> reportRejection(event, checkoutId, result);
+            // Someone has to make room first, then replay the event.
+            case STOCK_LIMIT_EXCEEDED -> throw unprocessable(event, "restocking would exceed the stock limit", null);
         }
     }
 

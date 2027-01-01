@@ -29,7 +29,7 @@ class ReservationTest extends InventoryTestBase {
         String checkoutId = newId("chk");
         var lines = skus.stream().map(sku -> line(sku, 2)).toList();
 
-        assertThat(inventory.reserve(checkoutId, lines))
+        assertThat(inventory.reserve(checkoutId, DEADLINE, lines))
                 .isEqualTo(ReserveResult.outOfStock(List.of(skus.get(shortIndex))));
 
         for (int i = 0; i < 3; i++) {
@@ -40,7 +40,7 @@ class ReservationTest extends InventoryTestBase {
         assertThat(countRows("stock_movement", checkoutId)).isZero();
 
         adjust(skus.get(shortIndex), 1);
-        assertThat(inventory.reserve(checkoutId, lines).outcome()).isEqualTo(Outcome.RESERVED);
+        assertThat(inventory.reserve(checkoutId, DEADLINE, lines).outcome()).isEqualTo(Outcome.RESERVED);
     }
 
     @Test
@@ -48,7 +48,7 @@ class ReservationTest extends InventoryTestBase {
         String known = newSku("a", 1);
         String unknown = newId("sku_z");
 
-        assertThat(inventory.reserve(newId("chk"), List.of(line(known, 1), line(unknown, 1))))
+        assertThat(inventory.reserve(newId("chk"), DEADLINE, List.of(line(known, 1), line(unknown, 1))))
                 .isEqualTo(ReserveResult.outOfStock(List.of(unknown)));
         assertStock(known, 1, 0);
     }
@@ -71,7 +71,7 @@ class ReservationTest extends InventoryTestBase {
             List<ReservationLine> lines = new ArrayList<>(skus.stream().map(sku -> line(sku, 2)).toList());
             Collections.shuffle(lines, new Random(shortSet));
 
-            assertThat(inventory.reserve(checkoutId, lines)).isEqualTo(ReserveResult.outOfStock(shortSkus));
+            assertThat(inventory.reserve(checkoutId, DEADLINE, lines)).isEqualTo(ReserveResult.outOfStock(shortSkus));
 
             for (int i = 0; i < skus.size(); i++) {
                 String sku = skus.get(i);
@@ -96,7 +96,7 @@ class ReservationTest extends InventoryTestBase {
 
         new TransactionTemplate(TRANSACTIONS).executeWithoutResult(tx -> {
             inventory.commit(committedCheckout);
-            assertThat(inventory.reserve(refusedCheckout, List.of(line(plenty, 2), line(scarce, 2))).outcome())
+            assertThat(inventory.reserve(refusedCheckout, DEADLINE, List.of(line(plenty, 2), line(scarce, 2))).outcome())
                     .isEqualTo(Outcome.OUT_OF_STOCK);
         });
 
@@ -111,7 +111,7 @@ class ReservationTest extends InventoryTestBase {
         String checkoutId = newId("chk");
 
         new TransactionTemplate(TRANSACTIONS).executeWithoutResult(tx -> {
-            assertThat(inventory.reserve(checkoutId, List.of(line(sku, 1))).outcome()).isEqualTo(Outcome.RESERVED);
+            assertThat(inventory.reserve(checkoutId, DEADLINE, List.of(line(sku, 1))).outcome()).isEqualTo(Outcome.RESERVED);
             tx.setRollbackOnly();
         });
 
@@ -125,10 +125,10 @@ class ReservationTest extends InventoryTestBase {
         String b = newSku("b", 5);
         String checkoutId = reserved(line(a, 1), line(b, 2));
 
-        assertThat(inventory.reserve(checkoutId, List.of(line(b, 2), line(a, 1))).outcome())
+        assertThat(inventory.reserve(checkoutId, DEADLINE, List.of(line(b, 2), line(a, 1))).outcome())
                 .isEqualTo(Outcome.ALREADY_RESERVED);
         inventory.commit(checkoutId);
-        assertThat(inventory.reserve(checkoutId, List.of(line(b, 2), line(a, 1))).outcome())
+        assertThat(inventory.reserve(checkoutId, DEADLINE, List.of(line(b, 2), line(a, 1))).outcome())
                 .isEqualTo(Outcome.ALREADY_RESERVED);
         assertStock(a, 4, 0);
         assertStock(b, 3, 0);
@@ -139,7 +139,7 @@ class ReservationTest extends InventoryTestBase {
         String sku = newSku("a", 5);
         String checkoutId = reserved(line(sku, 1));
 
-        assertThat(inventory.reserve(checkoutId, List.of(line(sku, 2))).outcome())
+        assertThat(inventory.reserve(checkoutId, DEADLINE, List.of(line(sku, 2))).outcome())
                 .isEqualTo(Outcome.LINES_MISMATCH);
         assertStock(sku, 4, 1);
     }
@@ -148,11 +148,11 @@ class ReservationTest extends InventoryTestBase {
     void invalidRequestsAreRejectedBeforeTouchingStock() {
         String sku = newSku("a", 5);
 
-        assertThatThrownBy(() -> inventory.reserve(newId("chk"), List.of()))
+        assertThatThrownBy(() -> inventory.reserve(newId("chk"), DEADLINE, List.of()))
                 .isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> inventory.reserve(newId("chk"), List.of(line(sku, 1), line(sku, 1))))
+        assertThatThrownBy(() -> inventory.reserve(newId("chk"), DEADLINE, List.of(line(sku, 1), line(sku, 1))))
                 .isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> inventory.reserve(" ", List.of(line(sku, 1))))
+        assertThatThrownBy(() -> inventory.reserve(" ", DEADLINE, List.of(line(sku, 1))))
                 .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> line(sku, 0)).isInstanceOf(IllegalArgumentException.class);
         assertStock(sku, 5, 0);
