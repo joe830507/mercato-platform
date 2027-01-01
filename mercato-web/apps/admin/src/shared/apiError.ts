@@ -2,6 +2,7 @@
  * 只保留可以顯示與回報的欄位。`detail`、`details` 與回應本文可能含個資，不放進錯誤物件。
  */
 export class ApiError extends Error {
+  readonly displayMessage?: string;
   readonly status?: number;
   readonly code?: string;
   readonly correlationId?: string;
