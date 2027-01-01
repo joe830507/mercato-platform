@@ -12,6 +12,8 @@ export type Filters = Pick<
 >;
 
 export class CatalogError extends ApiError {
+  override readonly displayMessage =
+    this.status === 503 ? '服務暫時無法使用，請稍後再試。' : undefined;
   readonly fields: Pick<Catalog['schemas']['FieldError'], 'field' | 'code'>[];
 
   constructor(response: Response, body: unknown) {

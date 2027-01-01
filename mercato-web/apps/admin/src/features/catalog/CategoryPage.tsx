@@ -2,7 +2,6 @@ import { Alert, Button, Group, Paper, Skeleton, Stack, Text, Title } from '@mant
 import { useState } from 'react';
 
 import { pages } from '../../app/pages';
-import { useCurrentStaff } from '../../auth/currentStaff';
 import { ApiErrorAlert, LoadErrorAlert } from '../../shared/ApiErrorAlert';
 import { ErrorPage } from '../../shared/ErrorPage';
 import { CatalogError, useCategories, type Action, type Category } from './api';
@@ -10,8 +9,6 @@ import { CategoryDialog } from './CategoryDialog';
 import { ViewProducts } from './ViewProducts';
 
 export function CategoryPage() {
-  const staff = useCurrentStaff();
-  const writable = staff.status === 'ready' && staff.can('catalog:category:write');
   const query = useCategories();
   const [action, setAction] = useState<Action>();
   const [notice, setNotice] = useState<{ message: string; warning?: boolean }>();
@@ -42,25 +39,21 @@ export function CategoryPage() {
             </Text>
             <Group gap="xs">
               {!children.has(id) && <ViewProducts category={category} />}
-              {writable && (
-                <>
-                  {depth < 2 && (
-                    <Button variant="light" onClick={() => open({ kind: 'create', category })}>
-                      新增子分類
-                    </Button>
-                  )}
-                  <Button variant="default" onClick={() => open({ kind: 'rename', category })}>
-                    更名
-                  </Button>
-                  <Button
-                    variant="subtle"
-                    color="red"
-                    onClick={() => open({ kind: 'delete', category })}
-                  >
-                    刪除
-                  </Button>
-                </>
+              {depth < 2 && (
+                <Button variant="light" onClick={() => open({ kind: 'create', category })}>
+                  新增子分類
+                </Button>
               )}
+              <Button variant="default" onClick={() => open({ kind: 'rename', category })}>
+                更名
+              </Button>
+              <Button
+                variant="subtle"
+                color="red"
+                onClick={() => open({ kind: 'delete', category })}
+              >
+                刪除
+              </Button>
             </Group>
           </Group>
           {tree(id, depth + 1)}
@@ -80,7 +73,7 @@ export function CategoryPage() {
     <Stack>
       <Group justify="space-between">
         <Title order={2}>{pages.categories.title}（最多 3 層）</Title>
-        {writable && query.isSuccess && (
+        {query.isSuccess && (
           <Button onClick={() => open({ kind: 'create' })}>新增根分類</Button>
         )}
       </Group>
@@ -105,7 +98,6 @@ export function CategoryPage() {
       {action && (
         <CategoryDialog
           action={action}
-          writable={writable}
           reload={async () => (await query.refetch({ throwOnError: true })).data ?? []}
           close={(message) => {
             setAction(undefined);

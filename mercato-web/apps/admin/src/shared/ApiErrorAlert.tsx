@@ -6,7 +6,7 @@ import { ApiError, errorMessage, isRetryableRead, readErrorMessage } from './api
 export function ApiErrorAlert({
   error,
   title,
-  message = errorMessage(error),
+  message: fallback = errorMessage(error),
   retrying = false,
   onRetry,
 }: {
@@ -17,6 +17,7 @@ export function ApiErrorAlert({
   retrying?: boolean;
   onRetry?: () => void;
 }) {
+  const message = error instanceof ApiError ? error.displayMessage ?? fallback : fallback;
   return (
     <Alert color="red" title={title}>
       <Stack align="flex-start" gap="xs">

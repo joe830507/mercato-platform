@@ -7,8 +7,8 @@
     ".": "./src/index.ts"
   },
   "scripts": {
-    "generate": "openapi-typescript ../../../docs/api/iam-openapi.yaml -o src/generated/iam.ts",
-    "check:generated": "openapi-typescript ../../../docs/api/iam-openapi.yaml -o src/generated/iam.ts --check",
+    "generate": "openapi-typescript ../../../docs/api/iam-openapi.yaml -o src/generated/iam.ts && openapi-typescript ../../../docs/api/catalog-search-openapi.yaml -o src/generated/catalog.ts",
+    "check:generated": "openapi-typescript ../../../docs/api/iam-openapi.yaml -o src/generated/iam.ts --check && openapi-typescript ../../../docs/api/catalog-search-openapi.yaml -o src/generated/catalog.ts --check",
     "typecheck": "tsc -p tsconfig.json"
   },
   "dependencies": {

@@ -20,7 +20,7 @@ export const pages = {
     path: '/categories',
     title: '分類管理',
     nav: true,
-    permissions: ['catalog:category:read'],
+    permissions: ['catalog:category:write'],
   },
   accounts: { path: '/accounts', title: '帳號管理', nav: true, permissions: ['iam:account:read'] },
   accountCreate: {

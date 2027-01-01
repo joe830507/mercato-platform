@@ -14,6 +14,7 @@ type Recovery =
   | { state: 'loading' }
   | { state: 'failed'; error: unknown }
   | { state: 'closed'; message: string }
+  | { state: 'matched'; name: string }
   | { state: 'compare'; latest: Category };
 
 const leaveMessage = '有尚未儲存的變更，確定要放棄嗎？';
@@ -33,12 +34,10 @@ function useUnsavedChanges(dirty: boolean) {
 
 export function CategoryDialog({
   action,
-  writable,
   reload,
   close,
 }: {
   action: Action;
-  writable: boolean;
   reload: () => Promise<Category[]>;
   close: (success?: string) => void;
 }) {
@@ -53,12 +52,13 @@ export function CategoryDialog({
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<unknown>();
   const [recovery, setRecovery] = useState<Recovery>();
-  const dirty = name !== original || reason !== '';
+  const compare = recovery?.state === 'compare';
+  const matched = recovery?.state === 'matched';
+  const dirty = !matched && (name !== original || reason !== '');
   useUnsavedChanges(dirty);
   const local = validateCategory(name, reason);
   const server = categoryErrors(error, deleting);
   const code = error instanceof CatalogError ? error.code : undefined;
-  const compare = recovery?.state === 'compare';
   const title = deleting
     ? '刪除「' + category.name + '」？'
     : kind === 'rename'
@@ -86,6 +86,8 @@ export function CategoryDialog({
         });
       } else if (!latest || (failure instanceof CatalogError && failure.code === 'NOT_FOUND')) {
         setRecovery({ state: 'closed', message: '這個分類已不存在，已重新載入。' });
+      } else if (kind === 'rename' && latest.name === name.trim()) {
+        setRecovery({ state: 'matched', name: latest.name });
       } else if (deleting && rows.some((row) => row.parentId === latest.categoryId)) {
         setRecovery({ state: 'closed', message: '請先刪除底下的子分類。' });
       } else {
@@ -97,7 +99,7 @@ export function CategoryDialog({
   }
 
   async function submit() {
-    if (!writable || pending || (recovery && recovery.state !== 'compare')) return;
+    if (pending || (recovery && recovery.state !== 'compare')) return;
     setTouched({ name: true, reason: true });
     if (!deleting && (local.name || local.reason)) return;
     // 只有使用者確認比較內容後才改用最新版本，背景查詢不影響開啟時的快照。
@@ -115,7 +117,7 @@ export function CategoryDialog({
       setError(failure);
       if (
         !(failure instanceof CatalogError) ||
-        (!failure.code && (failure.status ?? 0) >= 500) ||
+        (!failure.code && failure.status !== 503 && (failure.status ?? 0) >= 500) ||
         failure.code === 'VERSION_CONFLICT' ||
         failure.code === 'NOT_FOUND' ||
         (kind === 'create' && failure.fields.some((e) => e.field === 'parentId'))
@@ -125,6 +127,19 @@ export function CategoryDialog({
     } finally {
       setPending(false);
     }
+  }
+
+  if (matched) {
+    return (
+      <Modal opened onClose={cancel} title={title} withCloseButton={false}>
+        <Stack>
+          <Text>分類名稱已經是「{recovery.name}」，不需要再送出。</Text>
+          <Group justify="flex-end">
+            <Button onClick={cancel}>關閉</Button>
+          </Group>
+        </Stack>
+      </Modal>
+    );
   }
 
   return (
@@ -160,7 +175,7 @@ export function CategoryDialog({
                 required
                 value={name}
                 description={reasonLength(name) + ' / 100'}
-                readOnly={pending || !writable}
+                readOnly={pending || recovery?.state === 'loading'}
                 error={server.name ?? (touched.name && local.name)}
                 onBlur={() => setTouched((t) => ({ ...t, name: true }))}
                 onChange={(e) => {
@@ -172,7 +187,7 @@ export function CategoryDialog({
                 label="原因（選填）"
                 required={false}
                 value={reason}
-                readOnly={pending || !writable}
+                readOnly={pending || recovery?.state === 'loading'}
                 error={server.reason ?? (touched.reason && local.reason)}
                 onBlur={() => setTouched((t) => ({ ...t, reason: true }))}
                 onChange={(value) => {
@@ -194,32 +209,29 @@ export function CategoryDialog({
             />
           )}
           {recovery?.state === 'closed' && <Text>{recovery.message}</Text>}
-          {compare &&
-            (recovery.latest.name === name.trim() && !deleting ? (
-              <Text>你要修改的欄位沒有被改動，分類的其他內容已更新。</Text>
-            ) : (
-              <Table style={{ overflowWrap: 'anywhere', tableLayout: 'fixed' }}>
-                <Table.Thead>
-                  <Table.Tr>
-                    <Table.Th>欄位</Table.Th>
-                    <Table.Th>目前的內容</Table.Th>
-                    <Table.Th>你輸入的內容</Table.Th>
-                  </Table.Tr>
-                </Table.Thead>
-                <Table.Tbody>
-                  <Table.Tr>
-                    <Table.Td>名稱</Table.Td>
-                    <Table.Td>{recovery.latest.name}</Table.Td>
-                    <Table.Td>{deleting ? '刪除「' + category.name + '」' : name.trim()}</Table.Td>
-                  </Table.Tr>
-                </Table.Tbody>
-              </Table>
-            ))}
+          {compare && (
+            <Table style={{ overflowWrap: 'anywhere', tableLayout: 'fixed' }}>
+              <Table.Thead>
+                <Table.Tr>
+                  <Table.Th>欄位</Table.Th>
+                  <Table.Th>目前的內容</Table.Th>
+                  <Table.Th>你輸入的內容</Table.Th>
+                </Table.Tr>
+              </Table.Thead>
+              <Table.Tbody>
+                <Table.Tr>
+                  <Table.Td>名稱</Table.Td>
+                  <Table.Td>{recovery.latest.name}</Table.Td>
+                  <Table.Td>{deleting ? '刪除「' + category.name + '」' : name.trim()}</Table.Td>
+                </Table.Tr>
+              </Table.Tbody>
+            </Table>
+          )}
           <Group justify="flex-end">
             <Button variant="default" disabled={pending} onClick={cancel}>
-              {compare ? '放棄我的變更' : recovery || !writable ? '關閉' : '取消'}
+              {compare ? '放棄我的變更' : recovery ? '關閉' : '取消'}
             </Button>
-            {writable && (!recovery || compare) && (
+            {(!recovery || compare) && (
               <Button
                 type={compare ? 'button' : 'submit'}
                 onClick={compare ? () => void submit() : undefined}

@@ -12,7 +12,7 @@ import { validateCategory } from './categoryValidation';
 const list = '/api/v1/products/categories';
 const categories = '/api/v1/admin/catalog/categories';
 const products = '/api/v1/admin/catalog/products';
-const read = 'catalog:category:read';
+const unavailable = '服務暫時無法使用，請稍後再試。';
 const write = 'catalog:category:write';
 const productRead = 'catalog:product:read';
 const root = { categoryId: 'a', name: '家電', parentId: null, version: 2 };
@@ -28,7 +28,7 @@ const product = {
   maxPriceMinor: 159000,
 };
 
-function open(path = '/categories', permissions = [read, write]) {
+function open(path = '/categories', permissions = [write]) {
   renderApp(path, (children) => (
     <FakeCurrentStaffProvider staff={fakeStaff({ permissions })}>
       {children}
@@ -51,10 +51,10 @@ afterEach(() => vi.restoreAllMocks());
 
 describe('後台權限', () => {
   it.each(['/categories', '/products', '/products/new', '/products/p'])(
-    '%s 缺少讀取權限不送請求',
+    '%s 缺少必要權限不送請求',
     (path) => {
       const fetch = vi.spyOn(globalThis, 'fetch');
-      open(path, [write, 'catalog:product:write']);
+      open(path, ['catalog:product:write']);
       expect(screen.getByText('你沒有權限檢視這個頁面。')).toBeVisible();
       expect(screen.queryByText('商品管理')).toBeNull();
       expect(screen.queryByText('分類管理')).toBeNull();
@@ -62,7 +62,16 @@ describe('後台權限', () => {
     },
   );
 
-  it('分類唯讀，查看商品只帶分類', async () => {
+  it('只有分類寫入權限可進入分類管理，但看不到查看商品', async () => {
+    server.use(http.get(list, () => HttpResponse.json([root])));
+    open();
+    await screen.findByText('家電');
+    expect(screen.getByText('分類管理')).toBeVisible();
+    expect(await button('更名')).toBeVisible();
+    expect(screen.queryByText('查看商品')).toBeNull();
+  });
+
+  it('有商品讀取權限時查看商品只帶分類', async () => {
     let params: URLSearchParams | undefined;
     server.use(
       http.get(list, () => HttpResponse.json([root])),
@@ -71,9 +80,8 @@ describe('後台權限', () => {
         return HttpResponse.json({ items: [], hasMore: false });
       }),
     );
-    const user = open('/categories', [read, productRead]);
+    const user = open('/categories', [write, productRead]);
     await screen.findByText('家電');
-    expect(screen.queryByRole('button', { name: /新增|更名|刪除/ })).toBeNull();
     await user.click(screen.getByText('查看商品'));
     await screen.findByText('找不到符合條件的商品。');
     expect(params?.toString()).toBe('categoryId=a');
@@ -160,6 +168,53 @@ describe('分類', () => {
     expect(screen.getByDisplayValue('耳機')).toBeVisible();
   });
 
+  it.each([
+    ['斷線', () => HttpResponse.error()],
+    ['版本衝突', () => problem(409, 'VERSION_CONFLICT')],
+  ] as const)('更名%s後重讀同名，只能直接關閉', async (_, fail) => {
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    let writes = 0;
+    server.use(
+      http.get(list, () => HttpResponse.json([writes ? { ...root, name: '新家電', version: 3 } : root])),
+      http.put(categories + '/a', () => {
+        writes++;
+        return fail();
+      }),
+    );
+    const user = open();
+    await user.click(await button('更名'));
+    change(/名稱/, ' 新家電 ');
+    change(/原因/, '修改分類名稱');
+    await user.click(await button('儲存'));
+    await screen.findByText('分類名稱已經是「新家電」，不需要再送出。');
+    expect(screen.queryByText('用我的內容再送一次')).toBeNull();
+    expect(screen.queryByText('分類已被更新')).toBeNull();
+    await user.click(await button('關閉'));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(confirm).not.toHaveBeenCalled();
+    expect(writes).toBe(1);
+  });
+
+  it('分類讀取 503 未附錯誤碼仍顯示服務訊息', async () => {
+    server.use(http.get(list, () => new HttpResponse(null, { status: 503 })));
+    open();
+    await screen.findByText(unavailable);
+  });
+
+  it('分類寫入 503 保留輸入與錯誤編號', async () => {
+    server.use(
+      http.get(list, () => HttpResponse.json([])),
+      http.post(categories, () => problem(503, 'SERVICE_UNAVAILABLE')),
+    );
+    const user = open();
+    await user.click(await button('新增根分類'));
+    change(/名稱/, '家電');
+    await user.click(await button('新增'));
+    await screen.findByText(unavailable);
+    expect(screen.getByDisplayValue('家電')).toBeVisible();
+    expect(screen.getByText('錯誤編號：trace-1')).toBeVisible();
+  });
+
   it('衝突重讀失敗不可送，重試成功後由使用者明確採用新版本', async () => {
     let reads = 0;
     const bodies: unknown[] = [];
@@ -182,7 +237,7 @@ describe('分類', () => {
     change(/名稱/, '我的名稱');
     change(/原因/, ' 修改分類名稱 ');
     await user.click(await button('儲存'));
-    await screen.findByText('無法載入最新內容。');
+    await screen.findByText(unavailable);
     expect(screen.queryByText('用我的內容再送一次')).toBeNull();
     await user.click(await button('重試'));
     const retry = await button('用我的內容再送一次');
@@ -355,6 +410,7 @@ describe('商品', () => {
     const user = open('/products', [productRead]);
     await user.click(await button('載入更多'));
     await screen.findByText('無法載入商品清單。');
+    expect(screen.getByText(unavailable)).toBeVisible();
     expect(screen.getByText('FUTURE')).toBeVisible();
     expect(screen.getByText('—')).toBeVisible();
     expect(screen.queryByRole('link', { name: '耳機' })).toBeNull();

@@ -4,17 +4,123 @@
  */
 
 export interface paths {
-    "/api/v1/products/categories": {
+    "/api/v1/search/products": {
         parameters: {
             query?: never;
             header?: {
+                /**
+                 * @description 選填的追蹤 ID。不合格式時改用系統產生的值，不會回錯誤；實際使用的值見回應的同名標頭。
+                 * @example req_9f2a4c1d8b3e4a70
+                 */
                 "X-Correlation-Id"?: components["parameters"]["CorrelationId"];
             };
             path?: never;
             cookie?: never;
         };
-        /** 取得全部分類 */
+        /**
+         * 搜尋商品
+         * @description 只回上架中且至少有一個可售 SKU 的商品。各條件之間是「且」。結果來自索引，商品異動約數秒後生效；詳情與結帳一律以主資料為準。
+         *
+         *     * 全部缺貨的商品仍會出現，`inStock` 為 `false`，畫面標示「暫時缺貨」。`inStock` 只供顯示，能不能買以結帳為準。
+         *     * 查詢庫存失敗時，整個請求回 `503 SERVICE_UNAVAILABLE`，不回部分結果，也不會把商品當成缺貨。前端顯示可重試的錯誤。
+         *     * 價格區間只要有任一可售 SKU 落在範圍內（含上下限）就符合，因此回傳的最低價或最高價可能在範圍外。
+         *     * 空字串的 `categoryId`、`brand` 與空白的 `keyword` 都視為沒有條件。
+         */
+        get: operations["searchProducts"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/products/{productId}": {
+        parameters: {
+            query?: never;
+            header?: {
+                /**
+                 * @description 選填的追蹤 ID。不合格式時改用系統產生的值，不會回錯誤；實際使用的值見回應的同名標頭。
+                 * @example req_9f2a4c1d8b3e4a70
+                 */
+                "X-Correlation-Id"?: components["parameters"]["CorrelationId"];
+            };
+            path: {
+                /**
+                 * @description 商品 ID。格式不符視為不存在，回 `404`
+                 * @example prd_019403f08a1c7b2e9c44000000000001
+                 */
+                productId: components["parameters"]["ProductId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * 取得商品詳情
+         * @description 直接讀主資料，下架與改價立即生效。只回可售的 SKU，不回貨號、狀態與版本。
+         *
+         *     * 草稿、下架、封存、沒有可售 SKU、不存在，以及格式不符的 ID，一律回相同的 `404 NOT_FOUND`。
+         *     * 回應不可快取（`Cache-Control: no-store`，含 `404`），否則下架與改價不會立即生效。
+         *     * 不含庫存。畫面另外呼叫 `GET /api/v1/inventory/availability`，並處理它載入中與失敗的樣子。
+         */
+        get: operations["getProduct"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/products/categories": {
+        parameters: {
+            query?: never;
+            header?: {
+                /**
+                 * @description 選填的追蹤 ID。不合格式時改用系統產生的值，不會回錯誤；實際使用的值見回應的同名標頭。
+                 * @example req_9f2a4c1d8b3e4a70
+                 */
+                "X-Correlation-Id"?: components["parameters"]["CorrelationId"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 取得全部分類
+         * @description 一次回全部分類，不分頁。依層級由上到下，同層再依分類 ID 由小到大，因此上層一定排在子分類之前，同層順序固定。回應維持現有的陣列格式，新增 `version`。後台也用這個端點讀取分類，更名與刪除時把 `version` 當成 `expectedVersion`。
+         *
+         *     沒有任何分類的 `parentId` 指向它，就是葉節點，可以掛商品。
+         */
         get: operations["listCategories"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/inventory/availability": {
+        parameters: {
+            query?: never;
+            header?: {
+                /**
+                 * @description 選填的追蹤 ID。不合格式時改用系統產生的值，不會回錯誤；實際使用的值見回應的同名標頭。
+                 * @example req_9f2a4c1d8b3e4a70
+                 */
+                "X-Correlation-Id"?: components["parameters"]["CorrelationId"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 查詢 SKU 是否有貨
+         * @description 只回是否有貨，不回數量。只供顯示，能不能買以結帳為準。回應不可快取（`Cache-Control: no-store`）。
+         *
+         *     * 一次 1 至 100 個，逗號分隔；重複的合併成一筆，合併後才計算數量。回應依第一次出現的順序。
+         *     * 不存在的 SKU 與沒有庫存資料的 SKU 都回 `false`，不回 `404`。
+         *     * 沒帶 `skuIds`、含空的項目（例如 `a,,b`）或 ID 格式不符，回 `400`。
+         */
+        get: operations["getAvailability"];
         put?: never;
         post?: never;
         delete?: never;
@@ -27,15 +133,367 @@ export interface paths {
         parameters: {
             query?: never;
             header?: {
+                /**
+                 * @description 選填的追蹤 ID。不合格式時改用系統產生的值，不會回錯誤；實際使用的值見回應的同名標頭。
+                 * @example req_9f2a4c1d8b3e4a70
+                 */
                 "X-Correlation-Id"?: components["parameters"]["CorrelationId"];
             };
             path?: never;
             cookie?: never;
         };
-        /** 查詢商品清單 */
+        /**
+         * 查詢商品清單
+         * @description 回任何狀態的商品摘要，依建立時間由新到舊，同時間再依商品 ID。空字串的篩選視為沒有條件。
+         *
+         *     建立商品的回應遺失時，用 `skuCode` 查詢確認是否已建立。
+         */
         get: operations["listAdminProducts"];
         put?: never;
+        /**
+         * 建立商品
+         * @description 建立 `DRAFT` 商品，可同時建立 0 至 100 個 SKU，全部成功或全部不寫入。商品 ID、SKU ID 與賣家由後端填入。
+         *
+         *     * 只有 `title`、`categoryId` 必填；沒帶的 `description` 為空字串、`brand` 為 `null`、`images` 與 `skus` 為空清單。
+         *     * SKU 的 `status` 預設 `ACTIVE`，商品上架前買家看不到。
+         *     * 同一份請求內的 SKU 彼此衝突，也回相同的 `409`。
+         *     * **貨號是自然鍵**：回應遺失後重送會得到 `409 SKU_CODE_EXISTS`，請改用貨號查詢確認。沒有帶 SKU 的草稿沒有這層保護，重送會多一份草稿。
+         */
+        post: operations["createProduct"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/catalog/products/{productId}": {
+        parameters: {
+            query?: never;
+            header?: {
+                /**
+                 * @description 選填的追蹤 ID。不合格式時改用系統產生的值，不會回錯誤；實際使用的值見回應的同名標頭。
+                 * @example req_9f2a4c1d8b3e4a70
+                 */
+                "X-Correlation-Id"?: components["parameters"]["CorrelationId"];
+            };
+            path: {
+                /**
+                 * @description 商品 ID。格式不符視為不存在，回 `404`
+                 * @example prd_019403f08a1c7b2e9c44000000000001
+                 */
+                productId: components["parameters"]["ProductId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * 取得後台商品詳情
+         * @description 回任何狀態的完整商品，含停售的 SKU、貨號與 `version`。
+         */
+        get: operations["getAdminProduct"];
+        /**
+         * 更新商品基本資料
+         * @description **整份取代**名稱、描述、分類、品牌與圖片，不影響 SKU、價格與狀態。
+         *
+         *     * 每個欄位都必須帶，沒帶回 `400`（`REQUIRED`），避免漏帶欄位而清空資料。清除品牌用 `null`，清除圖片用空清單。
+         *     * 上架中的商品不能移除主圖，回 `409 PRIMARY_IMAGE_REQUIRED`，要先下架。原本就沒有圖片的既有商品，仍可修改其他欄位。
+         *     * **封存的商品只能改分類**：其他欄位照原值送回；任何一個不同就回 `409 INVALID_STATUS_TRANSITION`。新分類也必須是葉節點。
+         */
+        put: operations["updateProduct"];
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/catalog/products/{productId}/publish": {
+        parameters: {
+            query?: never;
+            header?: {
+                /**
+                 * @description 選填的追蹤 ID。不合格式時改用系統產生的值，不會回錯誤；實際使用的值見回應的同名標頭。
+                 * @example req_9f2a4c1d8b3e4a70
+                 */
+                "X-Correlation-Id"?: components["parameters"]["CorrelationId"];
+            };
+            path: {
+                /**
+                 * @description 商品 ID。格式不符視為不存在，回 `404`
+                 * @example prd_019403f08a1c7b2e9c44000000000001
+                 */
+                productId: components["parameters"]["ProductId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 上架商品
+         * @description `DRAFT` 或 `INACTIVE` 改為 `ACTIVE`，並更新 `listedAt`。先檢查至少有一個可售 SKU，再檢查有主圖。
+         *
+         *     已經上架時回 `200` 與現況，不更新 `listedAt`。
+         */
+        post: operations["publishProduct"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/catalog/products/{productId}/unpublish": {
+        parameters: {
+            query?: never;
+            header?: {
+                /**
+                 * @description 選填的追蹤 ID。不合格式時改用系統產生的值，不會回錯誤；實際使用的值見回應的同名標頭。
+                 * @example req_9f2a4c1d8b3e4a70
+                 */
+                "X-Correlation-Id"?: components["parameters"]["CorrelationId"];
+            };
+            path: {
+                /**
+                 * @description 商品 ID。格式不符視為不存在，回 `404`
+                 * @example prd_019403f08a1c7b2e9c44000000000001
+                 */
+                productId: components["parameters"]["ProductId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 下架商品
+         * @description `ACTIVE` 改為 `INACTIVE`，`reason` 必填。詳情與結帳立即生效，搜尋約數秒後生效。
+         *
+         *     已經下架時回 `200` 與現況；草稿回 `409 INVALID_STATUS_TRANSITION`。
+         */
+        post: operations["unpublishProduct"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/catalog/products/{productId}/archive": {
+        parameters: {
+            query?: never;
+            header?: {
+                /**
+                 * @description 選填的追蹤 ID。不合格式時改用系統產生的值，不會回錯誤；實際使用的值見回應的同名標頭。
+                 * @example req_9f2a4c1d8b3e4a70
+                 */
+                "X-Correlation-Id"?: components["parameters"]["CorrelationId"];
+            };
+            path: {
+                /**
+                 * @description 商品 ID。格式不符視為不存在，回 `404`
+                 * @example prd_019403f08a1c7b2e9c44000000000001
+                 */
+                productId: components["parameters"]["ProductId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 封存商品
+         * @description `DRAFT`、`ACTIVE`、`INACTIVE` 都可以封存，`reason` 必填。**封存是終態，無法復原**，之後只能改分類。
+         *
+         *     再次封存回 `409 INVALID_STATUS_TRANSITION`，不是 `200`。
+         */
+        post: operations["archiveProduct"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/catalog/products/{productId}/skus": {
+        parameters: {
+            query?: never;
+            header?: {
+                /**
+                 * @description 選填的追蹤 ID。不合格式時改用系統產生的值，不會回錯誤；實際使用的值見回應的同名標頭。
+                 * @example req_9f2a4c1d8b3e4a70
+                 */
+                "X-Correlation-Id"?: components["parameters"]["CorrelationId"];
+            };
+            path: {
+                /**
+                 * @description 商品 ID。格式不符視為不存在，回 `404`
+                 * @example prd_019403f08a1c7b2e9c44000000000001
+                 */
+                productId: components["parameters"]["ProductId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 新增 SKU
+         * @description 新增一個 SKU，排在最後，回完整商品。新的 SKU ID 以貨號在回應中尋找。
+         *
+         *     * 每個商品最多 100 個 SKU，含停售的；超過回 `400`。
+         *     * 屬性名稱必須與同商品其他 SKU 相同，順序可以不同。已有兩個以上 SKU 時不能再增加維度。
+         *     * 沒有屬性的 SKU 最多一個，且不能與有屬性的 SKU 並存。
+         *     * 商品上架中時，`ACTIVE` 的新 SKU 會立即開賣；要先建檔請帶 `INACTIVE`。
+         *     * **已知取捨**：只有 `catalog:product:write`、沒有 `catalog:product:publish` 的人，也能在上架中的商品新增可售 SKU。P2 做審核時再評估。
+         */
+        post: operations["createSku"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/catalog/products/{productId}/skus/{skuId}": {
+        parameters: {
+            query?: never;
+            header?: {
+                /**
+                 * @description 選填的追蹤 ID。不合格式時改用系統產生的值，不會回錯誤；實際使用的值見回應的同名標頭。
+                 * @example req_9f2a4c1d8b3e4a70
+                 */
+                "X-Correlation-Id"?: components["parameters"]["CorrelationId"];
+            };
+            path: {
+                /**
+                 * @description 商品 ID。格式不符視為不存在，回 `404`
+                 * @example prd_019403f08a1c7b2e9c44000000000001
+                 */
+                productId: components["parameters"]["ProductId"];
+                /**
+                 * @description SKU ID。不屬於該商品或格式不符時回 `404`
+                 * @example sku_019403f08a1c7b2e9c44000000000012
+                 */
+                skuId: components["parameters"]["SkuId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * 更新 SKU 基本資料
+         * @description **整份取代**貨號、屬性與規格圖，三個欄位都必須帶，沒帶回 `400`。清除規格圖用 `null`。
+         *
+         *     只有一個 SKU 的商品可以自由更改屬性名稱；有兩個以上時不能增加、移除或改名維度。改價與停售用專屬端點。
+         */
+        put: operations["updateSku"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/catalog/products/{productId}/skus/{skuId}/price": {
+        parameters: {
+            query?: never;
+            header?: {
+                /**
+                 * @description 選填的追蹤 ID。不合格式時改用系統產生的值，不會回錯誤；實際使用的值見回應的同名標頭。
+                 * @example req_9f2a4c1d8b3e4a70
+                 */
+                "X-Correlation-Id"?: components["parameters"]["CorrelationId"];
+            };
+            path: {
+                /**
+                 * @description 商品 ID。格式不符視為不存在，回 `404`
+                 * @example prd_019403f08a1c7b2e9c44000000000001
+                 */
+                productId: components["parameters"]["ProductId"];
+                /**
+                 * @description SKU ID。不屬於該商品或格式不符時回 `404`
+                 * @example sku_019403f08a1c7b2e9c44000000000012
+                 */
+                skuId: components["parameters"]["SkuId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 更改 SKU 售價
+         * @description 詳情與新的結帳立即使用新價，搜尋約數秒後更新，已成立的訂單不受影響。
+         *
+         *     價格改變時商品的 `version` 與該 SKU 的 `priceVersion` 都加一；價格相同時回 `200` 與現況，兩者都不變。
+         */
+        post: operations["changeSkuPrice"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/catalog/products/{productId}/skus/{skuId}/activate": {
+        parameters: {
+            query?: never;
+            header?: {
+                /**
+                 * @description 選填的追蹤 ID。不合格式時改用系統產生的值，不會回錯誤；實際使用的值見回應的同名標頭。
+                 * @example req_9f2a4c1d8b3e4a70
+                 */
+                "X-Correlation-Id"?: components["parameters"]["CorrelationId"];
+            };
+            path: {
+                /**
+                 * @description 商品 ID。格式不符視為不存在，回 `404`
+                 * @example prd_019403f08a1c7b2e9c44000000000001
+                 */
+                productId: components["parameters"]["ProductId"];
+                /**
+                 * @description SKU ID。不屬於該商品或格式不符時回 `404`
+                 * @example sku_019403f08a1c7b2e9c44000000000012
+                 */
+                skuId: components["parameters"]["SkuId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 恢復販售 SKU
+         * @description `INACTIVE` 改為 `ACTIVE`。已經可售時回 `200` 與現況。
+         */
+        post: operations["activateSku"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/catalog/products/{productId}/skus/{skuId}/deactivate": {
+        parameters: {
+            query?: never;
+            header?: {
+                /**
+                 * @description 選填的追蹤 ID。不合格式時改用系統產生的值，不會回錯誤；實際使用的值見回應的同名標頭。
+                 * @example req_9f2a4c1d8b3e4a70
+                 */
+                "X-Correlation-Id"?: components["parameters"]["CorrelationId"];
+            };
+            path: {
+                /**
+                 * @description 商品 ID。格式不符視為不存在，回 `404`
+                 * @example prd_019403f08a1c7b2e9c44000000000001
+                 */
+                productId: components["parameters"]["ProductId"];
+                /**
+                 * @description SKU ID。不屬於該商品或格式不符時回 `404`
+                 * @example sku_019403f08a1c7b2e9c44000000000012
+                 */
+                skuId: components["parameters"]["SkuId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 停售 SKU
+         * @description `ACTIVE` 改為 `INACTIVE`。已經停售時回 `200` 與現況。
+         *
+         *     商品上架中且這是最後一個可售 SKU 時回 `409 LAST_ACTIVE_SKU`，要先下架商品或恢復其他 SKU。草稿與已下架的商品沒有這個限制。
+         */
+        post: operations["deactivateSku"];
         delete?: never;
         options?: never;
         head?: never;
@@ -46,6 +504,10 @@ export interface paths {
         parameters: {
             query?: never;
             header?: {
+                /**
+                 * @description 選填的追蹤 ID。不合格式時改用系統產生的值，不會回錯誤；實際使用的值見回應的同名標頭。
+                 * @example req_9f2a4c1d8b3e4a70
+                 */
                 "X-Correlation-Id"?: components["parameters"]["CorrelationId"];
             };
             path?: never;
@@ -53,7 +515,14 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** 建立分類 */
+        /**
+         * 建立分類
+         * @description 最多 3 層，建立後不能搬移到別的上層。後台讀取分類用 `GET /api/v1/products/categories`。
+         *
+         *     * `parentId` 不帶或為 `null` 時建立根分類；上層不存在或已在第 3 層回 `400`。
+         *     * 上層已掛有任何狀態的商品（含封存）時回 `409 CATEGORY_HAS_PRODUCTS`，要先把商品改到其他分類。
+         *     * 名稱正規化後在同一層不可重複。回應遺失後重送會得到 `409 CATEGORY_NAME_EXISTS`，重新讀取分類即可確認。
+         */
         post: operations["createCategory"];
         delete?: never;
         options?: never;
@@ -65,18 +534,32 @@ export interface paths {
         parameters: {
             query?: never;
             header?: {
+                /**
+                 * @description 選填的追蹤 ID。不合格式時改用系統產生的值，不會回錯誤；實際使用的值見回應的同名標頭。
+                 * @example req_9f2a4c1d8b3e4a70
+                 */
                 "X-Correlation-Id"?: components["parameters"]["CorrelationId"];
             };
             path: {
+                /**
+                 * @description 分類 ID。格式不符視為不存在，回 `404`
+                 * @example cat_019403f08a1c7b2e9c44000000000002
+                 */
                 categoryId: components["parameters"]["CategoryId"];
             };
             cookie?: never;
         };
         get?: never;
-        /** 更名分類 */
+        /**
+         * 更名分類
+         * @description 只能改名稱，不能改上層。底下的商品不受影響；以新名稱搜尋約數秒後生效。
+         */
         put: operations["renameCategory"];
         post?: never;
-        /** 刪除分類 */
+        /**
+         * 刪除分類
+         * @description 只能刪除沒有子分類、也沒有任何商品（含草稿、下架與封存）的分類。不需要原因。重複刪除回 `404`。
+         */
         delete: operations["deleteCategory"];
         options?: never;
         head?: never;
@@ -87,45 +570,152 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** @description 由後端產生，為 `prd_` 加 32 位十六進位；用戶端不可依賴這個格式 */
+        ProductId: string;
+        /** @description 由後端產生，為 `sku_` 加 32 位十六進位；用戶端不可依賴這個格式 */
+        SkuId: string;
+        /** @description 由後端產生，為 `cat_` 加 32 位十六進位；刪除後不會重複使用 */
+        CategoryId: string;
+        /**
+         * Format: int64
+         * @description 樂觀鎖版本，每次異動加一
+         */
+        Version: number;
+        /**
+         * @description `DRAFT` 草稿、`ACTIVE` 上架中、`INACTIVE` 已下架、`ARCHIVED` 已封存（終態）。P2 會增加。
+         * @enum {string}
+         */
+        ProductStatus: "DRAFT" | "ACTIVE" | "INACTIVE" | "ARCHIVED";
+        /**
+         * @description `ACTIVE` 可售、`INACTIVE` 停售
+         * @enum {string}
+         */
+        SkuStatus: "ACTIVE" | "INACTIVE";
+        /** @enum {string} */
+        ProductSort: "RELEVANCE" | "NEWEST" | "PRICE_ASC" | "PRICE_DESC";
+        /** @enum {string} */
+        Currency: "TWD";
+        /**
+         * Format: int64
+         * @description 售價，單位是分；`129000` 是 1,290 元
+         */
+        PriceMinor: number;
+        /** @description 貨號。同一賣家內不分大小寫唯一 */
+        SkuCode: string;
+        /** @description 品牌；沒有時為 `null` */
+        Brand: string | null;
+        /**
+         * @description 外部圖片網址。後端只檢查字串，不連線。中文網域先轉成 punycode，再檢查下列各點，保存與回傳的也是轉換後的網址。全部符合才接受，否則回 `400`：
+         *
+         *     1. **轉換後**最多 2,048 字元，沒有控制字元、空白或反斜線。
+         *     2. 協定是 `https`，沒有帳號密碼，沒有指定埠或為 443。
+         *     3. 主機只含英數、連字號與句點，至少兩段，每段 1 至 63 字元，最後一段以英文字母開頭，結尾不可有句點。因此所有 IP 寫法都不接受。
+         *     4. 主機不是 `localhost`，也不以 `.localhost`、`.local`、`.internal` 結尾。
+         *
+         *     畫面顯示時必須加 `referrerpolicy="no-referrer"`，並處理破圖。
+         */
+        ImageUrl: string;
+        /** @description 商品圖片 */
+        Image: {
+            url: components["schemas"]["ImageUrl"];
+            /** @description 是否為主圖 */
+            primary: boolean;
+        };
+        /** @description 陣列順序就是顯示順序。不是空清單時必須剛好一張 `primary` 為 `true`，否則回 `400` */
+        Images: components["schemas"]["Image"][];
+        Attribute: {
+            /** @description 屬性名稱，去除前後空白後 1 至 30 字 */
+            name: string;
+            /** @description 屬性值，去除前後空白後 1 至 100 字 */
+            value: string;
+        };
+        /** @description 有順序的規格屬性。同一 SKU 內正規化後的名稱不可重複，否則回 `400` */
+        Attributes: components["schemas"]["Attribute"][];
+        /** @description 由屬性值依序以「` / `」組成；沒有屬性時是空字串，畫面不顯示規格 */
+        SpecName: string;
+        /** @description 下一頁的游標；沒有下一頁時為 `null` */
+        NextCursor: string | null;
+        /** @description 名稱，去除前後空白後 1 至 200 字 */
+        TitleInput: string;
+        /** @description 描述，去除前後空白後最多 10,000 字，可以有換行與 Tab */
+        DescriptionInput: string;
+        /** @description 品牌，去除前後空白後最多 100 字；空白存為 `null` */
+        BrandInput: string | null;
+        /** @description 分類名稱，去除前後空白後 1 至 100 字 */
+        CategoryNameInput: string;
+        /**
+         * @description 操作原因。去除前後空白後須為 5 至 500 個 Unicode 字元，不符回 `400 INVALID_REQUEST`，不會截斷。
+         *     長度上限寫在 `pattern` 而不是 `maxLength`，因為前後空白不計入。會永久保存，不可填入個資、密碼或 Token。
+         */
+        Reason: string;
+        /** @description 選填的操作原因；有填時規則與必填的 `reason` 相同 */
+        OptionalReason: string | null;
+        ProductHit: {
+            productId: components["schemas"]["ProductId"];
+            categoryId: components["schemas"]["CategoryId"];
+            title: string;
+            brand: components["schemas"]["Brand"];
+            /** @description 主圖網址；既有商品可能沒有 */
+            primaryImageUrl: string | null;
+            /**
+             * Format: int64
+             * @description 可售 SKU 的最低價，單位是分
+             */
+            minPriceMinor: number;
+            /**
+             * Format: int64
+             * @description 可售 SKU 的最高價；與最低價相同時只顯示一個價格
+             */
+            maxPriceMinor: number;
+            currency: components["schemas"]["Currency"];
+            /** @description 任一可售 SKU 有貨 */
+            inStock: boolean;
+        };
+        ProductHitPage: {
+            items: components["schemas"]["ProductHit"][];
+            nextCursor: components["schemas"]["NextCursor"];
+        };
+        /** @description 買家看到的商品 */
+        Product: {
+            productId: components["schemas"]["ProductId"];
+            categoryId: components["schemas"]["CategoryId"];
+            title: string;
+            /** @description 純文字，畫面不可當成 HTML 輸出 */
+            description: string;
+            brand: components["schemas"]["Brand"];
+            images: components["schemas"]["Images"];
+            /** @description 可售的 SKU，依顯示順序 */
+            skus: components["schemas"]["Sku"][];
+        };
+        /** @description 買家看到的 SKU */
+        Sku: {
+            skuId: components["schemas"]["SkuId"];
+            /** @description 與商品的賣家相同；保留在 SKU 以維持現有契約 */
+            sellerId: string;
+            specName: components["schemas"]["SpecName"];
+            attributes: components["schemas"]["Attributes"];
+            /** @description 規格圖；為 `null` 時顯示商品主圖 */
+            imageUrl: string | null;
+            priceMinor: components["schemas"]["PriceMinor"];
+            currency: components["schemas"]["Currency"];
+            /**
+             * Format: int64
+             * @description 價格每次改變時加一，供結帳判斷變價
+             */
+            priceVersion: number;
+        };
         Category: {
             categoryId: components["schemas"]["CategoryId"];
+            /** @description 上層分類；根分類為 `null` */
             parentId: string | null;
             name: string;
             version: components["schemas"]["Version"];
         };
-        CategoryId: string;
-        /** Format: int64 */
-        Version: number;
-        Problem: {
-            /** Format: uri */
-            type: string;
-            title: string;
-            status: number;
-            detail: string;
-            /** Format: uri-reference */
-            instance?: string;
-            code: string;
-            correlationId: string;
-            details: {
-                errors?: components["schemas"]["FieldError"][];
-                /** Format: int64 */
-                currentVersion?: number;
-            } & {
-                [key: string]: unknown;
-            };
-        };
-        FieldError: {
-            field: string;
-            code: string;
-            reason: string;
-        };
-        /** @enum {string} */
-        ProductStatus: "DRAFT" | "ACTIVE" | "INACTIVE" | "ARCHIVED";
-        SkuCode: string;
-        AdminProductPage: {
-            items: components["schemas"]["AdminProductSummary"][];
-            nextCursor: components["schemas"]["NextCursor"];
-            hasMore: boolean;
+        Availability: {
+            items: {
+                skuId: components["schemas"]["SkuId"];
+                inStock: boolean;
+            }[];
         };
         AdminProductSummary: {
             productId: components["schemas"]["ProductId"];
@@ -134,61 +724,191 @@ export interface components {
             categoryId: components["schemas"]["CategoryId"];
             brand: components["schemas"]["Brand"];
             primaryImageUrl: string | null;
+            /** @description SKU 總數，含停售的 */
             skuCount: number;
-            /** Format: int64 */
+            /**
+             * Format: int64
+             * @description 可售 SKU 的最低價；沒有可售 SKU 時為 `null`
+             */
             minPriceMinor: number | null;
-            /** Format: int64 */
+            /**
+             * Format: int64
+             * @description 可售 SKU 的最高價；沒有可售 SKU 時為 `null`
+             */
             maxPriceMinor: number | null;
-            /** @enum {string|null} */
+            /**
+             * @description 沒有可售 SKU 時為 `null`
+             * @enum {string|null}
+             */
             currency: "TWD" | null;
             version: components["schemas"]["Version"];
-            /** Format: date-time */
+            /**
+             * Format: date-time
+             * @description 清單的排序依據
+             */
             createdAt: string;
         };
-        ProductId: string;
-        Brand: string | null;
-        NextCursor: string | null;
+        AdminProductPage: {
+            items: components["schemas"]["AdminProductSummary"][];
+            nextCursor: components["schemas"]["NextCursor"];
+            hasMore: boolean;
+        };
+        /** @description 後台的完整商品 */
+        AdminProduct: {
+            productId: components["schemas"]["ProductId"];
+            /** @description 由後端設定填入，建立後不可改 */
+            sellerId: string;
+            categoryId: components["schemas"]["CategoryId"];
+            title: string;
+            description: string;
+            brand: components["schemas"]["Brand"];
+            status: components["schemas"]["ProductStatus"];
+            version: components["schemas"]["Version"];
+            /**
+             * Format: date-time
+             * @description 最近一次上架時間；從未上架時為 `null`
+             */
+            listedAt: string | null;
+            /** Format: date-time */
+            createdAt: string;
+            /** Format: date-time */
+            updatedAt: string;
+            images: components["schemas"]["Images"];
+            /** @description 全部 SKU，含停售的，依顯示順序 */
+            skus: components["schemas"]["AdminSku"][];
+        };
+        AdminSku: {
+            skuId: components["schemas"]["SkuId"];
+            skuCode: components["schemas"]["SkuCode"];
+            specName: components["schemas"]["SpecName"];
+            attributes: components["schemas"]["Attributes"];
+            imageUrl: string | null;
+            status: components["schemas"]["SkuStatus"];
+            priceMinor: components["schemas"]["PriceMinor"];
+            currency: components["schemas"]["Currency"];
+            /** Format: int64 */
+            priceVersion: number;
+            /** Format: date-time */
+            createdAt: string;
+            /** Format: date-time */
+            updatedAt: string;
+        };
+        NewSku: {
+            skuCode: components["schemas"]["SkuCode"];
+            /** @default [] */
+            attributes: components["schemas"]["Attributes"];
+            /** @description 選填的規格圖 */
+            imageUrl?: components["schemas"]["ImageUrl"] | null;
+            priceMinor: components["schemas"]["PriceMinor"];
+            currency: components["schemas"]["Currency"];
+            /** @default ACTIVE */
+            status: components["schemas"]["SkuStatus"];
+        };
+        CreateProductRequest: {
+            title: components["schemas"]["TitleInput"];
+            /** @default  */
+            description: components["schemas"]["DescriptionInput"];
+            categoryId: components["schemas"]["CategoryId"];
+            brand?: components["schemas"]["BrandInput"];
+            /** @default [] */
+            images: components["schemas"]["Images"];
+            /**
+             * @description 陣列順序就是顯示順序
+             * @default []
+             */
+            skus: components["schemas"]["NewSku"][];
+            reason?: components["schemas"]["OptionalReason"];
+        };
+        UpdateProductRequest: {
+            title: components["schemas"]["TitleInput"];
+            description: components["schemas"]["DescriptionInput"];
+            categoryId: components["schemas"]["CategoryId"];
+            brand: components["schemas"]["BrandInput"];
+            images: components["schemas"]["Images"];
+            expectedVersion: components["schemas"]["Version"];
+            reason?: components["schemas"]["OptionalReason"];
+        };
+        VersionedRequest: {
+            expectedVersion: components["schemas"]["Version"];
+            reason?: components["schemas"]["OptionalReason"];
+        };
+        VersionedReasonRequest: {
+            expectedVersion: components["schemas"]["Version"];
+            reason: components["schemas"]["Reason"];
+        };
+        CreateSkuRequest: components["schemas"]["NewSku"] & components["schemas"]["VersionedRequest"];
+        UpdateSkuRequest: {
+            skuCode: components["schemas"]["SkuCode"];
+            attributes: components["schemas"]["Attributes"];
+            /** @description 規格圖；清除時帶 `null` */
+            imageUrl: components["schemas"]["ImageUrl"] | null;
+            expectedVersion: components["schemas"]["Version"];
+            reason?: components["schemas"]["OptionalReason"];
+        };
+        ChangeSkuPriceRequest: {
+            priceMinor: components["schemas"]["PriceMinor"];
+            currency: components["schemas"]["Currency"];
+            expectedVersion: components["schemas"]["Version"];
+            reason?: components["schemas"]["OptionalReason"];
+        };
         CreateCategoryRequest: {
             name: components["schemas"]["CategoryNameInput"];
+            /** @description 上層分類；根分類不帶或為 `null` */
             parentId?: string | null;
             reason?: components["schemas"]["OptionalReason"];
         };
-        CategoryNameInput: string;
-        OptionalReason: string | null;
         RenameCategoryRequest: {
             name: components["schemas"]["CategoryNameInput"];
             expectedVersion: components["schemas"]["Version"];
             reason?: components["schemas"]["OptionalReason"];
         };
+        /** @description RFC 9457 ProblemDetail，加上 `code`、`correlationId`、`details` */
+        Problem: {
+            /** Format: uri */
+            type: string;
+            title: string;
+            status: number;
+            /** @description 給人看的說明，不可用來判斷 */
+            detail: string;
+            /** Format: uri-reference */
+            instance?: string;
+            /** @description 錯誤碼，見文件開頭的錯誤表；用戶端必須能接受不認得的值 */
+            code: string;
+            correlationId: string;
+            /** @description 補充資料，沒有時為空物件 */
+            details: {
+                /** @description 選填，`400` 與三種 `SKU_*` 的 `409` 時指出有問題的欄位；無法確定時省略，用戶端不能假設一定有 */
+                errors?: components["schemas"]["FieldError"][];
+                /**
+                 * Format: int64
+                 * @description 只用於 `VERSION_CONFLICT`，商品或分類目前的版本
+                 */
+                currentVersion?: number;
+            } & {
+                [key: string]: unknown;
+            };
+        };
+        /** @description 單一欄位的錯誤。`code` 供程式判斷，`reason` 供除錯。 */
+        FieldError: {
+            /** @description 欄位路徑或查詢參數名稱，例如 `reason`、`skus[1].skuCode` */
+            field: string;
+            /**
+             * @description 固定代碼，用戶端必須能接受不認得的值：
+             *
+             *     * `REQUIRED`：缺少必填欄位，或清單不可為空
+             *     * `TOO_SHORT`：長度不足
+             *     * `TOO_LONG`：超過長度或數量上限
+             *     * `INVALID_FORMAT`：格式不符
+             *     * `INVALID_VALUE`：格式正確但不接受這個值，例如分類不存在、金額超出範圍
+             * @example REQUIRED
+             */
+            code: string;
+            /** @description 錯誤說明；不含使用者輸入的內容 */
+            reason: string;
+        };
     };
     responses: {
-        InvalidToken: {
-            headers: {
-                "X-Correlation-Id": components["headers"]["CorrelationId"];
-                [name: string]: unknown;
-            };
-            content: {
-                "application/problem+json": components["schemas"]["Problem"];
-            };
-        };
-        InternalError: {
-            headers: {
-                "X-Correlation-Id": components["headers"]["CorrelationId"];
-                [name: string]: unknown;
-            };
-            content: {
-                "application/problem+json": components["schemas"]["Problem"];
-            };
-        };
-        ServiceUnavailable: {
-            headers: {
-                "X-Correlation-Id": components["headers"]["CorrelationId"];
-                [name: string]: unknown;
-            };
-            content: {
-                "application/problem+json": components["schemas"]["Problem"];
-            };
-        };
+        /** @description 輸入錯誤 */
         InvalidRequest: {
             headers: {
                 "X-Correlation-Id": components["headers"]["CorrelationId"];
@@ -198,6 +918,7 @@ export interface components {
                 "application/problem+json": components["schemas"]["Problem"];
             };
         };
+        /** @description 沒登入，或 Token 無效、過期 */
         Unauthenticated: {
             headers: {
                 "X-Correlation-Id": components["headers"]["CorrelationId"];
@@ -207,6 +928,17 @@ export interface components {
                 "application/problem+json": components["schemas"]["Problem"];
             };
         };
+        /** @description 附上的 Token 無效或過期；不附 `Authorization` 標頭就不會發生 */
+        InvalidToken: {
+            headers: {
+                "X-Correlation-Id": components["headers"]["CorrelationId"];
+                [name: string]: unknown;
+            };
+            content: {
+                "application/problem+json": components["schemas"]["Problem"];
+            };
+        };
+        /** @description 權限不足、跨 realm，或帳號不是 `ACTIVE` */
         Forbidden: {
             headers: {
                 "X-Correlation-Id": components["headers"]["CorrelationId"];
@@ -216,7 +948,38 @@ export interface components {
                 "application/problem+json": components["schemas"]["Problem"];
             };
         };
+        /** @description 資源不存在；買家 API 也用於看不到的商品 */
         NotFound: {
+            headers: {
+                "X-Correlation-Id": components["headers"]["CorrelationId"];
+                [name: string]: unknown;
+            };
+            content: {
+                "application/problem+json": components["schemas"]["Problem"];
+            };
+        };
+        /** @description 未預期的錯誤；後台寫入時審計寫入失敗也會回滾並回這個錯誤 */
+        InternalError: {
+            headers: {
+                "X-Correlation-Id": components["headers"]["CorrelationId"];
+                [name: string]: unknown;
+            };
+            content: {
+                "application/problem+json": components["schemas"]["Problem"];
+            };
+        };
+        /** @description 沒有金鑰可驗證 Token，或授權查詢的資料庫故障；一律不放行 */
+        ServiceUnavailable: {
+            headers: {
+                "X-Correlation-Id": components["headers"]["CorrelationId"];
+                [name: string]: unknown;
+            };
+            content: {
+                "application/problem+json": components["schemas"]["Problem"];
+            };
+        };
+        /** @description 查詢庫存失敗，整個搜尋不回結果；或附上 Token 時沒有金鑰可驗證 */
+        SearchUnavailable: {
             headers: {
                 "X-Correlation-Id": components["headers"]["CorrelationId"];
                 [name: string]: unknown;
@@ -227,24 +990,100 @@ export interface components {
         };
     };
     parameters: {
+        /**
+         * @description 選填的追蹤 ID。不合格式時改用系統產生的值，不會回錯誤；實際使用的值見回應的同名標頭。
+         * @example req_9f2a4c1d8b3e4a70
+         */
         CorrelationId: string;
-        CategoryFilter: string;
-        Size: number;
-        Cursor: string;
+        /**
+         * @description 商品 ID。格式不符視為不存在，回 `404`
+         * @example prd_019403f08a1c7b2e9c44000000000001
+         */
+        ProductId: components["schemas"]["ProductId"];
+        /**
+         * @description SKU ID。不屬於該商品或格式不符時回 `404`
+         * @example sku_019403f08a1c7b2e9c44000000000012
+         */
+        SkuId: components["schemas"]["SkuId"];
+        /**
+         * @description 分類 ID。格式不符視為不存在，回 `404`
+         * @example cat_019403f08a1c7b2e9c44000000000002
+         */
         CategoryId: components["schemas"]["CategoryId"];
+        /**
+         * @description 分類 ID，含所有子分類。不存在的分類回空清單；含控制字元回 `400`
+         * @example cat_019403f08a1c7b2e9c44000000000001
+         */
+        CategoryFilter: string;
+        /** @description 每頁筆數 */
+        Size: number;
+        /** @description 上一頁回應的 `nextCursor`；取第一頁時不帶 */
+        Cursor: string;
     };
     requestBodies: never;
     headers: {
+        /**
+         * @description 不可快取，瀏覽器與 CDN 都不可保存。一定包含 `no-store`，可以另有其他指令
+         * @example no-store
+         */
+        NoStore: string;
+        /** @description 本次請求的追蹤 ID */
         CorrelationId: string;
     };
     pathItems: never;
 }
 export type $defs = Record<string, never>;
 export interface operations {
-    listCategories: {
+    searchProducts: {
         parameters: {
-            query?: never;
+            query?: {
+                /**
+                 * @description 最多 100 個 Unicode 字元，以空白分詞，每個詞都要出現在名稱、品牌、可售 SKU 的規格值，或所屬分類（含上層）的名稱。不分大小寫與全形半形。
+                 *
+                 *     `%`、`_`、引號與 emoji 沒有特殊意義；只有符號或 emoji 時沒有結果。含控制字元或無法解碼（例如 `%zz`）回 `400`。
+                 * @example 耳機 nova
+                 */
+                keyword?: string;
+                /**
+                 * @description 分類 ID，含所有子分類。不存在的分類回空清單；含控制字元回 `400`
+                 * @example cat_019403f08a1c7b2e9c44000000000001
+                 */
+                categoryId?: components["parameters"]["CategoryFilter"];
+                /**
+                 * @description 品牌，一次一個。正規化（NFKC、轉小寫、連續空白收斂）後完整比對並保留符號，`AT&T` 與 `ATT` 是不同品牌。前端把商品的 `brand` 原樣做 URL 編碼帶入即可。超過 100 字或含控制字元回 `400`。
+                 * @example Nova Audio
+                 */
+                brand?: string;
+                /**
+                 * @description 價格下限（含），單位是分。負數或大於 `maxPriceMinor` 回 `400`
+                 * @example 100000
+                 */
+                minPriceMinor?: number;
+                /**
+                 * @description 價格上限（含），單位是分
+                 * @example 500000
+                 */
+                maxPriceMinor?: number;
+                /**
+                 * @description 沒帶時，有關鍵字為 `RELEVANCE`，沒有為 `NEWEST`；沒有關鍵字卻指定 `RELEVANCE` 等同 `NEWEST`。
+                 *
+                 *     * `RELEVANCE`：相關度，同級以最新上架優先
+                 *     * `NEWEST`：最近一次上架時間，由新到舊
+                 *     * `PRICE_ASC`、`PRICE_DESC`：都用可售 SKU 的最低價
+                 *
+                 *     同值時一律再以商品 ID 由小到大排序。
+                 */
+                sort?: components["schemas"]["ProductSort"];
+                /** @description 每頁筆數 */
+                size?: components["parameters"]["Size"];
+                /** @description 上一頁回應的 `nextCursor`；取第一頁時不帶 */
+                cursor?: components["parameters"]["Cursor"];
+            };
             header?: {
+                /**
+                 * @description 選填的追蹤 ID。不合格式時改用系統產生的值，不會回錯誤；實際使用的值見回應的同名標頭。
+                 * @example req_9f2a4c1d8b3e4a70
+                 */
                 "X-Correlation-Id"?: components["parameters"]["CorrelationId"];
             };
             path?: never;
@@ -252,12 +1091,167 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
+            /** @description 成功；沒有符合的商品時 `items` 為空清單 */
             200: {
                 headers: {
                     "X-Correlation-Id": components["headers"]["CorrelationId"];
                     [name: string]: unknown;
                 };
                 content: {
+                    /**
+                     * @example {
+                     *       "items": [
+                     *         {
+                     *           "productId": "prd_019403f08a1c7b2e9c44000000000001",
+                     *           "categoryId": "cat_019403f08a1c7b2e9c44000000000002",
+                     *           "title": "Nova 無線耳機",
+                     *           "brand": "Nova Audio",
+                     *           "primaryImageUrl": "https://images.example.com/nova-bt/main.jpg",
+                     *           "minPriceMinor": 129000,
+                     *           "maxPriceMinor": 139000,
+                     *           "currency": "TWD",
+                     *           "inStock": true
+                     *         }
+                     *       ],
+                     *       "nextCursor": null
+                     *     }
+                     */
+                    "application/json": components["schemas"]["ProductHitPage"];
+                };
+            };
+            400: components["responses"]["InvalidRequest"];
+            401: components["responses"]["InvalidToken"];
+            500: components["responses"]["InternalError"];
+            503: components["responses"]["SearchUnavailable"];
+        };
+    };
+    getProduct: {
+        parameters: {
+            query?: never;
+            header?: {
+                /**
+                 * @description 選填的追蹤 ID。不合格式時改用系統產生的值，不會回錯誤；實際使用的值見回應的同名標頭。
+                 * @example req_9f2a4c1d8b3e4a70
+                 */
+                "X-Correlation-Id"?: components["parameters"]["CorrelationId"];
+            };
+            path: {
+                /**
+                 * @description 商品 ID。格式不符視為不存在，回 `404`
+                 * @example prd_019403f08a1c7b2e9c44000000000001
+                 */
+                productId: components["parameters"]["ProductId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 成功 */
+            200: {
+                headers: {
+                    "X-Correlation-Id": components["headers"]["CorrelationId"];
+                    "Cache-Control": components["headers"]["NoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "productId": "prd_019403f08a1c7b2e9c44000000000001",
+                     *       "categoryId": "cat_019403f08a1c7b2e9c44000000000002",
+                     *       "title": "Nova 無線耳機",
+                     *       "description": "藍牙 5.4，續航 30 小時。",
+                     *       "brand": "Nova Audio",
+                     *       "images": [
+                     *         {
+                     *           "url": "https://images.example.com/nova-bt/main.jpg",
+                     *           "primary": true
+                     *         },
+                     *         {
+                     *           "url": "https://images.example.com/nova-bt/side.jpg",
+                     *           "primary": false
+                     *         }
+                     *       ],
+                     *       "skus": [
+                     *         {
+                     *           "skuId": "sku_019403f08a1c7b2e9c44000000000011",
+                     *           "sellerId": "sel_self_operated",
+                     *           "specName": "黑色",
+                     *           "attributes": [
+                     *             {
+                     *               "name": "顏色",
+                     *               "value": "黑色"
+                     *             }
+                     *           ],
+                     *           "imageUrl": null,
+                     *           "priceMinor": 129000,
+                     *           "currency": "TWD",
+                     *           "priceVersion": 1
+                     *         },
+                     *         {
+                     *           "skuId": "sku_019403f08a1c7b2e9c44000000000012",
+                     *           "sellerId": "sel_self_operated",
+                     *           "specName": "白色",
+                     *           "attributes": [
+                     *             {
+                     *               "name": "顏色",
+                     *               "value": "白色"
+                     *             }
+                     *           ],
+                     *           "imageUrl": "https://images.example.com/nova-bt/white.jpg",
+                     *           "priceMinor": 139000,
+                     *           "currency": "TWD",
+                     *           "priceVersion": 1
+                     *         }
+                     *       ]
+                     *     }
+                     */
+                    "application/json": components["schemas"]["Product"];
+                };
+            };
+            401: components["responses"]["InvalidToken"];
+            404: components["responses"]["NotFound"];
+            500: components["responses"]["InternalError"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    listCategories: {
+        parameters: {
+            query?: never;
+            header?: {
+                /**
+                 * @description 選填的追蹤 ID。不合格式時改用系統產生的值，不會回錯誤；實際使用的值見回應的同名標頭。
+                 * @example req_9f2a4c1d8b3e4a70
+                 */
+                "X-Correlation-Id"?: components["parameters"]["CorrelationId"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 成功 */
+            200: {
+                headers: {
+                    "X-Correlation-Id": components["headers"]["CorrelationId"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example [
+                     *       {
+                     *         "categoryId": "cat_019403f08a1c7b2e9c44000000000001",
+                     *         "parentId": null,
+                     *         "name": "3C",
+                     *         "version": 1
+                     *       },
+                     *       {
+                     *         "categoryId": "cat_019403f08a1c7b2e9c44000000000002",
+                     *         "parentId": "cat_019403f08a1c7b2e9c44000000000001",
+                     *         "name": "耳機",
+                     *         "version": 1
+                     *       }
+                     *     ]
+                     */
                     "application/json": components["schemas"]["Category"][];
                 };
             };
@@ -266,16 +1260,23 @@ export interface operations {
             503: components["responses"]["ServiceUnavailable"];
         };
     };
-    listAdminProducts: {
+    getAvailability: {
         parameters: {
-            query?: {
-                status?: components["schemas"]["ProductStatus"];
-                categoryId?: components["parameters"]["CategoryFilter"];
-                skuCode?: components["schemas"]["SkuCode"];
-                size?: components["parameters"]["Size"];
-                cursor?: components["parameters"]["Cursor"];
+            query: {
+                /**
+                 * @description SKU ID，逗號分隔。`maxItems` 指合併重複之後的數量
+                 * @example [
+                 *       "sku_019403f08a1c7b2e9c44000000000011",
+                 *       "sku_019403f08a1c7b2e9c44000000000012"
+                 *     ]
+                 */
+                skuIds: components["schemas"]["SkuId"][];
             };
             header?: {
+                /**
+                 * @description 選填的追蹤 ID。不合格式時改用系統產生的值，不會回錯誤；實際使用的值見回應的同名標頭。
+                 * @example req_9f2a4c1d8b3e4a70
+                 */
                 "X-Correlation-Id"?: components["parameters"]["CorrelationId"];
             };
             path?: never;
@@ -283,12 +1284,98 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
+            /** @description 成功 */
+            200: {
+                headers: {
+                    "X-Correlation-Id": components["headers"]["CorrelationId"];
+                    "Cache-Control": components["headers"]["NoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "items": [
+                     *         {
+                     *           "skuId": "sku_019403f08a1c7b2e9c44000000000011",
+                     *           "inStock": true
+                     *         },
+                     *         {
+                     *           "skuId": "sku_019403f08a1c7b2e9c44000000000012",
+                     *           "inStock": false
+                     *         }
+                     *       ]
+                     *     }
+                     */
+                    "application/json": components["schemas"]["Availability"];
+                };
+            };
+            400: components["responses"]["InvalidRequest"];
+            401: components["responses"]["InvalidToken"];
+            500: components["responses"]["InternalError"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    listAdminProducts: {
+        parameters: {
+            query?: {
+                /** @description 沒帶時回全部狀態，含已封存 */
+                status?: components["schemas"]["ProductStatus"];
+                /**
+                 * @description 分類 ID，含所有子分類。不存在的分類回空清單；含控制字元回 `400`
+                 * @example cat_019403f08a1c7b2e9c44000000000001
+                 */
+                categoryId?: components["parameters"]["CategoryFilter"];
+                /**
+                 * @description 貨號，完整比對、不分大小寫，含停售的 SKU。格式不符回 `400`。
+                 * @example NOVA-BT-BLK
+                 */
+                skuCode?: components["schemas"]["SkuCode"];
+                /** @description 每頁筆數 */
+                size?: components["parameters"]["Size"];
+                /** @description 上一頁回應的 `nextCursor`；取第一頁時不帶 */
+                cursor?: components["parameters"]["Cursor"];
+            };
+            header?: {
+                /**
+                 * @description 選填的追蹤 ID。不合格式時改用系統產生的值，不會回錯誤；實際使用的值見回應的同名標頭。
+                 * @example req_9f2a4c1d8b3e4a70
+                 */
+                "X-Correlation-Id"?: components["parameters"]["CorrelationId"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 成功 */
             200: {
                 headers: {
                     "X-Correlation-Id": components["headers"]["CorrelationId"];
                     [name: string]: unknown;
                 };
                 content: {
+                    /**
+                     * @example {
+                     *       "items": [
+                     *         {
+                     *           "productId": "prd_019403f08a1c7b2e9c44000000000001",
+                     *           "title": "Nova 無線耳機",
+                     *           "status": "ACTIVE",
+                     *           "categoryId": "cat_019403f08a1c7b2e9c44000000000002",
+                     *           "brand": "Nova Audio",
+                     *           "primaryImageUrl": "https://images.example.com/nova-bt/main.jpg",
+                     *           "skuCount": 2,
+                     *           "minPriceMinor": 129000,
+                     *           "maxPriceMinor": 139000,
+                     *           "currency": "TWD",
+                     *           "version": 5,
+                     *           "createdAt": "2026-12-29T03:00:00Z"
+                     *         }
+                     *       ],
+                     *       "nextCursor": null,
+                     *       "hasMore": false
+                     *     }
+                     */
                     "application/json": components["schemas"]["AdminProductPage"];
                 };
             };
@@ -299,10 +1386,14 @@ export interface operations {
             503: components["responses"]["ServiceUnavailable"];
         };
     };
-    createCategory: {
+    createProduct: {
         parameters: {
             query?: never;
             header?: {
+                /**
+                 * @description 選填的追蹤 ID。不合格式時改用系統產生的值，不會回錯誤；實際使用的值見回應的同名標頭。
+                 * @example req_9f2a4c1d8b3e4a70
+                 */
                 "X-Correlation-Id"?: components["parameters"]["CorrelationId"];
             };
             path?: never;
@@ -310,22 +1401,729 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["CreateCategoryRequest"];
+                /**
+                 * @example {
+                 *       "title": "Nova 無線耳機",
+                 *       "description": "藍牙 5.4。",
+                 *       "categoryId": "cat_019403f08a1c7b2e9c44000000000002",
+                 *       "brand": "Nova Audio",
+                 *       "images": [
+                 *         {
+                 *           "url": "https://images.example.com/nova-bt/main.jpg",
+                 *           "primary": true
+                 *         }
+                 *       ],
+                 *       "skus": [
+                 *         {
+                 *           "skuCode": "NOVA-BT-BLK",
+                 *           "attributes": [
+                 *             {
+                 *               "name": "顏色",
+                 *               "value": "黑色"
+                 *             }
+                 *           ],
+                 *           "priceMinor": 129000,
+                 *           "currency": "TWD"
+                 *         }
+                 *       ]
+                 *     }
+                 */
+                "application/json": components["schemas"]["CreateProductRequest"];
             };
         };
         responses: {
+            /** @description 已建立，沒有 `Location` 標頭 */
             201: {
                 headers: {
                     "X-Correlation-Id": components["headers"]["CorrelationId"];
                     [name: string]: unknown;
                 };
                 content: {
+                    "application/json": components["schemas"]["AdminProduct"];
+                };
+            };
+            400: components["responses"]["InvalidRequest"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
+            /** @description 分類不是葉節點，或 SKU 衝突 */
+            409: {
+                headers: {
+                    "X-Correlation-Id": components["headers"]["CorrelationId"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            500: components["responses"]["InternalError"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    getAdminProduct: {
+        parameters: {
+            query?: never;
+            header?: {
+                /**
+                 * @description 選填的追蹤 ID。不合格式時改用系統產生的值，不會回錯誤；實際使用的值見回應的同名標頭。
+                 * @example req_9f2a4c1d8b3e4a70
+                 */
+                "X-Correlation-Id"?: components["parameters"]["CorrelationId"];
+            };
+            path: {
+                /**
+                 * @description 商品 ID。格式不符視為不存在，回 `404`
+                 * @example prd_019403f08a1c7b2e9c44000000000001
+                 */
+                productId: components["parameters"]["ProductId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 成功 */
+            200: {
+                headers: {
+                    "X-Correlation-Id": components["headers"]["CorrelationId"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminProduct"];
+                };
+            };
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            500: components["responses"]["InternalError"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    updateProduct: {
+        parameters: {
+            query?: never;
+            header?: {
+                /**
+                 * @description 選填的追蹤 ID。不合格式時改用系統產生的值，不會回錯誤；實際使用的值見回應的同名標頭。
+                 * @example req_9f2a4c1d8b3e4a70
+                 */
+                "X-Correlation-Id"?: components["parameters"]["CorrelationId"];
+            };
+            path: {
+                /**
+                 * @description 商品 ID。格式不符視為不存在，回 `404`
+                 * @example prd_019403f08a1c7b2e9c44000000000001
+                 */
+                productId: components["parameters"]["ProductId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "title": "Nova 無線耳機",
+                 *       "description": "藍牙 5.4，續航 30 小時。",
+                 *       "categoryId": "cat_019403f08a1c7b2e9c44000000000002",
+                 *       "brand": "Nova Audio",
+                 *       "images": [
+                 *         {
+                 *           "url": "https://images.example.com/nova-bt/main.jpg",
+                 *           "primary": true
+                 *         },
+                 *         {
+                 *           "url": "https://images.example.com/nova-bt/side.jpg",
+                 *           "primary": false
+                 *         }
+                 *       ],
+                 *       "expectedVersion": 1
+                 *     }
+                 */
+                "application/json": components["schemas"]["UpdateProductRequest"];
+            };
+        };
+        responses: {
+            /** @description 已更新，或與現況相同 */
+            200: {
+                headers: {
+                    "X-Correlation-Id": components["headers"]["CorrelationId"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminProduct"];
+                };
+            };
+            400: components["responses"]["InvalidRequest"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            /** @description 已封存、版本不符、分類不是葉節點，或移除上架中商品的主圖 */
+            409: {
+                headers: {
+                    "X-Correlation-Id": components["headers"]["CorrelationId"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            500: components["responses"]["InternalError"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    publishProduct: {
+        parameters: {
+            query?: never;
+            header?: {
+                /**
+                 * @description 選填的追蹤 ID。不合格式時改用系統產生的值，不會回錯誤；實際使用的值見回應的同名標頭。
+                 * @example req_9f2a4c1d8b3e4a70
+                 */
+                "X-Correlation-Id"?: components["parameters"]["CorrelationId"];
+            };
+            path: {
+                /**
+                 * @description 商品 ID。格式不符視為不存在，回 `404`
+                 * @example prd_019403f08a1c7b2e9c44000000000001
+                 */
+                productId: components["parameters"]["ProductId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "expectedVersion": 4
+                 *     }
+                 */
+                "application/json": components["schemas"]["VersionedRequest"];
+            };
+        };
+        responses: {
+            /** @description 已上架 */
+            200: {
+                headers: {
+                    "X-Correlation-Id": components["headers"]["CorrelationId"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminProduct"];
+                };
+            };
+            400: components["responses"]["InvalidRequest"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            /** @description 已封存、版本不符、沒有可售 SKU，或沒有主圖 */
+            409: {
+                headers: {
+                    "X-Correlation-Id": components["headers"]["CorrelationId"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            500: components["responses"]["InternalError"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    unpublishProduct: {
+        parameters: {
+            query?: never;
+            header?: {
+                /**
+                 * @description 選填的追蹤 ID。不合格式時改用系統產生的值，不會回錯誤；實際使用的值見回應的同名標頭。
+                 * @example req_9f2a4c1d8b3e4a70
+                 */
+                "X-Correlation-Id"?: components["parameters"]["CorrelationId"];
+            };
+            path: {
+                /**
+                 * @description 商品 ID。格式不符視為不存在，回 `404`
+                 * @example prd_019403f08a1c7b2e9c44000000000001
+                 */
+                productId: components["parameters"]["ProductId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "expectedVersion": 8,
+                 *       "reason": "供應商通知停產"
+                 *     }
+                 */
+                "application/json": components["schemas"]["VersionedReasonRequest"];
+            };
+        };
+        responses: {
+            /** @description 已下架 */
+            200: {
+                headers: {
+                    "X-Correlation-Id": components["headers"]["CorrelationId"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminProduct"];
+                };
+            };
+            400: components["responses"]["InvalidRequest"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            /** @description 商品是草稿或已封存，或版本不符 */
+            409: {
+                headers: {
+                    "X-Correlation-Id": components["headers"]["CorrelationId"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            500: components["responses"]["InternalError"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    archiveProduct: {
+        parameters: {
+            query?: never;
+            header?: {
+                /**
+                 * @description 選填的追蹤 ID。不合格式時改用系統產生的值，不會回錯誤；實際使用的值見回應的同名標頭。
+                 * @example req_9f2a4c1d8b3e4a70
+                 */
+                "X-Correlation-Id"?: components["parameters"]["CorrelationId"];
+            };
+            path: {
+                /**
+                 * @description 商品 ID。格式不符視為不存在，回 `404`
+                 * @example prd_019403f08a1c7b2e9c44000000000001
+                 */
+                productId: components["parameters"]["ProductId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "expectedVersion": 9,
+                 *       "reason": "商品停產不再販售"
+                 *     }
+                 */
+                "application/json": components["schemas"]["VersionedReasonRequest"];
+            };
+        };
+        responses: {
+            /** @description 已封存 */
+            200: {
+                headers: {
+                    "X-Correlation-Id": components["headers"]["CorrelationId"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminProduct"];
+                };
+            };
+            400: components["responses"]["InvalidRequest"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            /** @description 已封存，或版本不符 */
+            409: {
+                headers: {
+                    "X-Correlation-Id": components["headers"]["CorrelationId"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            500: components["responses"]["InternalError"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    createSku: {
+        parameters: {
+            query?: never;
+            header?: {
+                /**
+                 * @description 選填的追蹤 ID。不合格式時改用系統產生的值，不會回錯誤；實際使用的值見回應的同名標頭。
+                 * @example req_9f2a4c1d8b3e4a70
+                 */
+                "X-Correlation-Id"?: components["parameters"]["CorrelationId"];
+            };
+            path: {
+                /**
+                 * @description 商品 ID。格式不符視為不存在，回 `404`
+                 * @example prd_019403f08a1c7b2e9c44000000000001
+                 */
+                productId: components["parameters"]["ProductId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "skuCode": "NOVA-BT-W",
+                 *       "attributes": [
+                 *         {
+                 *           "name": "顏色",
+                 *           "value": "白色"
+                 *         }
+                 *       ],
+                 *       "priceMinor": 139000,
+                 *       "currency": "TWD",
+                 *       "status": "ACTIVE",
+                 *       "expectedVersion": 2
+                 *     }
+                 */
+                "application/json": components["schemas"]["CreateSkuRequest"];
+            };
+        };
+        responses: {
+            /** @description 已新增，回完整商品 */
+            201: {
+                headers: {
+                    "X-Correlation-Id": components["headers"]["CorrelationId"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminProduct"];
+                };
+            };
+            400: components["responses"]["InvalidRequest"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            /** @description 已封存、版本不符，或 SKU 衝突 */
+            409: {
+                headers: {
+                    "X-Correlation-Id": components["headers"]["CorrelationId"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            500: components["responses"]["InternalError"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    updateSku: {
+        parameters: {
+            query?: never;
+            header?: {
+                /**
+                 * @description 選填的追蹤 ID。不合格式時改用系統產生的值，不會回錯誤；實際使用的值見回應的同名標頭。
+                 * @example req_9f2a4c1d8b3e4a70
+                 */
+                "X-Correlation-Id"?: components["parameters"]["CorrelationId"];
+            };
+            path: {
+                /**
+                 * @description 商品 ID。格式不符視為不存在，回 `404`
+                 * @example prd_019403f08a1c7b2e9c44000000000001
+                 */
+                productId: components["parameters"]["ProductId"];
+                /**
+                 * @description SKU ID。不屬於該商品或格式不符時回 `404`
+                 * @example sku_019403f08a1c7b2e9c44000000000012
+                 */
+                skuId: components["parameters"]["SkuId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "skuCode": "NOVA-BT-WHT",
+                 *       "attributes": [
+                 *         {
+                 *           "name": "顏色",
+                 *           "value": "白色"
+                 *         }
+                 *       ],
+                 *       "imageUrl": "https://images.example.com/nova-bt/white.jpg",
+                 *       "expectedVersion": 3
+                 *     }
+                 */
+                "application/json": components["schemas"]["UpdateSkuRequest"];
+            };
+        };
+        responses: {
+            /** @description 已更新，或與現況相同 */
+            200: {
+                headers: {
+                    "X-Correlation-Id": components["headers"]["CorrelationId"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminProduct"];
+                };
+            };
+            400: components["responses"]["InvalidRequest"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            /** @description 已封存、版本不符，或 SKU 衝突 */
+            409: {
+                headers: {
+                    "X-Correlation-Id": components["headers"]["CorrelationId"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            500: components["responses"]["InternalError"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    changeSkuPrice: {
+        parameters: {
+            query?: never;
+            header?: {
+                /**
+                 * @description 選填的追蹤 ID。不合格式時改用系統產生的值，不會回錯誤；實際使用的值見回應的同名標頭。
+                 * @example req_9f2a4c1d8b3e4a70
+                 */
+                "X-Correlation-Id"?: components["parameters"]["CorrelationId"];
+            };
+            path: {
+                /**
+                 * @description 商品 ID。格式不符視為不存在，回 `404`
+                 * @example prd_019403f08a1c7b2e9c44000000000001
+                 */
+                productId: components["parameters"]["ProductId"];
+                /**
+                 * @description SKU ID。不屬於該商品或格式不符時回 `404`
+                 * @example sku_019403f08a1c7b2e9c44000000000012
+                 */
+                skuId: components["parameters"]["SkuId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "priceMinor": 109000,
+                 *       "currency": "TWD",
+                 *       "expectedVersion": 5,
+                 *       "reason": "週年慶調整售價"
+                 *     }
+                 */
+                "application/json": components["schemas"]["ChangeSkuPriceRequest"];
+            };
+        };
+        responses: {
+            /** @description 已改價，或與現況相同 */
+            200: {
+                headers: {
+                    "X-Correlation-Id": components["headers"]["CorrelationId"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminProduct"];
+                };
+            };
+            400: components["responses"]["InvalidRequest"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            /** @description 已封存，或版本不符 */
+            409: {
+                headers: {
+                    "X-Correlation-Id": components["headers"]["CorrelationId"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            500: components["responses"]["InternalError"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    activateSku: {
+        parameters: {
+            query?: never;
+            header?: {
+                /**
+                 * @description 選填的追蹤 ID。不合格式時改用系統產生的值，不會回錯誤；實際使用的值見回應的同名標頭。
+                 * @example req_9f2a4c1d8b3e4a70
+                 */
+                "X-Correlation-Id"?: components["parameters"]["CorrelationId"];
+            };
+            path: {
+                /**
+                 * @description 商品 ID。格式不符視為不存在，回 `404`
+                 * @example prd_019403f08a1c7b2e9c44000000000001
+                 */
+                productId: components["parameters"]["ProductId"];
+                /**
+                 * @description SKU ID。不屬於該商品或格式不符時回 `404`
+                 * @example sku_019403f08a1c7b2e9c44000000000012
+                 */
+                skuId: components["parameters"]["SkuId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "expectedVersion": 7
+                 *     }
+                 */
+                "application/json": components["schemas"]["VersionedRequest"];
+            };
+        };
+        responses: {
+            /** @description 已恢復販售 */
+            200: {
+                headers: {
+                    "X-Correlation-Id": components["headers"]["CorrelationId"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminProduct"];
+                };
+            };
+            400: components["responses"]["InvalidRequest"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            /** @description 已封存，或版本不符 */
+            409: {
+                headers: {
+                    "X-Correlation-Id": components["headers"]["CorrelationId"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            500: components["responses"]["InternalError"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    deactivateSku: {
+        parameters: {
+            query?: never;
+            header?: {
+                /**
+                 * @description 選填的追蹤 ID。不合格式時改用系統產生的值，不會回錯誤；實際使用的值見回應的同名標頭。
+                 * @example req_9f2a4c1d8b3e4a70
+                 */
+                "X-Correlation-Id"?: components["parameters"]["CorrelationId"];
+            };
+            path: {
+                /**
+                 * @description 商品 ID。格式不符視為不存在，回 `404`
+                 * @example prd_019403f08a1c7b2e9c44000000000001
+                 */
+                productId: components["parameters"]["ProductId"];
+                /**
+                 * @description SKU ID。不屬於該商品或格式不符時回 `404`
+                 * @example sku_019403f08a1c7b2e9c44000000000012
+                 */
+                skuId: components["parameters"]["SkuId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "expectedVersion": 6,
+                 *       "reason": "白色款暫停供貨"
+                 *     }
+                 */
+                "application/json": components["schemas"]["VersionedRequest"];
+            };
+        };
+        responses: {
+            /** @description 已停售 */
+            200: {
+                headers: {
+                    "X-Correlation-Id": components["headers"]["CorrelationId"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminProduct"];
+                };
+            };
+            400: components["responses"]["InvalidRequest"];
+            401: components["responses"]["Unauthenticated"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            /** @description 已封存、版本不符，或是最後一個可售 SKU */
+            409: {
+                headers: {
+                    "X-Correlation-Id": components["headers"]["CorrelationId"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            500: components["responses"]["InternalError"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    createCategory: {
+        parameters: {
+            query?: never;
+            header?: {
+                /**
+                 * @description 選填的追蹤 ID。不合格式時改用系統產生的值，不會回錯誤；實際使用的值見回應的同名標頭。
+                 * @example req_9f2a4c1d8b3e4a70
+                 */
+                "X-Correlation-Id"?: components["parameters"]["CorrelationId"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "name": "耳機",
+                 *       "parentId": "cat_019403f08a1c7b2e9c44000000000001"
+                 *     }
+                 */
+                "application/json": components["schemas"]["CreateCategoryRequest"];
+            };
+        };
+        responses: {
+            /** @description 已建立 */
+            201: {
+                headers: {
+                    "X-Correlation-Id": components["headers"]["CorrelationId"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "categoryId": "cat_019403f08a1c7b2e9c44000000000002",
+                     *       "parentId": "cat_019403f08a1c7b2e9c44000000000001",
+                     *       "name": "耳機",
+                     *       "version": 1
+                     *     }
+                     */
                     "application/json": components["schemas"]["Category"];
                 };
             };
             400: components["responses"]["InvalidRequest"];
             401: components["responses"]["Unauthenticated"];
             403: components["responses"]["Forbidden"];
+            /** @description 上層已有商品，或同層同名 */
             409: {
                 headers: {
                     "X-Correlation-Id": components["headers"]["CorrelationId"];
@@ -343,25 +2141,48 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
+                /**
+                 * @description 選填的追蹤 ID。不合格式時改用系統產生的值，不會回錯誤；實際使用的值見回應的同名標頭。
+                 * @example req_9f2a4c1d8b3e4a70
+                 */
                 "X-Correlation-Id"?: components["parameters"]["CorrelationId"];
             };
             path: {
+                /**
+                 * @description 分類 ID。格式不符視為不存在，回 `404`
+                 * @example cat_019403f08a1c7b2e9c44000000000002
+                 */
                 categoryId: components["parameters"]["CategoryId"];
             };
             cookie?: never;
         };
         requestBody: {
             content: {
+                /**
+                 * @example {
+                 *       "name": "耳機與喇叭",
+                 *       "expectedVersion": 1
+                 *     }
+                 */
                 "application/json": components["schemas"]["RenameCategoryRequest"];
             };
         };
         responses: {
+            /** @description 已更名，或與現況相同 */
             200: {
                 headers: {
                     "X-Correlation-Id": components["headers"]["CorrelationId"];
                     [name: string]: unknown;
                 };
                 content: {
+                    /**
+                     * @example {
+                     *       "categoryId": "cat_019403f08a1c7b2e9c44000000000002",
+                     *       "parentId": "cat_019403f08a1c7b2e9c44000000000001",
+                     *       "name": "耳機與喇叭",
+                     *       "version": 2
+                     *     }
+                     */
                     "application/json": components["schemas"]["Category"];
                 };
             };
@@ -369,6 +2190,7 @@ export interface operations {
             401: components["responses"]["Unauthenticated"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
+            /** @description 版本不符，或同層同名 */
             409: {
                 headers: {
                     "X-Correlation-Id": components["headers"]["CorrelationId"];
@@ -385,18 +2207,31 @@ export interface operations {
     deleteCategory: {
         parameters: {
             query: {
+                /**
+                 * @description 分類目前的 `version`；沒帶回 `400`
+                 * @example 2
+                 */
                 expectedVersion: components["schemas"]["Version"];
             };
             header?: {
+                /**
+                 * @description 選填的追蹤 ID。不合格式時改用系統產生的值，不會回錯誤；實際使用的值見回應的同名標頭。
+                 * @example req_9f2a4c1d8b3e4a70
+                 */
                 "X-Correlation-Id"?: components["parameters"]["CorrelationId"];
             };
             path: {
+                /**
+                 * @description 分類 ID。格式不符視為不存在，回 `404`
+                 * @example cat_019403f08a1c7b2e9c44000000000002
+                 */
                 categoryId: components["parameters"]["CategoryId"];
             };
             cookie?: never;
         };
         requestBody?: never;
         responses: {
+            /** @description 已刪除，沒有回應內容 */
             204: {
                 headers: {
                     "X-Correlation-Id": components["headers"]["CorrelationId"];
@@ -408,6 +2243,7 @@ export interface operations {
             401: components["responses"]["Unauthenticated"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
+            /** @description 版本不符、有子分類，或有商品 */
             409: {
                 headers: {
                     "X-Correlation-Id": components["headers"]["CorrelationId"];
