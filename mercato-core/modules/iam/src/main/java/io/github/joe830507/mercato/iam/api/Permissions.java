@@ -22,6 +22,7 @@ public final class Permissions {
     public static final String CATALOG_PRODUCT_WRITE = "catalog:product:write";
     public static final String CATALOG_PRODUCT_PUBLISH = "catalog:product:publish";
     public static final String CATALOG_CATEGORY_WRITE = "catalog:category:write";
+    public static final String INVENTORY_STOCK_READ = "inventory:stock:read";
     public static final String INVENTORY_STOCK_ADJUST = "inventory:stock:adjust";
     public static final String ORDER_READ = "order:read";
     public static final String ORDER_SHIP = "order:ship";

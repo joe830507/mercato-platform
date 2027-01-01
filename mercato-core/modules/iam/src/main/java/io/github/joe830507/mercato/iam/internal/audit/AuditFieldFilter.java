@@ -28,13 +28,14 @@ final class AuditFieldFilter {
 
     private static final Set<String> IAM_STATE_FIELDS =
             Set.of("status", "roleCode", "scopeType", "scopeId", "permissionCodes", "version");
-    /** By resource type (section 8.1 of the catalog design), so that {@code name} stays out of IAM's own states. */
-    private static final Map<String, Set<String>> CATALOG_STATE_FIELDS = Map.of(
+    /** Keep each resource's fields separate so that, for example, {@code name} stays out of IAM states. */
+    private static final Map<String, Set<String>> RESOURCE_STATE_FIELDS = Map.of(
             "product", Set.of(
                     "status", "version", "sellerId", "categoryId", "title", "brand", "imageCount", "skuCount"),
             "sku", Set.of(
                     "status", "version", "skuCode", "specName", "priceMinor", "currency", "priceVersion", "imageUrl"),
-            "category", Set.of("name", "parentId", "version"));
+            "category", Set.of("name", "parentId", "version"),
+            "stock", Set.of("availableQty", "reservedQty"));
     /** Compared with names in lower case and without punctuation, so {@code card_number} matches too. */
     static final List<String> SENSITIVE_NAME_PARTS = List.of(
             "password", "token", "secret", "cookie", "authorization",
@@ -50,7 +51,7 @@ final class AuditFieldFilter {
     }
 
     Map<String, Object> filterState(String resourceType, Map<String, Object> state, List<String> blockedFields) {
-        Set<String> allowed = CATALOG_STATE_FIELDS.getOrDefault(resourceType, IAM_STATE_FIELDS);
+        Set<String> allowed = RESOURCE_STATE_FIELDS.getOrDefault(resourceType, IAM_STATE_FIELDS);
         Map<String, Object> filtered = filterMetadata(state, blockedFields);
         if (filtered != null) {
             filtered.keySet().removeIf(name -> {

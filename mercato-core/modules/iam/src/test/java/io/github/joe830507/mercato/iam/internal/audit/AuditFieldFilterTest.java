@@ -59,6 +59,20 @@ class AuditFieldFilterTest {
     }
 
     @Test
+    void stockQuantitiesAreOnlyAllowedInStockStates() {
+        Map<String, Object> quantities = Map.of("availableQty", 0, "reservedQty", 3);
+        Map<String, Object> state = new LinkedHashMap<>(quantities);
+        state.put("status", "ACTIVE");
+        state.put("sellerId", "seller-1");
+        state.put("delta", -2);
+
+        assertThat(filter.filterState("stock", state, blocked)).isEqualTo(quantities);
+        assertThat(filter.filterState("account", quantities, blocked)).isEmpty();
+        assertThat(filter.filterState("product", quantities, blocked)).isEmpty();
+        assertThat(blocked).isEmpty();
+    }
+
+    @Test
     void catalogFieldsAreNotAllowedInOtherStates() {
         Map<String, Object> state = Map.of("status", "ACTIVE", "name", "Someone", "title", "x", "sellerId", "x");
 
