@@ -29,7 +29,7 @@ paths:
       operationId: listAdminStocks
       summary: 批次查詢庫存
       description: |
-        先從後台商品清單取得 SKU。依首次出現順序去重，不檢查 SKU 是否存在。
+        先從後台商品清單選商品，再從後台商品詳情取得 SKU（清單不回 SKU）。依首次出現順序去重，不檢查 SKU 是否存在。
         無庫存列（含未知 SKU）仍回傳該項，數量皆為 0，updatedAt 為 null。
       security: [{staffBearer: []}]
       x-required-permissions: ['inventory:stock:read']
@@ -184,7 +184,7 @@ paths:
         - name: Idempotency-Key
           in: header
           required: true
-          description: 每次新調帳產生新 UUID，逾時或 503 原樣重試沿用同鍵。缺漏或格式不符回 400。
+          description: 每次新調帳產生新 UUID，500、503、逾時或連線中斷，同一份內容原樣重試一律沿用同鍵。缺漏或格式不符回 400。
           schema: {$ref: '#/components/schemas/AdjustmentId'}
           example: 019403f0-8a1c-7b2e-9c44-000000000001
       requestBody:
