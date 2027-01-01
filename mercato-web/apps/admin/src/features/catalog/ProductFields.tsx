@@ -233,6 +233,11 @@ export function SpecFields({
           新增屬性
         </Button>
       </Group>
+      {names.length > 0 && !rows.length && (
+        <Text c="dimmed" size="sm">
+          沒有規格時不會儲存屬性名稱。請先新增規格或移除屬性。
+        </Text>
+      )}
       {errors.skus && <Text c="red">{errors.skus}</Text>}
       {rows.map((row, i) => {
         const key = 'skus[' + i + ']';

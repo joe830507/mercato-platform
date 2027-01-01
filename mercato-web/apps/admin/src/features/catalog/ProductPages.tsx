@@ -47,9 +47,8 @@ export function ProductDetailPage() {
 function ProductDetail({ id }: { id: string }) {
   const { state } = useLocation();
   const query = useProduct(id, !!state?.created);
-  const [notice, setNotice] = useState<string | undefined>(() =>
-    state?.created ? '商品已建立為草稿，買家還看不到。' : undefined,
-  );
+  const [notice, setNotice] = useState<string>();
+  const [created, setCreated] = useState(!!state?.created);
   const [original, setOriginal] = useState<Detail>();
   const staff = useCurrentStaff();
   const error = query.error;
@@ -68,6 +67,7 @@ function ProductDetail({ id }: { id: string }) {
           editing={{
             original,
             close: (message) => {
+              setCreated(false);
               setNotice(message);
               setOriginal(undefined);
             },
@@ -107,6 +107,9 @@ function ProductDetail({ id }: { id: string }) {
   return (
     <Stack style={{ overflowWrap: 'anywhere' }}>
       <Back />
+      {created && product.status === 'DRAFT' && (
+        <Alert color="green">商品已建立為草稿，買家還看不到。</Alert>
+      )}
       {notice && <Alert color="green">{notice}</Alert>}
       <Group>
         <Title order={2}>{product.title}</Title>

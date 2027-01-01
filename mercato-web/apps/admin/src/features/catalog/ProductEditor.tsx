@@ -32,15 +32,7 @@ import { ProductFields, SpecFields } from './ProductFields';
 const leave = '有未儲存的變更，確定要離開嗎？';
 const archivedMessage = '這個商品已封存，只能更改分類。';
 
-function Comparison({
-  latest,
-  mine,
-  options,
-}: {
-  latest: Detail;
-  mine: Basics;
-  options: ReturnType<typeof categoryOptions>;
-}) {
+function differences(latest: Detail, mine: Basics, options: ReturnType<typeof categoryOptions>) {
   const labels = {
     title: '名稱',
     brand: '品牌',
@@ -59,10 +51,24 @@ function Comparison({
         .join('\n');
     return data[key];
   }
-  const rows = (Object.keys(labels) as (keyof Basics)[]).filter(
-    (key) => format(latest, key) !== format(mine, key),
-  );
-  if (!rows.length) return <Text>你要修改的欄位沒有被改動，商品的其他內容已更新。</Text>;
+  return (Object.keys(labels) as (keyof Basics)[])
+    .map((key) => ({ label: labels[key], current: format(latest, key), input: format(mine, key) }))
+    .filter((row) => row.current !== row.input);
+}
+
+function Comparison({
+  rows,
+  conflict,
+}: {
+  rows: ReturnType<typeof differences>;
+  conflict: 'version' | 'network' | 'archived';
+}) {
+  if (!rows.length) {
+    if (conflict === 'network') return <Text>目前的內容與你輸入的相同，不需要再送一次。</Text>;
+    if (conflict === 'version')
+      return <Text>你要修改的欄位沒有被改動，商品的其他內容已更新。</Text>;
+    return null;
+  }
   return (
     <Table style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
       <Table.Thead>
@@ -73,11 +79,11 @@ function Comparison({
         </Table.Tr>
       </Table.Thead>
       <Table.Tbody>
-        {rows.map((key) => (
-          <Table.Tr key={key}>
-            <Table.Th>{labels[key]}</Table.Th>
-            <Table.Td>{format(latest, key) || '—'}</Table.Td>
-            <Table.Td>{format(mine, key) || '—'}</Table.Td>
+        {rows.map(({ label, current, input }) => (
+          <Table.Tr key={label}>
+            <Table.Th>{label}</Table.Th>
+            <Table.Td>{current || '—'}</Table.Td>
+            <Table.Td>{input || '—'}</Table.Td>
           </Table.Tr>
         ))}
       </Table.Tbody>
@@ -132,7 +138,16 @@ export function ProductEditor({ editing }: { editing?: Editing }) {
 
   const ready = categories.isSuccess && options.length > 0 && canWrite;
   const mine = archived ? data : normalize(data);
+  const rows = latest
+    ? differences(
+        latest,
+        archived ? { ...basics(latest), categoryId: data.categoryId } : mine,
+        options,
+      )
+    : [];
+  const matched = conflict === 'network' && !!latest && !rows.length;
   const locked =
+    matched ||
     conflict === 'archived' ||
     (latest &&
       (!Object.hasOwn(statuses, latest.status) || (!archived && latest.status === 'ARCHIVED')));
@@ -340,14 +355,10 @@ export function ProductEditor({ editing }: { editing?: Editing }) {
               {pending && <Text>處理中…</Text>}
               {latest && (
                 <>
-                  {locked && latest.status === 'ARCHIVED' && conflict !== 'archived' && (
+                  {!archived && latest.status === 'ARCHIVED' && conflict !== 'archived' && (
                     <Text>{archivedMessage}</Text>
                   )}
-                  <Comparison
-                    latest={latest}
-                    mine={archived ? { ...basics(latest), categoryId: data.categoryId } : mine}
-                    options={options}
-                  />
+                  <Comparison rows={rows} conflict={conflict} />
                 </>
               )}
               <Group>

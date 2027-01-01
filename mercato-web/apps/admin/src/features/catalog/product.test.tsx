@@ -348,11 +348,64 @@ it('衝突重讀失敗先禁止重送，顯示全部差異，連續衝突只用�
   click('關閉');
   await screen.findByText('更改分類');
 });
-it('寫入斷線先重讀，無差異也須手動確認，以回應更新下一次版本', async () => {
-  const versions: number[] = [];
+it.each(['Nova', '新名稱'])('寫入斷線後重讀與輸入相同，只能關閉（%s）', async (title) => {
+  await edit();
+  const put = vi.fn(() => HttpResponse.error());
+  server.use(
+    http.get(detail, () => HttpResponse.json({ ...product, title, version: 3 })),
+    http.put(detail, put),
+  );
+  change(/名稱/, title);
+  click('儲存');
+  await screen.findByText('目前的內容與你輸入的相同，不需要再送一次。');
+  expect(screen.queryByText(retry)).toBeNull();
+  expect(screen.queryByText('放棄我的變更')).toBeNull();
+  expect(screen.queryByText(/你要修改的欄位沒有被改動/)).toBeNull();
+  click('關閉');
+  await screen.findByRole('heading', { name: title });
+  expect(put).toHaveBeenCalledOnce();
+});
+
+it('版本衝突但基本資料無差異，仍可選擇重送', async () => {
   await edit();
   server.use(
     http.get(detail, () => HttpResponse.json({ ...product, version: 3 })),
+    http.put(detail, () => problem('VERSION_CONFLICT')),
+  );
+  click('儲存');
+  await screen.findByText('你要修改的欄位沒有被改動，商品的其他內容已更新。');
+  expect(screen.getByText(retry)).toBeVisible();
+});
+
+it('歷史紀錄仍有建立標記時，已上架商品不顯示草稿提示', async () => {
+  server.use(http.get(detail, () => HttpResponse.json({ ...product, status: 'ACTIVE' })));
+  renderApp({ pathname: '/products/p', state: { created: true } }, (children) => (
+    <FakeCurrentStaffProvider staff={fakeStaff({ permissions: [read] })}>
+      {children}
+    </FakeCurrentStaffProvider>
+  ));
+  await screen.findByText('狀態：上架中');
+  expect(screen.queryByText('商品已建立為草稿，買家還看不到。')).toBeNull();
+});
+
+it('只有屬性名稱時提醒但不阻擋建立，新增規格後隱藏提醒', async () => {
+  await draft();
+  click('新增屬性');
+  change(/屬性名稱/, '顏色');
+  expect(screen.getByText(/請先新增規格或移除屬性/)).toBeVisible();
+  click('新增規格');
+  expect(screen.queryByText(/請先新增規格或移除屬性/)).toBeNull();
+  click('移除');
+  server.use(http.post(products, () => HttpResponse.json(product, { status: 201 })));
+  click('建立草稿');
+  await screen.findByText('商品已建立為草稿，買家還看不到。');
+});
+
+it('寫入斷線重讀有差異，手動重送後以回應更新下一次版本', async () => {
+  const versions: number[] = [];
+  await edit();
+  server.use(
+    http.get(detail, () => HttpResponse.json({ ...product, title: '其他名稱', version: 3 })),
     http.put(detail, async ({ request }) => {
       const { expectedVersion } = (await request.json()) as { expectedVersion: number };
       versions.push(expectedVersion);
@@ -362,7 +415,8 @@ it('寫入斷線先重讀，無差異也須手動確認，以回應更新下一�
     }),
   );
   click('儲存');
-  await screen.findByText('你要修改的欄位沒有被改動，商品的其他內容已更新。');
+  await screen.findByText('其他名稱');
+  expect(screen.getByText('Nova')).toBeVisible();
   expect(versions).toEqual([2]);
   click(retry);
   await screen.findByText(/搜尋結果約數秒後更新/);
