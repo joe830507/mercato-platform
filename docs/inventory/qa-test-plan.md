@@ -162,7 +162,7 @@ stateDiagram-v2
 
 ### INV-QA-15 取消回補超過總量上限與人工重送（`replay`）流程
 
-- **前提與步驟**　以**測試專用 SQL 於同一交易寫入 `stock` 與前後數量相符的 `ADJUST` 流水**（避免多次調帳觸發頻率告警或破壞帳實核對）將測試 SKU 起始庫存置於接近上限（如 `available_qty = 9,999,998`），並建立且確認付款（`COMMITTED`）一筆 5 件預留後（或先售出再以同交易測試 SQL 補至 `9,999,998`），透過 Outbox 投遞 `mercato.inventory.cancel_restock` 指令，同時對另一筆不同 `checkoutId` 投遞正常指令。待事件轉為 `FAILED` 後，由 `OPS_ADMIN` 先執行負向調帳 `-10` 騰出空間，再分別以 `OPS_ADMIN` 與 `SUPER_ADMIN` 呼叫 `POST /api/v1/admin/outbox/{eventId}/replay`（以 Awaitility 等待重送收斂）。
+- **前提與步驟**　先正常完成 5 件的預留與付款確認（`COMMITTED`），再以**測試專用 SQL 於同一交易將該 SKU 的 `available_qty` 補至 `9,999,998`，並寫入一筆前後數量相符的 `ADJUST` 流水**（避免多次調帳觸發頻率告警或破壞帳實核對）。此時透過 Outbox 投遞 `mercato.inventory.cancel_restock` 指令（預計回補 5 件後達 `10,000,003` 超過上限），同時對另一筆不同 `checkoutId` 投遞正常指令。待事件轉為 `FAILED` 後，由 `OPS_ADMIN` 先執行負向調帳 `-10` 騰出空間，再分別以 `OPS_ADMIN` 與 `SUPER_ADMIN` 呼叫 `POST /api/v1/admin/outbox/{eventId}/replay`（以 Awaitility 等待重送收斂）。
 - **預期**　初次 `cancel_restock` 因總量將超 `10,000,000` 而整筆回滾（不部分回補），`cancelRestock` 回 `STOCK_LIMIT_EXCEEDED`，消費者拋 `NonRetryableEventException` 使事件直接轉 `FAILED`（不重試）並觸發告警；僅阻擋該 `checkoutId` 分區後續指令，其他 `checkoutId` 正常處理。調降庫存後，`OPS_ADMIN` 呼叫 `replay` 回 `403 FORBIDDEN`；`SUPER_ADMIN` 呼叫 `replay` 成功，事件收斂後狀態轉 `CANCELLED_RESTOCKED` 且恰好回補 5 件一次。
 - **可查證據**　起始資料同交易 SQL、Outbox `FAILED` 紀錄與 `last_error`、另一分區正常發布證據、兩角色 `replay` HTTP 回應、最終庫存與流水。
 
@@ -196,7 +196,7 @@ stateDiagram-v2
 
 - **前提與步驟**　分為兩階段驗證：
   1. **模組內指標與日誌／Trace（B5 可測）**：於整合環境檢查初始指標註冊；依序觸發一般調帳、單次 `|delta| >= 1,000` 調帳、冪等重送、以可注入 `Clock` 製造逾期 `HELD` 預留（另模擬逾期查詢連 3 次失敗）、遲到 `commit` 命中 `RELEASED`、壞訊息／回補超限轉 `FAILED`、孤兒掃描各結果、等鎖逾時；並於**獨立且用完即丟的資料庫**故意改壞資料觸發帳實核對不符（**不適用共用規則 1「每案結束核對為 0 列」**）。
-  2. **LGTM 試跑告警驗證（待 Dennis 建置 Grafana 庫存告警規則後實測）**：於實際執行的服務＋Grafana LGTM 環境，觸發單次 `|delta| >= 1,000`、5 分鐘內逾 20 次調帳、透過測試專用 SQL 植入**期限已超過 300 秒之 `HELD` 預留並以真實時間等待超過 5 分鐘**（不適用程式內可注入 `Clock`）、仲裁拒絕、指令失敗，以及於獨立用完即丟資料庫觸發帳實不符告警，於 Prometheus／Mimir、Loki、Tempo 與 Grafana Alerting 檢視觸發與恢復。
+  2. **LGTM 試跑告警驗證（待 Dennis 建置 Grafana 庫存告警規則後實測）**：於實際執行的服務＋Grafana LGTM 環境，觸發單次 `|delta| >= 1,000`、5 分鐘內逾 20 次調帳、透過測試專用 SQL 於**同一交易一併寫入逾期 `HELD` 預留列、預留明細（`reservation_line`）、`stock.reserved_qty` 與對應 `RESERVE` 流水**（避免只寫預留列而誤觸帳實不符告警），植入期限已超過 300 秒之 `HELD` 預留並以真實時間等待超過 5 分鐘（不適用程式內可注入 `Clock`）、仲裁拒絕、指令失敗，以及於獨立用完即丟資料庫觸發帳實不符告警。驗證「超過 26 小時沒有成功核對」告警時，不必實際等待 26 小時，可於隔離測試環境暫時調低該告警規則門檻，確認告警觸發與恢復後還原規則，並於驗收紀錄記載正式門檻值（26 小時）。於 Prometheus／Mimir、Loki、Tempo 與 Grafana Alerting 檢視全部規則觸發與恢復。
 - **預期**　全部指標啟動時以 0 註冊、交易提交後才遞增、重送不計，且**不含**商品／SKU／結帳／操作者高基數標籤：
   - `mercato_inventory_adjustments_total{direction,size}`（達 1,000 為 `large`）
   - `mercato_inventory_overdue_held_reservations` 與 `mercato_inventory_oldest_overdue_held_seconds`（30 秒快取、連 3 次失敗回 NaN、跨實例取 `max`）
