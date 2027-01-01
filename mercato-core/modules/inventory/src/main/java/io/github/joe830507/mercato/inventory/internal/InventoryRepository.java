@@ -9,9 +9,11 @@ import io.github.joe830507.mercato.inventory.api.ReservationStatus;
 import io.github.joe830507.mercato.inventory.api.StockAdjustment;
 import io.github.joe830507.mercato.inventory.api.StockLevel;
 import io.github.joe830507.mercato.inventory.internal.jooq.tables.records.StockMovementRecord;
+import io.github.joe830507.mercato.inventory.internal.jooq.tables.records.StockRecord;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import org.jooq.DSLContext;
@@ -26,7 +28,7 @@ import org.springframework.stereotype.Repository;
 class InventoryRepository {
 
     /** Upper limit of available plus reserved stock of one SKU, also enforced by {@code chk_stock_total}. */
-    private static final long MAX_TOTAL_QTY = 10_000_000;
+    static final long MAX_TOTAL_QTY = 10_000_000;
 
     /** Actor of every movement that no employee made. */
     private static final String SYSTEM_ACTOR = "SYSTEM";
@@ -76,13 +78,13 @@ class InventoryRepository {
                 .fetchOptional(row -> new StockChange(row.value1(), row.value2(), row.value3()));
     }
 
-    /** Locks the stock row until the transaction ends and returns its seller. */
-    Optional<String> lockStock(String skuId) {
-        return dsl.select(STOCK.SELLER_ID)
+    /** Locks the stock row until the transaction ends and returns the quantities used for refusal details. */
+    Optional<StockLevel> lockStock(String skuId) {
+        return dsl.select(STOCK.SKU_ID, STOCK.SELLER_ID, STOCK.AVAILABLE_QTY, STOCK.RESERVED_QTY)
                 .from(STOCK)
                 .where(STOCK.SKU_ID.eq(skuId))
                 .forUpdate()
-                .fetchOptional(STOCK.SELLER_ID);
+                .fetchOptional(org.jooq.Records.mapping(StockLevel::new));
     }
 
     void insertStockIfAbsent(String skuId, String sellerId, Instant now) {
@@ -96,6 +98,19 @@ class InventoryRepository {
                 .param("sellerId", sellerId)
                 .param("now", now.atOffset(ZoneOffset.UTC))
                 .update();
+    }
+
+    Map<String, StockRecord> stocks(Set<String> ids) {
+        return dsl.selectFrom(STOCK).where(STOCK.SKU_ID.in(ids)).fetchMap(STOCK.SKU_ID);
+    }
+
+    List<StockMovementRecord> movements(String skuId, Long last, int limit) {
+        return dsl.selectFrom(STOCK_MOVEMENT)
+                .where(STOCK_MOVEMENT.SKU_ID.eq(skuId))
+                .and(last == null ? DSL.noCondition() : STOCK_MOVEMENT.MOVEMENT_ID.lt(last))
+                .orderBy(STOCK_MOVEMENT.MOVEMENT_ID.desc())
+                .limit(limit)
+                .fetch();
     }
 
     Optional<StockLevel> findStock(String skuId) {

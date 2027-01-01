@@ -192,11 +192,12 @@ class InventoryService implements InventoryModuleApi {
     /**
      * @param movement the ledger row with the quantities before and after; for {@code ALREADY_APPLIED}
      *     the one written the first time, empty for every refusal
+     * @param refusedStock locked snapshot for quantity refusals only, captured before rollback
      */
-    record AdjustmentResult(AdjustmentOutcome outcome, Optional<StockMovementRecord> movement) {
+    record AdjustmentResult(AdjustmentOutcome outcome, Optional<StockMovementRecord> movement, StockLevel refusedStock) {
 
         private static AdjustmentResult refused(AdjustmentOutcome outcome) {
-            return new AdjustmentResult(outcome, Optional.empty());
+            return new AdjustmentResult(outcome, Optional.empty(), null);
         }
     }
 
@@ -216,32 +217,32 @@ class InventoryService implements InventoryModuleApi {
      */
     private AdjustmentResult applyAdjustment(StockAdjustment adjustment, Instant now) {
         repository.insertStockIfAbsent(adjustment.skuId(), adjustment.sellerId(), now);
-        String sellerId = repository.lockStock(adjustment.skuId())
+        StockLevel locked = repository.lockStock(adjustment.skuId())
                 .orElseThrow(() -> new IllegalStateException("Stock vanished: " + adjustment.skuId()));
-        if (!sellerId.equals(adjustment.sellerId())) {
+        if (!locked.sellerId().equals(adjustment.sellerId())) {
             log.error("Stock seller mismatch: sku_id={}, stock_seller_id={}, given_seller_id={}",
-                    adjustment.skuId(), sellerId, adjustment.sellerId());
+                    adjustment.skuId(), locked.sellerId(), adjustment.sellerId());
             return AdjustmentResult.refused(AdjustmentOutcome.SELLER_MISMATCH);
         }
         Optional<StockMovementRecord> previous = repository.findAdjustment(adjustment.adjustmentId());
         if (previous.isPresent()) {
             return sameContent(previous.get(), adjustment)
-                    ? new AdjustmentResult(AdjustmentOutcome.ALREADY_APPLIED, previous)
+                    ? new AdjustmentResult(AdjustmentOutcome.ALREADY_APPLIED, previous, null)
                     : AdjustmentResult.refused(AdjustmentOutcome.ID_REUSED);
         }
         Optional<StockChange> change =
                 repository.changeStock(adjustment.skuId(), adjustment.quantityDelta(), 0, now);
         if (change.isEmpty()) {
             // Removing stock can only run short, adding stock can only run over.
-            return AdjustmentResult.refused(adjustment.quantityDelta() < 0
+            return new AdjustmentResult(adjustment.quantityDelta() < 0
                     ? AdjustmentOutcome.INSUFFICIENT_STOCK
-                    : AdjustmentOutcome.STOCK_LIMIT_EXCEEDED);
+                    : AdjustmentOutcome.STOCK_LIMIT_EXCEEDED, Optional.empty(), locked);
         }
         Optional<StockMovementRecord> movement =
                 repository.insertAdjustmentIfAbsent(adjustment, change.get(), now);
         // Empty only if another SKU's adjustment took the same key in the meantime.
         return movement.isPresent()
-                ? new AdjustmentResult(AdjustmentOutcome.APPLIED, movement)
+                ? new AdjustmentResult(AdjustmentOutcome.APPLIED, movement, null)
                 : AdjustmentResult.refused(AdjustmentOutcome.ID_REUSED);
     }
 

@@ -17,6 +17,14 @@
     <dependencies>
         <dependency>
             <groupId>io.github.joe830507.mercato</groupId>
+            <artifactId>mercato-iam</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>io.github.joe830507.mercato</groupId>
+            <artifactId>mercato-catalog</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>io.github.joe830507.mercato</groupId>
             <artifactId>mercato-event-envelope</artifactId>
         </dependency>
         <dependency>

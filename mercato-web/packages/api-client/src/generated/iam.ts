@@ -735,6 +735,7 @@ export interface components {
          *     | `catalog:product:write` | ✓ | ✓ | | |
          *     | `catalog:product:publish` | ✓ | ✓ | | |
          *     | `catalog:category:write` | ✓ | ✓ | | |
+         *     | `inventory:stock:read` | ✓ | ✓ | | |
          *     | `inventory:stock:adjust` | ✓ | ✓ | | |
          *     | `order:read` | ✓ | ✓ | | |
          *     | `order:ship` | ✓ | ✓ | | |
@@ -1265,6 +1266,7 @@ export interface operations {
                      *         "iam:self:read",
                      *         "iam:self:revoke_sessions",
                      *         "inventory:stock:adjust",
+                     *         "inventory:stock:read",
                      *         "order:cancel",
                      *         "order:read",
                      *         "order:ship",
@@ -1859,6 +1861,7 @@ export interface operations {
                      *             "iam:self:read",
                      *             "iam:self:revoke_sessions",
                      *             "inventory:stock:adjust",
+                     *             "inventory:stock:read",
                      *             "order:cancel",
                      *             "order:read",
                      *             "order:ship",
