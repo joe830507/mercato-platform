@@ -9,7 +9,10 @@ import { AppProviders } from '../app/AppProviders';
 import { routes } from '../app/routes';
 
 /** 以指定的 CurrentStaff provider 開啟某個網址。 */
-export function renderApp(path: string, staffProvider: (children: ReactNode) => ReactNode) {
+export function renderApp(
+  path: string | { pathname: string; state: unknown },
+  staffProvider: (children: ReactNode) => ReactNode,
+) {
   const router = createMemoryRouter(routes, { initialEntries: [path] });
   // Node 的 fetch 不接受相對網址，測試時補上 jsdom 的 origin。
   const client = createApiClient({

@@ -27,31 +27,10 @@ import {
   type Product,
 } from './api';
 
-const statuses = { DRAFT: '草稿', ACTIVE: '上架中', INACTIVE: '已下架', ARCHIVED: '已封存' };
+import { ProductImage } from './ProductImage';
+import { statuses } from './productForm';
 const validSku = (value = '') => /^[A-Za-z0-9._-]{0,64}$/.test(value.trim());
 const skuMessage = '貨號只能使用英文、數字、點、底線與連字號，最多 64 字。';
-const placeholder =
-  'data:image/svg+xml,' +
-  encodeURIComponent(
-    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48"><rect width="48" height="48" rx="5" fill="#edf2f7"/><path d="M6 38L19 20L26 28L32 23L42 38Z" fill="#94a3b8"/><circle cx="32" cy="13" r="4" fill="#94a3b8"/></svg>',
-  );
-
-function Thumbnail({ product }: { product: Product }) {
-  const [failed, setFailed] = useState(false);
-  const src = failed ? null : product.primaryImageUrl;
-  return (
-    <img
-      width={48}
-      height={48}
-      style={{ objectFit: 'cover' }}
-      alt={product.title}
-      referrerPolicy="no-referrer"
-      src={src || placeholder}
-      onError={src ? () => setFailed(true) : undefined}
-    />
-  );
-}
-
 function price({ minPriceMinor: min, maxPriceMinor: max }: Product) {
   if (min === null || max === null) return '—';
   const twd = (value: number) => 'NT$' + (value / 100).toLocaleString('zh-TW');
@@ -61,7 +40,13 @@ function price({ minPriceMinor: min, maxPriceMinor: max }: Product) {
 export function ProductListPage() {
   const [params] = useSearchParams();
   const categoryId = params.get('categoryId') || undefined;
-  return <ProductList key={categoryId} initial={{ categoryId }} />;
+  const skuCode = params.get('skuCode') || undefined;
+  return (
+    <ProductList
+      key={JSON.stringify([categoryId, skuCode])}
+      initial={{ categoryId, skuCode: validSku(skuCode) ? skuCode : undefined }}
+    />
+  );
 }
 
 function ProductList({ initial }: { initial: Filters }) {
@@ -196,7 +181,7 @@ function ProductList({ initial }: { initial: Filters }) {
                 <Table.Tr key={p.productId}>
                   <Table.Td>
                     <Group wrap="nowrap">
-                      <Thumbnail key={p.primaryImageUrl} product={p} />
+                      <ProductImage key={p.primaryImageUrl} url={p.primaryImageUrl} alt={p.title} />
                       <div>
                         {Object.hasOwn(statuses, p.status) ? (
                           <Anchor

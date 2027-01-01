@@ -175,7 +175,9 @@ describe('分類', () => {
     const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
     let writes = 0;
     server.use(
-      http.get(list, () => HttpResponse.json([writes ? { ...root, name: '新家電', version: 3 } : root])),
+      http.get(list, () =>
+        HttpResponse.json([writes ? { ...root, name: '新家電', version: 3 } : root]),
+      ),
       http.put(categories + '/a', () => {
         writes++;
         return fail();
@@ -342,7 +344,13 @@ describe('商品', () => {
         new URL(request.url).searchParams.has('cursor')
           ? HttpResponse.json({
               items: [
-                { ...product, title: '喇叭', productId: 'q', brand: null, maxPriceMinor: 129000 },
+                {
+                  ...product,
+                  title: '喇叭',
+                  productId: 'q',
+                  brand: null,
+                  maxPriceMinor: 129000,
+                },
               ],
               hasMore: false,
             })
@@ -354,8 +362,9 @@ describe('商品', () => {
     await screen.findByText('NT$1,290');
     expect(screen.getAllByText('—')).toHaveLength(2);
     expect(screen.getByText('耳機')).toBeVisible();
+    server.use(http.get(products + '/q', () => problem(404, 'NOT_FOUND')));
     await user.click(screen.getByText('喇叭'));
-    await screen.findByText(/CAT-UI-A03/);
+    await screen.findByText('找不到這個商品。');
   });
 
   it('呈現價格和圖片，驗證完整貨號，依條件從第一頁查詢', async () => {
@@ -389,7 +398,7 @@ describe('商品', () => {
       skuCode: 'sku.1-A_2',
     });
     await user.click(screen.getByText('建立商品'));
-    await screen.findByText(/CAT-UI-A02/);
+    await screen.findByText('建立草稿');
   });
 
   it('下一頁失敗保留原列，游標無效只重讀一次', async () => {
