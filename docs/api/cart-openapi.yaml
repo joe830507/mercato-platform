@@ -1,0 +1,678 @@
+openapi: 3.1.0
+info:
+  title: mercato Cart API
+  version: 0.1.0
+  summary: 模組四買家購物車（P0）
+  description: |
+    依據[購物車設計](../design/cart.md)第三、七、八節與 [PRD & SRS](../cart/prd-srs.md)。
+    五支端點只接受 mercato-buyer 的 ROLE_BUYER，須有 cart:own:manage。
+    只依 Token 的 sub 存取本人購物車，同帳號跨裝置共用。忽略額外欄位，
+    包含 buyerId、cartId 與價格。所有回應含錯誤均禁止快取。任何操作都不預留庫存。
+
+    錯誤依 401 → 403 → 400 → 404 → 409 回第一個。PUT 的件數上限判斷在 404 之後。
+    500、503 在故障時直接回應。列出的 4xx 與帶 SERVICE_UNAVAILABLE 的 503
+    保證沒有寫入。500、斷線、逾時或無業務碼的閘道錯誤可能已寫入，
+    應先 GET 比對數量，避免直接重送 POST。
+servers:
+  - url: https://api.example.com
+tags:
+  - name: Cart
+    description: 買家本人的購物車
+
+paths:
+  /api/v1/cart:
+    parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+    get:
+      tags: [Cart]
+      operationId: getCart
+      summary: 查詢購物車
+      description: |
+        即時比對商品與可售庫存。警示可並存，不自動移除品項、調降數量或更新基準價。
+        未建車與已清空都回 200 空車。
+      security: [{buyerBearer: []}]
+      x-required-permissions: ['cart:own:manage']
+      x-implementation-status: planned
+      responses:
+        '200':
+          description: 完整購物車。
+          headers:
+            Cache-Control: {$ref: '#/components/headers/NoStore'}
+            X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Cart'}
+              examples:
+                Empty: {$ref: '#/components/examples/Empty'}
+                PriceAndStock: {$ref: '#/components/examples/PriceAndStock'}
+                MissingSku: {$ref: '#/components/examples/MissingSku'}
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '500': {$ref: '#/components/responses/InternalError'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
+
+    delete:
+      tags: [Cart]
+      operationId: clearCart
+      summary: 清空購物車
+      description: |
+        冪等。未建車、已空或重複清空均回 204。即使超限也可清空。
+      security: [{buyerBearer: []}]
+      x-required-permissions: ['cart:own:manage']
+      x-implementation-status: planned
+      responses:
+        '204': {$ref: '#/components/responses/NoContent'}
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '500': {$ref: '#/components/responses/InternalError'}
+        '503': {$ref: '#/components/responses/DeleteUnavailable'}
+
+  /api/v1/cart/items:
+    parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+    post:
+      tags: [Cart]
+      operationId: addCartItem
+      summary: 加入品項或累加數量
+      description: |
+        每次重送都會再加入一次。新項記錄最新價，已有品項累加並刷新基準金額、幣別與版本，
+        並行寫入時不以較舊版本覆蓋新價。單次數量超過 limits.maxQtyPerSku 回 400。
+        SKU 不存在、停售，或商品為草稿、下架、封存，先回 409 ITEM_UNAVAILABLE。
+        商品可售但暫時缺貨或庫存不足仍可加入，立即帶 OUT_OF_STOCK 或 INSUFFICIENT_STOCK。
+        新增 SKU 時種類已達上限，或既有 SKU 累加後超過件數上限，回 409 CART_LIMIT_EXCEEDED。
+        種類達限或超限仍可累加已有品項至件數上限。
+      security: [{buyerBearer: []}]
+      x-required-permissions: ['cart:own:manage']
+      x-implementation-status: planned
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/AddCartItemRequest'}
+            examples:
+              Merged:
+                summary: 原有 3 件，基準價 100000，現價 120000。再加 2 件後共 5 件，基準價更新為 120000。
+                value: {skuId: sku_00981, quantity: 2}
+      responses:
+        '200':
+          description: 完整購物車。
+          headers:
+            Cache-Control: {$ref: '#/components/headers/NoStore'}
+            X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Cart'}
+              examples:
+                Merged: {$ref: '#/components/examples/Merged'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '409': {$ref: '#/components/responses/AddConflict'}
+        '500': {$ref: '#/components/responses/InternalError'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
+
+  /api/v1/cart/items/{skuId}:
+    parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+      - $ref: '#/components/parameters/SkuId'
+    put:
+      tags: [Cart]
+      operationId: setCartItemQuantity
+      summary: 設定品項的精確數量
+      description: |
+        最後寫入者勝出，保留原基準金額、幣別與版本。下架後仍可改量並帶警示。
+        格式不合法或數量小於 1 回 400，0 不代表刪除。未建車或車內沒有該 SKU 回 404，不新增。
+        其後才檢查件數上限，不受種類上限影響。維持或減少一律允許，增加至上限也允許。
+        調高到超過上限時，原數量未超限回 400，原已超限回 409 CART_LIMIT_EXCEEDED。
+        例如上限降為 20，原有 60 件可改為 40 或維持 60，改為 61 回 409，原有 20 改為 21 回 400。
+      security: [{buyerBearer: []}]
+      x-required-permissions: ['cart:own:manage']
+      x-implementation-status: planned
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/SetCartItemQuantityRequest'}
+            examples:
+              Replaced:
+                summary: 原有 3 件，基準價 100000，現價 120000。改為 2 件後基準價仍為 100000，保留變價警示。
+                value: {quantity: 2}
+      responses:
+        '200':
+          description: 完整購物車。
+          headers:
+            Cache-Control: {$ref: '#/components/headers/NoStore'}
+            X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Cart'}
+              examples:
+                Replaced: {$ref: '#/components/examples/Replaced'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/QuantityConflict'}
+        '500': {$ref: '#/components/responses/InternalError'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
+
+    delete:
+      tags: [Cart]
+      operationId: removeCartItem
+      summary: 移除指定品項
+      description: |
+        skuId 格式錯誤回 400。刪除冪等，未建車、品項不存在或重複移除均回 204。超限仍可移除。
+      security: [{buyerBearer: []}]
+      x-required-permissions: ['cart:own:manage']
+      x-implementation-status: planned
+      responses:
+        '204': {$ref: '#/components/responses/NoContent'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '500': {$ref: '#/components/responses/InternalError'}
+        '503': {$ref: '#/components/responses/DeleteUnavailable'}
+
+components:
+  securitySchemes:
+    buyerBearer:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: mercato-buyer realm 簽發的 Access Token，限 ROLE_BUYER。
+
+  parameters:
+    CorrelationId:
+      in: header
+      name: X-Correlation-Id
+      description: 選填追蹤 ID，格式不符時由系統產生。
+      schema: {type: string}
+      example: req_01
+    SkuId:
+      in: path
+      name: skuId
+      required: true
+      schema: {$ref: '#/components/schemas/SkuId'}
+      example: sku_00981
+
+  headers:
+    NoStore:
+      required: true
+      description: 一定包含 no-store，可另有其他指令。
+      schema: {type: string}
+      example: no-store
+    CorrelationId:
+      description: 本次請求的追蹤 ID。
+      schema: {type: string, pattern: '^[A-Za-z0-9._-]{1,128}$'}
+
+  responses:
+    NoContent:
+      description: 刪除成功，無回應內容。
+      headers:
+        Cache-Control: {$ref: '#/components/headers/NoStore'}
+        X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+    InvalidRequest:
+      description: skuId 或 quantity 不合規則。
+      headers:
+        Cache-Control: {$ref: '#/components/headers/NoStore'}
+        X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+      content:
+        application/problem+json:
+          schema: {$ref: '#/components/schemas/Problem'}
+          examples:
+            INVALID_REQUEST: {$ref: '#/components/examples/INVALID_REQUEST'}
+    Unauthenticated:
+      description: 未登入或 Token 無效、過期。
+      headers:
+        Cache-Control: {$ref: '#/components/headers/NoStore'}
+        X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+      content:
+        application/problem+json:
+          schema: {$ref: '#/components/schemas/Problem'}
+          examples:
+            UNAUTHENTICATED: {$ref: '#/components/examples/UNAUTHENTICATED'}
+    Forbidden:
+      description: 員工 Token、非買家、缺少權限點，或資料庫授權模式查得帳號非 ACTIVE。
+      headers:
+        Cache-Control: {$ref: '#/components/headers/NoStore'}
+        X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+      content:
+        application/problem+json:
+          schema: {$ref: '#/components/schemas/Problem'}
+          examples:
+            FORBIDDEN: {$ref: '#/components/examples/FORBIDDEN'}
+            ACCOUNT_NOT_ACTIVE: {$ref: '#/components/examples/ACCOUNT_NOT_ACTIVE'}
+    NotFound:
+      description: 本人購物車內沒有此品項。
+      headers:
+        Cache-Control: {$ref: '#/components/headers/NoStore'}
+        X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+      content:
+        application/problem+json:
+          schema: {$ref: '#/components/schemas/Problem'}
+          examples:
+            NOT_FOUND: {$ref: '#/components/examples/NOT_FOUND'}
+    AddConflict:
+      description: 不可購買優先於種類或件數超限。
+      headers:
+        Cache-Control: {$ref: '#/components/headers/NoStore'}
+        X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+      content:
+        application/problem+json:
+          schema: {$ref: '#/components/schemas/AddConflict'}
+          examples:
+            ITEM_UNAVAILABLE: {$ref: '#/components/examples/ITEM_UNAVAILABLE'}
+            DistinctLimit: {$ref: '#/components/examples/DistinctLimit'}
+            QuantityLimit: {$ref: '#/components/examples/QuantityLimit'}
+    QuantityConflict:
+      description: 降限後將已超限品項再調高。
+      headers:
+        Cache-Control: {$ref: '#/components/headers/NoStore'}
+        X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+      content:
+        application/problem+json:
+          schema: {$ref: '#/components/schemas/QuantityConflict'}
+          examples:
+            IncreaseOverLimit: {$ref: '#/components/examples/IncreaseOverLimit'}
+    InternalError:
+      description: 未預期的錯誤或提交時斷線，結果不確定。
+      headers:
+        Cache-Control: {$ref: '#/components/headers/NoStore'}
+        X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+      content:
+        application/problem+json:
+          schema: {$ref: '#/components/schemas/Problem'}
+          examples:
+            INTERNAL_ERROR: {$ref: '#/components/examples/INTERNAL_ERROR'}
+    ServiceUnavailable:
+      description: 商品或庫存查詢失敗、等鎖或查詢逾時、資料庫或授權查詢故障。不可視為缺貨或下架。
+      headers:
+        Cache-Control: {$ref: '#/components/headers/NoStore'}
+        X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+      content:
+        application/problem+json:
+          schema: {$ref: '#/components/schemas/Problem'}
+          examples:
+            SERVICE_UNAVAILABLE: {$ref: '#/components/examples/SERVICE_UNAVAILABLE'}
+    DeleteUnavailable:
+      description: 僅限購物車資料庫（含等鎖或查詢逾時）或授權查詢故障。
+      headers:
+        Cache-Control: {$ref: '#/components/headers/NoStore'}
+        X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+      content:
+        application/problem+json:
+          schema: {$ref: '#/components/schemas/Problem'}
+          examples:
+            SERVICE_UNAVAILABLE: {$ref: '#/components/examples/SERVICE_UNAVAILABLE'}
+
+  schemas:
+    SkuId:
+      type: string
+      pattern: '^[A-Za-z0-9_-]{1,64}$'
+    Quantity:
+      type: integer
+      format: int32
+      minimum: 1
+      maximum: 2147483647
+      description: |
+        必須是 JSON 整數字面值。解析時須拒絕 1.0、1e0、"1"、true、null 與超出 int 的值。
+        Schema 無法區分等值數字的寫法。動態上限依各操作規則檢查。
+    AddCartItemRequest:
+      type: object
+      required: [skuId, quantity]
+      properties:
+        skuId: {$ref: '#/components/schemas/SkuId'}
+        quantity: {$ref: '#/components/schemas/Quantity', description: 本次增加件數。}
+    SetCartItemQuantityRequest:
+      type: object
+      required: [quantity]
+      properties:
+        quantity: {$ref: '#/components/schemas/Quantity', description: 修改後的目標件數。}
+
+    Cart:
+      type: object
+      additionalProperties: false
+      required: [items, distinctSkuCount, totalQuantity, totalAmountMinor, currency, limits]
+      properties:
+        items:
+          type: array
+          description: 建立時間由新到舊，同時依 skuId 排序。再次加入或改量不改變位置。
+          items: {$ref: '#/components/schemas/CartItem'}
+        distinctSkuCount: {type: integer, minimum: 0, description: 全部 SKU 種類數，含不可購買品項。}
+        totalQuantity: {type: integer, minimum: 0, description: 全部品項件數，含不可購買品項。}
+        totalAmountMinor:
+          type: [integer, 'null']
+          format: int64
+          minimum: 0
+          description: 排除 ITEM_UNAVAILABLE 或 OUT_OF_STOCK，庫存不足仍按車內全量計入。小計或總計溢位時為 null。
+        currency: {type: string, const: TWD}
+        limits:
+          type: object
+          description: 目前設定，調低上限時保留既有品項與數量。
+          additionalProperties: false
+          required: [maxDistinctSkus, maxQtyPerSku]
+          properties:
+            maxDistinctSkus: {type: integer, minimum: 1, maximum: 100, default: 50}
+            maxQtyPerSku: {type: integer, minimum: 1, maximum: 999, default: 99}
+
+    CartItem:
+      type: object
+      additionalProperties: false
+      description: |
+        所有欄位均出現。查不到 SKU 時，商品與規格資料、目前單價、目前幣別及小計均為 null，
+        保留 skuId、數量及基準價，只回 ITEM_UNAVAILABLE。查得到但下架或停售仍回資料與小計。
+        P0 不回商品主圖、可售件數、買家或購物車識別碼、價格版本。
+      required: [skuId, productId, productTitle, specName, attributes, imageUrl, quantity,
+                 addedPriceMinor, addedCurrency, currentPriceMinor, currentCurrency, subtotalMinor, warnings]
+      properties:
+        skuId: {$ref: '#/components/schemas/SkuId'}
+        productId: {type: [string, 'null']}
+        productTitle: {type: [string, 'null']}
+        specName: {type: [string, 'null']}
+        attributes:
+          type: [array, 'null']
+          items:
+            type: object
+            additionalProperties: false
+            required: [name, value]
+            properties:
+              name: {type: string}
+              value: {type: string}
+        imageUrl: {type: [string, 'null'], description: 僅規格自己的圖，沒有時為 null。}
+        quantity: {type: integer, minimum: 1}
+        addedPriceMinor: {type: integer, format: int64, minimum: 0, description: 最近一次加入時的基準單價。}
+        addedCurrency: {type: string}
+        currentPriceMinor: {type: [integer, 'null'], format: int64, minimum: 0, description: 結帳時用作 expectedPriceMinor。}
+        currentCurrency: {type: [string, 'null']}
+        subtotalMinor: {type: [integer, 'null'], format: int64, minimum: 0, description: 目前單價乘以車內件數，查不到 SKU 或溢位時為 null。}
+        warnings:
+          type: array
+          uniqueItems: true
+          maxItems: 3
+          description: |
+            無警示回空陣列。依下列順序列出所有適用的警示，後兩者互斥。
+            * ITEM_UNAVAILABLE 找不到 SKU、商品未上架或 SKU 停售。
+            * PRICE_CHANGED 目前金額或幣別與基準不同，改回原價不警示，忽略版本。
+            * OUT_OF_STOCK 可售為零或沒有庫存列。
+            * INSUFFICIENT_STOCK 可售大於零且少於車內件數。
+          items:
+            type: string
+            enum: [ITEM_UNAVAILABLE, PRICE_CHANGED, OUT_OF_STOCK, INSUFFICIENT_STOCK]
+          not:
+            allOf:
+              - contains: {const: OUT_OF_STOCK}
+              - contains: {const: INSUFFICIENT_STOCK}
+
+    Problem:
+      type: object
+      description: RFC 9457 ProblemDetail，依 code 判斷，無補充資料時 details 為空物件。
+      required: [type, title, status, detail, code, correlationId, details]
+      properties:
+        type: {type: string, format: uri}
+        title: {type: string}
+        status: {type: integer, minimum: 400, maximum: 599}
+        detail: {type: string}
+        instance: {type: string, format: uri-reference}
+        code: {type: string, description: 用戶端須容忍未知錯誤碼。}
+        correlationId: {type: string, maxLength: 128}
+        details:
+          type: object
+          additionalProperties: true
+          properties:
+            errors:
+              type: array
+              description: 400 可附欄位錯誤，無法確定欄位時省略。
+              items: {$ref: '#/components/schemas/FieldError'}
+    FieldError:
+      type: object
+      required: [field, code, reason]
+      properties:
+        field: {type: string, examples: [skuId, quantity]}
+        code: {type: string, examples: [REQUIRED, TOO_SHORT, TOO_LONG, INVALID_FORMAT, INVALID_VALUE]}
+        reason: {type: string, description: 不含使用者輸入內容的除錯說明。}
+
+    AddConflict:
+      oneOf:
+        - allOf:
+            - $ref: '#/components/schemas/Problem'
+            - type: object
+              properties:
+                status: {const: 409}
+                code: {const: ITEM_UNAVAILABLE}
+                details:
+                  type: object
+                  required: [items]
+                  properties:
+                    items:
+                      type: array
+                      minItems: 1
+                      items:
+                        type: object
+                        required: [skuId]
+                        properties:
+                          skuId: {$ref: '#/components/schemas/SkuId'}
+        - $ref: '#/components/schemas/LimitConflict'
+    LimitConflict:
+      allOf:
+        - $ref: '#/components/schemas/Problem'
+        - type: object
+          properties:
+            status: {const: 409}
+            code: {const: CART_LIMIT_EXCEEDED}
+            details:
+              type: object
+              required: [limitType, limit, current, skuId]
+              properties:
+                limitType: {type: string, enum: [DISTINCT_SKUS, QTY_PER_SKU]}
+                limit: {type: integer, minimum: 1, description: 對應種類或件數的目前上限。}
+                current: {type: integer, minimum: 1, description: 車內原種類數或該 SKU 原件數。}
+                skuId: {$ref: '#/components/schemas/SkuId'}
+    QuantityConflict:
+      allOf:
+        - $ref: '#/components/schemas/LimitConflict'
+        - type: object
+          properties:
+            details:
+              type: object
+              properties:
+                limitType: {const: QTY_PER_SKU}
+
+  examples:
+    Empty:
+      summary: 尚未建車或已清空
+      value:
+        items: []
+        distinctSkuCount: 0
+        totalQuantity: 0
+        totalAmountMinor: 0
+        currency: TWD
+        limits: {maxDistinctSkus: 50, maxQtyPerSku: 99}
+    PriceAndStock:
+      summary: 變價且只剩 1 件可售，仍按 3 件計入
+      value:
+        items:
+          - skuId: sku_00981
+            productId: prd_00120
+            productTitle: 無線耳機
+            specName: 黑
+            attributes: [{name: 顏色, value: 黑}]
+            imageUrl: null
+            quantity: 3
+            addedPriceMinor: 100000
+            addedCurrency: TWD
+            currentPriceMinor: 120000
+            currentCurrency: TWD
+            subtotalMinor: 360000
+            warnings: [PRICE_CHANGED, INSUFFICIENT_STOCK]
+        distinctSkuCount: 1
+        totalQuantity: 3
+        totalAmountMinor: 360000
+        currency: TWD
+        limits: {maxDistinctSkus: 50, maxQtyPerSku: 99}
+    MissingSku:
+      summary: SKU 已不存在，仍保留數量與基準價
+      value:
+        items:
+          - skuId: sku_00981
+            productId: null
+            productTitle: null
+            specName: null
+            attributes: null
+            imageUrl: null
+            quantity: 3
+            addedPriceMinor: 100000
+            addedCurrency: TWD
+            currentPriceMinor: null
+            currentCurrency: null
+            subtotalMinor: null
+            warnings: [ITEM_UNAVAILABLE]
+        distinctSkuCount: 1
+        totalQuantity: 3
+        totalAmountMinor: 0
+        currency: TWD
+        limits: {maxDistinctSkus: 50, maxQtyPerSku: 99}
+    Merged:
+      summary: POST 再加 2 件，刷新基準價。暫時缺貨仍加入，小計不計入總額
+      value:
+        items:
+          - skuId: sku_00981
+            productId: prd_00120
+            productTitle: 無線耳機
+            specName: 黑
+            attributes: [{name: 顏色, value: 黑}]
+            imageUrl: null
+            quantity: 5
+            addedPriceMinor: 120000
+            addedCurrency: TWD
+            currentPriceMinor: 120000
+            currentCurrency: TWD
+            subtotalMinor: 600000
+            warnings: [OUT_OF_STOCK]
+        distinctSkuCount: 1
+        totalQuantity: 5
+        totalAmountMinor: 0
+        currency: TWD
+        limits: {maxDistinctSkus: 50, maxQtyPerSku: 99}
+    Replaced:
+      summary: PUT 設為 2 件，可售 1 件，保留原基準價及兩項警示
+      value:
+        items:
+          - skuId: sku_00981
+            productId: prd_00120
+            productTitle: 無線耳機
+            specName: 黑
+            attributes: [{name: 顏色, value: 黑}]
+            imageUrl: null
+            quantity: 2
+            addedPriceMinor: 100000
+            addedCurrency: TWD
+            currentPriceMinor: 120000
+            currentCurrency: TWD
+            subtotalMinor: 240000
+            warnings: [PRICE_CHANGED, INSUFFICIENT_STOCK]
+        distinctSkuCount: 1
+        totalQuantity: 2
+        totalAmountMinor: 240000
+        currency: TWD
+        limits: {maxDistinctSkus: 50, maxQtyPerSku: 99}
+    INVALID_REQUEST:
+      value:
+        type: https://mercato.dev/problems/invalid-request
+        title: Bad Request
+        status: 400
+        detail: skuId 格式不符。
+        code: INVALID_REQUEST
+        correlationId: req_01
+        details:
+          errors:
+            - {field: skuId, code: INVALID_FORMAT, reason: SKU 識別碼格式不符。}
+    UNAUTHENTICATED:
+      value:
+        type: https://mercato.dev/problems/unauthenticated
+        title: Unauthorized
+        status: 401
+        detail: 請先登入。
+        code: UNAUTHENTICATED
+        correlationId: req_01
+        details: {}
+    FORBIDDEN:
+      value:
+        type: https://mercato.dev/problems/forbidden
+        title: Forbidden
+        status: 403
+        detail: 沒有操作購物車的權限。
+        code: FORBIDDEN
+        correlationId: req_01
+        details: {}
+    ACCOUNT_NOT_ACTIVE:
+      value:
+        type: https://mercato.dev/problems/account-not-active
+        title: Forbidden
+        status: 403
+        detail: 帳號目前無法使用。
+        code: ACCOUNT_NOT_ACTIVE
+        correlationId: req_01
+        details: {}
+    NOT_FOUND:
+      value:
+        type: https://mercato.dev/problems/not-found
+        title: Not Found
+        status: 404
+        detail: 購物車內沒有此品項。
+        code: NOT_FOUND
+        correlationId: req_01
+        details: {}
+    ITEM_UNAVAILABLE:
+      value:
+        type: https://mercato.dev/problems/item-unavailable
+        title: Conflict
+        status: 409
+        detail: 此品項目前無法購買。
+        code: ITEM_UNAVAILABLE
+        correlationId: req_01
+        details: {items: [{skuId: sku_00981}]}
+    DistinctLimit:
+      value:
+        type: https://mercato.dev/problems/cart-limit-exceeded
+        title: Conflict
+        status: 409
+        detail: 無法再加入新的規格。
+        code: CART_LIMIT_EXCEEDED
+        correlationId: req_01
+        details: {limitType: DISTINCT_SKUS, limit: 50, current: 50, skuId: sku_00981}
+    QuantityLimit:
+      value:
+        type: https://mercato.dev/problems/cart-limit-exceeded
+        title: Conflict
+        status: 409
+        detail: 原有 98 件，再加 2 件將超過上限。
+        code: CART_LIMIT_EXCEEDED
+        correlationId: req_01
+        details: {limitType: QTY_PER_SKU, limit: 99, current: 98, skuId: sku_00981}
+    IncreaseOverLimit:
+      value:
+        type: https://mercato.dev/problems/cart-limit-exceeded
+        title: Conflict
+        status: 409
+        detail: 原有 60 件已超過新上限，無法調高為 61 件。
+        code: CART_LIMIT_EXCEEDED
+        correlationId: req_01
+        details: {limitType: QTY_PER_SKU, limit: 20, current: 60, skuId: sku_00981}
+    INTERNAL_ERROR:
+      value:
+        type: https://mercato.dev/problems/internal-error
+        title: Internal Server Error
+        status: 500
+        detail: 發生未預期的錯誤。
+        code: INTERNAL_ERROR
+        correlationId: req_01
+        details: {}
+    SERVICE_UNAVAILABLE:
+      value:
+        type: https://mercato.dev/problems/service-unavailable
+        title: Service Unavailable
+        status: 503
+        detail: 服務暫時無法使用，請稍後再試。
+        code: SERVICE_UNAVAILABLE
+        correlationId: req_01
+        details: {}
