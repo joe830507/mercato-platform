@@ -4,7 +4,7 @@
 > **依據文件**：[`mercato.md`](../mercato.md) v1.5.1、[`ADR-0001`](../adr/ADR-0001-naming-schema-per-module-and-boundary-enforcement.md)、[`ADR-0012`](../adr/ADR-0012-jooq-data-access.md)、[`docs/iam/prd-srs.md`](../iam/prd-srs.md)、[`docs/catalog/prd-srs.md`](../catalog/prd-srs.md)、[`docs/inventory/prd-srs.md`](../inventory/prd-srs.md)
 > **所屬模組**：`cart`（PostgreSQL Schema：`mercato_cart`）
 > **版本與狀態**：v1.0（2027-01-01）— 依據 Owner 2027-01-01 逐條拍板之模組四 5 項核心需求定稿，待架構師 Henry 於 SA/SD 階段完成既有資產與擱置 PR #23 評估收斂
-> **關聯設計文件**：`docs/design/cart.md`（待 SA/SD 階段產出）
+> **關聯設計文件**：[`docs/design/cart.md`](../design/cart.md)
 > **需求編號空間**：功能需求 `CART-FR-001` ～ `CART-FR-008`、非功能需求 `CART-NFR-001` ～ `CART-NFR-005`
 
 ---
@@ -18,7 +18,7 @@
 本模組的系統邊界設計遵循以下核心原則：
 - **不預留庫存、不鎖定價格**：對齊 [`docs/inventory/prd-srs.md`](../inventory/prd-srs.md)（`INV-FR-003`），購物車僅記錄買家的選購意願與加入當下的價格基準，絕不預留或鎖定庫存，亦不鎖定成交價；實際庫存預留與價格確認留待結帳建立訂單時由 `ordering` 與 `inventory` 執行。
 - **不自動刪改、即時提示多警示**：商品價格波動、庫存不足或下架時，系統絕不擅自刪除品項或更動數量，改為於查詢時即時比對並回報可並存的警示旗標，將決策權完整留給買家。
-- **跨模組無強耦合**：`cart` 獨佔 `mercato_cart` Schema，僅透過 `catalog.api`、`inventory.api` 公開介面即時讀取商品與庫存，並透過 `cart.api`（`CartModuleApi`）或訂單事件接受下單後的精準扣減，嚴禁跨 Schema 外鍵與 `JOIN`。
+- **跨模組無強耦合**：`cart` 獨佔 `mercato_cart` Schema，僅透過 `catalog.api`、`inventory.api` 公開介面即時讀取商品與庫存，並訂閱訂單事件執行下單後的精準扣減，嚴禁跨 Schema 外鍵與 `JOIN`。
 
 ### 1.2 專案階段範圍與明確不做（Non-Goals）
 
@@ -48,7 +48,7 @@
 | `CART-FR-003` | 修改品項數量（保留原基準價） | `PUT /api/v1/cart/items/{skuId}`：設定精確數量，保留原 `added_price`／`added_price_version` 不變，維持漲／降價警示直到買家確認或重加；SKU 不在車內回 `404`；傳入 `0`、負數或非整數回 `400` | — |
 | `CART-FR-004` | 移除單一品項與清空整車（冪等刪除） | `DELETE /api/v1/cart/items/{skuId}` 移除單一 SKU、`DELETE /api/v1/cart` 清空整車；移除與清空一律走明確刪除動作（不得用 `PUT quantity=0` 替代），兩者皆具冪等性 | — |
 | `CART-FR-005` | 容量上限與降限相容規則 | 預設每車最多 50 個不同 SKU、單一 SKU 最多 99 件（系統可設定）；單次輸入 `<= 0`、非整數或超過單品上限回 `400`；累加或新增致超過上限回 `409 CART_LIMIT_EXCEEDED`；系統調低上限後，車內已超標品項允許減少數量或刪除，僅禁止新增或調高 | — |
-| `CART-FR-006` | 下單後精準扣減（支援部分勾選結帳） | 訂單成立後由結帳／訂單流程呼叫內部介面（或訂閱訂單事件）按實際購買數量精準扣減；扣至 `<= 0` 移除該列；保留多裝置併發新加的 SKU 與未勾選／超額數量；扣減失敗不影響訂單與庫存 | P2：跨賣家拆單結帳按 `checkoutId` 整批扣減 |
+| `CART-FR-006` | 下單後精準扣減（支援部分勾選結帳） | 訂單成立後由 `cart` 訂閱訂單事件，按實際購買數量精準扣減；扣至 `<= 0` 移除該列；保留多裝置併發新加的 SKU 與未勾選／超額數量；扣減失敗不影響訂單與庫存 | P2：跨賣家拆單結帳按 `checkoutId` 整批扣減 |
 | `CART-FR-007` | 同帳號多裝置併發一致性 | 同帳號多裝置同時加入、改數量、移除、清空、扣減具備序列化一致性，避免重複建車、遺失更新（Lost Update）或突破 50 SKU／99 件上限 | — |
 | `CART-FR-008` | 買家範圍、資料隔離與錯誤契約 | P0 僅限已登入買家（`ROLE_BUYER`），每帳號一台持久化車；後台角色不得使用買家購物車端點；嚴格依 Token 主體隔離，跨帳號越權一律拒絕；全面採用 RFC 9457 `application/problem+json` | P1：未登入訪客匿名購物車隔離 |
 
@@ -62,6 +62,18 @@
 | `CART-NFR-004` | 可觀測性與稽核 | 對接 OpenTelemetry 與 Grafana LGTM，串聯 `correlationId`、`traceparent`；指標標籤遵守低基數規範（不帶 `buyerId`／`skuId`）；異常與依賴故障可追蹤告警 |
 | `CART-NFR-005` | 擴充性預留 | 預留 P1 訪客購物車與登入合併模型、P2 多賣家（`seller_id`）分組與多幣別（`currency`）擴充空間，不影響既有 API 相容性 |
 
+### 1.4 設計定案（SA／SD 補註）
+
+需求範圍與數值不變。以下是本文交給 SA／SD 決定，或容易誤解的地方，細節見 [`docs/design/cart.md`](../design/cart.md) 與 [`ADR-0015`](../adr/ADR-0015-cart-without-holds-event-deduction-and-non-idempotent-add.md)。
+
+- **不回傳庫存數量**：本文的 `availableQty` 只供 `cart` 內部計算警示。回應只有 `OUT_OF_STOCK`、`INSUFFICIENT_STOCK`，沒有數量，與公開的可售查詢一致。
+- **移除與清空回 `204`**，沒有內容，也不查 `catalog` 與 `inventory`。
+- **扣減只走訂單事件**，沒有同步介面。事件的買家識別就是 Token 的 `sub`。
+- **`503` 或 `409` 代表沒有寫入**：商品與庫存在取得購物車鎖之前查完，提交後不再查詢。
+- **上限各管各的**：種類超標時，車內既有 SKU 仍可在件數上限內增加；`PUT` 調高時，原數量未超標回 `400`，已超標回 `409`。
+- **小計與總金額**：查不到的 SKU 只回 `ITEM_UNAVAILABLE`；總金額不計入 `ITEM_UNAVAILABLE` 與 `OUT_OF_STOCK` 的品項。
+- **PR #23**：從最新 `main` 重新開分支，取用它的 migration、檢查邏輯與測試。逐檔盤點見[設計第十二節](../design/cart.md#十二pr-23-盤點)。
+
 ---
 
 ## 二、角色與權限矩陣（接軌模組一 IAM）
@@ -73,7 +85,7 @@
 | **已登入買家（`ROLE_BUYER`）** | `mercato-buyer`（`ACTIVE` 狀態） | **P0 啟用** | 可存取 `/api/v1/cart/**` 全套端點（查詢、加入、改數量、移除、清空），且**僅限操作 Token 綁定之自身 `buyer_id` 購物車**；帳號非 `ACTIVE`（停權／停用／註銷）一律回 `403 ACCOUNT_NOT_ACTIVE` |
 | **未登入訪客（`GUEST`）** | 無 Token／匿名 | **P0 拒絕**（P1 啟用訪客車） | 存取任何 `/api/v1/cart/**` 端點一律回傳 `401 UNAUTHENTICATED`；P0 不建立匿名暫存購物車 |
 | **平台員工（`OPS_ADMIN`／`SUPER_ADMIN`）** | `mercato-staff`（`scope_type = PLATFORM`） | **P0 禁止使用前台車** | **嚴禁誤用買家購物車端點**：持 `mercato-staff` Token 呼叫 `/api/v1/cart/**` 一律回傳 `403 FORBIDDEN`；後台管理帳號不具備買家購物車 |
-| **系統服務／內部模組（`ordering`）** | 內部模組介面（`cart.api`）／訂單事件消費 | **P0 啟用** | 僅可於訂單成立後透過 `CartModuleApi.deductItems` 或訂閱 `mercato.order.events.v1` 執行精準扣減；不對外暴露扣減 HTTP 端點 |
+| **系統服務／內部模組（`ordering`）** | 訂單事件 | **P0 啟用** | 訂單成立後由 `ordering` 發出事件，`cart` 訂閱 `mercato.order.events.v1` 執行精準扣減；不提供同步介面，也不對外暴露扣減 HTTP 端點 |
 | **賣家角色（`SELLER_OWNER`／`SELLER_STAFF`）** | `mercato-buyer`（`scope_type = SELLER`） | **P2 預留** | 若以買家身分登入 `mercato-buyer` 且具 `ROLE_BUYER`，僅可操作自身買家購物車；不可存取任何其他買家之購物車 |
 
 > **跨帳號隔離原則**：購物車 REST API 路徑不接受外部傳入 `buyerId` 參數，所有操作一律從已驗證 JWT 的 `subject`（`buyer_id`）解析目標購物車，從路由設計上杜絕 IDOR 跨帳號存取；若透過內部介面或測試路徑嘗試操作非本人品項（例如 `PUT /api/v1/cart/items/{skuId}` 指定不在本人購物車內的 `skuId`），一律回傳 `404 NOT_FOUND`，不透露該 SKU 是否存在於他人購物車。
@@ -94,7 +106,7 @@
   3. **不自動刪改原則**：即便商品已下架、SKU 已停售、價格上漲／下跌、庫存歸零或少於購物車數量，系統**絕不自動刪除品項，亦不自動調降數量**。
   4. **四種警示與多警示並存規則**：每個購物車品項獨立回報警示集合（`warnings`），以下四種警示**可依實際條件同時並存**：
      - `ITEM_UNAVAILABLE`：SKU 不存在、SKU 停售（`INACTIVE`）或所屬商品非上架狀態（`DRAFT`／`INACTIVE`／`ARCHIVED`）。
-     - `PRICE_CHANGED`：最新單價與該品項儲存的基準價不一致（`currentPriceMinor != addedPriceMinor`，或依版本比對有實質價差）；前端可據此對比 `addedPriceMinor` 與 `currentPriceMinor` 顯示漲價或降價提示。
+     - `PRICE_CHANGED`：最新單價與該品項儲存的基準價不一致（比較金額與幣別，不比較版本；改價後又改回原價時不警示）；前端可據此對比 `addedPriceMinor` 與 `currentPriceMinor` 顯示漲價或降價提示。
      - `OUT_OF_STOCK`：該 SKU 最新可售庫存 `availableQty == 0`。
      - `INSUFFICIENT_STOCK`：該 SKU 最新可售庫存 `0 < availableQty < quantity`（有貨但不足以滿足車內欲購數量）。
      - *並存範例*：若一項原本加入時為 1,000 元、買家欲購 3 件的 SKU，目前漲價為 1,200 元且庫存僅剩 1 件，該品項須同時回報 `["PRICE_CHANGED", "INSUFFICIENT_STOCK"]`；若該 SKU 同時已下架且價格亦變動且庫存為 0，則依實際查得資料回報並存警示（具體當 `ITEM_UNAVAILABLE` 與價格／庫存警示並存時之細部呈現與小計是否計入不可售品項，由 SA/SD 明確定案並對齊 OpenAPI）。
@@ -136,10 +148,10 @@
   1. **移除單一品項（`DELETE /api/v1/cart/items/{skuId}`）**：
      - 驗證 `skuId` 格式合法（格式不合法回 `400 INVALID_REQUEST`）。
      - 若該 SKU 存在於本人購物車內，刪除該列並更新購物車 `updated_at`。
-     - **冪等性**：若該買家尚無購物車，或該 `skuId` 本就不在本人購物車內，仍視為成功（回傳最新購物車檢視或 `200 OK`／`204 No Content`，由 SA/SD 與 OpenAPI 統一規範），不回傳 `404` 或錯誤。
+     - **冪等性**：若該買家尚無購物車，或該 `skuId` 本就不在本人購物車內，仍視為成功，回傳 `204 No Content`，不回傳 `404` 或錯誤。
   2. **清空整車（`DELETE /api/v1/cart`）**：
      - 移除該買家購物車內所有品項列。
-     - **冪等性**：若該買家尚無購物車或車內原已為空，仍正常回傳成功，不報錯。
+     - **冪等性**：若該買家尚無購物車或車內原已為空，仍正常回傳 `204 No Content`，不報錯。
   3. **明確刪除語意**：移除單一品項與清空整車一律走 `DELETE` 端點，不支援以 `PUT quantity = 0` 代替刪除。
 
 ### `CART-FR-005`：容量上限與降限相容規則（P0 實作）
@@ -163,7 +175,7 @@
 
 - **需求描述**：買家結帳建立訂單成功後，僅從購物車中扣除本次實際下單的 SKU 與數量，精準保留未勾選品項與結帳期間買家於其他裝置新加入的品項或數量。
 - **業務規則**：
-  1. **觸發時機與介面**：由結帳／訂單模組（`ordering`）於訂單成立後，透過購物車內部介面（`CartModuleApi.deductItems(buyerId, lines)`）或消費 `mercato.order.events.v1` 訂單建立事件觸發扣減。
+  1. **觸發時機與介面**：訂單模組（`ordering`）建立訂單時寫出訂單建立事件，由 `cart` 消費 `mercato.order.events.v1` 觸發扣減。不提供同步呼叫的介面。
   2. **按實際購買數量精準扣減**：
      - 針對本次訂單的每一筆 `(skuId, purchasedQty)`：
        - 若車內該 SKU 當前數量 `currentQty > purchasedQty`：更新為 `currentQty - purchasedQty`（保留超額數量與原基準價）。
@@ -171,9 +183,9 @@
        - 若車內已無該 SKU（例如買家結帳期間手動移除）：安全略過（No-Op）。
      - **不影響未勾選與新加品項**：支援買家僅勾選購物車內部分品項結帳；未在本次訂單清單中的 SKU，以及買家於結帳途中從另一裝置新加入的不同 SKU，一律完整保留。
   3. **冪等與故障隔離**：
-     - 同一筆訂單的扣減僅能生效一次（透過事件消費端 Inbox 去重或呼叫端交易邊界確保，避免重送導致重複扣減）。
+     - 同一筆訂單的扣減僅能生效一次（由事件消費端 Inbox 去重確保，避免重送導致重複扣減）。
      - 扣減行為只看數量、不區分是哪一次加入（對齊 `mercato.md` 第 7 項）。
-     - **不影響主交易**：若採非同步事件消費扣減，扣減失敗不得回滾或影響已成立的訂單與庫存預留；若採內部介面同步呼叫，其交易歸屬與錯誤隔離策略由 SA/SD 統一收斂。
+     - **不影響主交易**：扣減以事件非同步執行，失敗不得回滾或影響已成立的訂單與庫存預留。
   4. **全程不鎖定庫存**：購物車扣減僅操作 `mercato_cart` 資料表，不觸碰 `mercato_inventory`。
 
 ### `CART-FR-007`：同帳號多裝置併發一致性（P0 實作）
@@ -183,7 +195,7 @@
   1. **防重複建車**：同一買家於尚無購物車時，多裝置同時發起首次加入請求，資料庫須保證僅建立一台購物車（`buyer_id` 唯一約束＋衝突安全建車），零 `500` 唯一鍵衝突錯誤。
   2. **防遺失更新（Lost Update）**：同帳號多裝置同時對同一 SKU 執行 `POST` 累加（例如同時各加 1 件），最終數量必須等於兩次累加之總和，絕不互相覆蓋遺失更新。
   3. **防突破容量上限**：當車內已有 49 個不同 SKU，兩台裝置同時加入兩個不同的新 SKU（第 50 與第 51 種）時，必須恰好 1 筆成功、1 筆回傳 `409 CART_LIMIT_EXCEEDED`，絕不可讓車內出現 51 種 SKU；單品數量接近 99 件之併發累加亦同。
-  4. **操作線性化**：`POST`、`PUT`、`DELETE`（單品／清空）與 `deductItems` 對同一買家購物車之寫入須具原子序列化保證，避免交錯讀寫造成殘留列或錯誤狀態。
+  4. **操作線性化**：`POST`、`PUT`、`DELETE`（單品／清空）與下單扣減對同一買家購物車之寫入須具原子序列化保證，避免交錯讀寫造成殘留列或錯誤狀態。
 
 ### `CART-FR-008`：買家範圍、資料隔離與錯誤契約（P0 實作）
 
@@ -258,7 +270,7 @@ flowchart LR
         UC_PUT(("修改數量並保留基準價 PUT /api/v1/cart/items/skuId"))
         UC_DEL_ONE(("移除單一品項 DELETE /api/v1/cart/items/skuId"))
         UC_CLEAR(("清空整車 DELETE /api/v1/cart"))
-        UC_DEDUCT(("下單後精準扣減 CartModuleApi.deductItems"))
+        UC_DEDUCT(("下單後精準扣減 訂閱訂單事件"))
     end
 
     subgraph DEPS["下游依賴模組 - 唯讀批次查詢"]
@@ -275,7 +287,7 @@ flowchart LR
     GUEST -. "401 UNAUTHENTICATED" .-> UC_GET
     STAFF -. "403 FORBIDDEN" .-> UC_GET
 
-    ORDERING --> UC_DEDUCT
+    ORDERING -. "訂單建立事件" .-> UC_DEDUCT
 
     UC_GET --> CATALOG
     UC_GET --> INVENTORY
@@ -304,12 +316,13 @@ flowchart TD
     CHK_QTY -- "是" --> CHK_EXIST{"SKU 是否存在於本人購物車？"}
     CHK_EXIST -- "否" --> REJ_404["拒絕：404 NOT_FOUND"]
     CHK_EXIST -- "是" --> CHK_LIMIT_PUT{"是否調降數量，或未超過單品上限？"}
-    CHK_LIMIT_PUT -- "否：已超標仍試圖調高或超過上限" --> REJ_LIMIT
+    CHK_LIMIT_PUT -- "否：原數量已超標，仍試圖調高" --> REJ_LIMIT
+    CHK_LIMIT_PUT -- "否：原數量未超標，調高後超過上限" --> REJ_400
     CHK_LIMIT_PUT -- "是（含降限後允許減少）" --> UPDATE_PUT["設定精確數量，保留原基準價 added_price 不變"]
     UPDATE_PUT --> EVAL_WARN
 
     OP -- "DELETE 移除或清空" --> DO_DEL["冪等刪除單一列或清空整車"]
-    DO_DEL --> DONE(["回傳最新購物車檢視"])
+    DO_DEL --> DONE_DEL(["回傳 204 No Content，不查 catalog 與 inventory"])
 
     OP -- "GET 查詢購物車" --> EVAL_WARN["批次查詢 catalog 最新價與狀態、inventory 最新 availableQty（絕不預留庫存、絕不自動刪改品項）"]
 
@@ -326,7 +339,7 @@ flowchart TD
     W_STOCK{"檢視 inventory availableQty"}
     W_STOCK -- "availableQty == 0" --> TAG_OOS["加入警示 OUT_OF_STOCK（可並存）"]
     W_STOCK -- "0 < availableQty < quantity" --> TAG_INSUFF["加入警示 INSUFFICIENT_STOCK（可並存）"]
-    W_STOCK -- "availableQty >= quantity" --> DONE
+    W_STOCK -- "availableQty >= quantity" --> DONE(["回傳最新購物車檢視"])
     TAG_OOS --> DONE
     TAG_INSUFF --> DONE
 ```
@@ -346,32 +359,29 @@ sequenceDiagram
     Note over DevA,DevB: 情境一：多裝置同時對同一 SKU 加入購物車（防止重複建車與遺失更新）
     par 裝置 A 加入 SKU-1（+2 件）
         DevA->>Cart: POST /api/v1/cart/items (SKU-1, qty=2)
-        Cart->>CatInv: 驗證 SKU-1 上架狀態與最新價
-        Cart->>DB: BEGIN; INSERT carts ON CONFLICT DO NOTHING
+        Cart->>CatInv: 取得行鎖前，批次讀取車內 SKU 與 SKU-1 的最新價格、狀態與庫存（失敗回 503，不寫入）
+        Cart->>DB: BEGIN，INSERT carts ON CONFLICT DO NOTHING
         Cart->>DB: SELECT carts WHERE buyer_id = B1 FOR UPDATE（取得買家車行鎖）
         Cart->>DB: 檢查 50 SKU / 99 件上限，累加 SKU-1 數量 (+2) 並更新基準價
-        Cart->>DB: COMMIT（釋放行鎖）
-        Cart->>CatInv: 批次讀取最新價格與 availableQty（不預留庫存）
+        Cart->>DB: 讀回全部品項，組出回應後 COMMIT（釋放行鎖）
         Cart-->>DevA: 200 OK（最新購物車與並存警示）
     and 裝置 B 同時加入 SKU-1（+3 件）
         DevB->>Cart: POST /api/v1/cart/items (SKU-1, qty=3)
-        Cart->>CatInv: 驗證 SKU-1 上架狀態與最新價
-        Cart->>DB: BEGIN; INSERT carts ON CONFLICT DO NOTHING
+        Cart->>CatInv: 取得行鎖前，批次讀取最新價格、狀態與庫存（失敗回 503，不寫入）
+        Cart->>DB: BEGIN，INSERT carts ON CONFLICT DO NOTHING
         Cart->>DB: SELECT carts WHERE buyer_id = B1 FOR UPDATE（等待裝置 A 釋放行鎖）
         Note over Cart,DB: 裝置 A 提交後，裝置 B 取得行鎖並讀取到最新數量，避免 Lost Update
         Cart->>DB: 檢查上限，累加 SKU-1 數量 (+3) 並更新基準價（總計 +5）
-        Cart->>DB: COMMIT
-        Cart->>CatInv: 批次讀取最新價格與 availableQty
+        Cart->>DB: 讀回全部品項，組出回應後 COMMIT
         Cart-->>DevB: 200 OK（反映累計數量，無遺失更新）
     end
 
     Note over DevB,Ord: 情境二：部分品項結帳成功後精準扣減，同時裝置 B 新加 SKU-2
     par 結帳成立（僅購買 SKU-1 共 4 件）
-        Ord->>Cart: deductItems(B1, [SKU-1: qty=4])
-        Cart->>DB: BEGIN; SELECT carts WHERE buyer_id = B1 FOR UPDATE
+        Ord-)Cart: 訂單建立事件（B1, [SKU-1: qty=4]）
+        Cart->>DB: BEGIN，寫入 Inbox 去重紀錄，SELECT carts WHERE buyer_id = B1 FOR UPDATE
         Cart->>DB: SKU-1 數量 5 - 4 = 1（> 0 保留剩餘 1 件；若 <= 0 則 DELETE）
         Cart->>DB: COMMIT（不碰觸其他未勾選或新加 SKU）
-        Cart-->>Ord: 扣減完成
     and 裝置 B 併發新加未結帳品項 SKU-2（+1 件）
         DevB->>Cart: POST /api/v1/cart/items (SKU-2, qty=1)
         Cart->>DB: SELECT carts WHERE buyer_id = B1 FOR UPDATE（與扣減序列化）
@@ -393,7 +403,7 @@ sequenceDiagram
 | :--- | :--- | :--- |
 | **模組骨架與 Schema 初始化** | `mercato-core/modules/cart/pom.xml`<br/>`mercato-core/modules/cart/src/main/resources/db/migration/cart/V1__init_schema.sql` | 僅包含空模組 Maven 設定與 `mercato_cart` Schema 初始化（`V1`），尚未建立任何資料表 |
 | **公開與內部空介面** | `modules/cart/.../api/CartModuleApi.java`<br/>`modules/cart/.../internal/CartModuleInternal.java` | 僅為專案初期模組骨架佔位檔案，無實際業務邏輯 |
-| **設計文件** | `docs/design/` | 目前尚無 `docs/design/cart.md` 與 `contracts/openapi/cart*.yaml` |
+| **設計文件** | `docs/design/` | 目前尚無 `docs/design/cart.md` 與 `docs/api/cart-openapi.yaml`（前者已於 2027-01-02 補上） |
 
 ### 6.2 擱置 PR #23（`feat/p0a-cart`）完整盤點
 
@@ -427,9 +437,9 @@ PR #23 係於模組一（IAM 資料庫即時授權）、模組二（Catalog/Sear
 | `CART-FR-001` | 1. 查詢空車回傳 `200 OK` 與空清單。<br/>2. 每次 `GET /api/v1/cart` 即時反映 `catalog` 最新價格／狀態與 `inventory` 最新 `availableQty`，且不改變 `mercato_inventory` 任何預留量。<br/>3. 面對價格變動、缺貨、庫存不足、商品下架時，系統不自動刪除或修改數量，且能於單一品項上同時回報並存警示（如 `PRICE_CHANGED`＋`INSUFFICIENT_STOCK`）。 |
 | `CART-FR-002` | 1. 加入草稿、已下架、停售或不存在的 SKU，回傳 `409 ITEM_UNAVAILABLE` 且購物車不變。<br/>2. 加入上架中但庫存為 `0` 的 SKU，成功寫入並立即於回應帶出 `OUT_OF_STOCK` 警示。<br/>3. 再次 `POST` 加入車內既有 SKU 時，數量正確累加，且基準價（`added_price`／`added_price_version`）更新為當下最新價，原 `PRICE_CHANGED` 警示消除。 |
 | `CART-FR-003` | 1. `PUT /api/v1/cart/items/{skuId}` 將既有品項更新為精確數量，且**原基準價維持不變**，既有的 `PRICE_CHANGED` 警示仍持續顯示。<br/>2. 修改不在本人購物車內的 SKU 回傳 `404 NOT_FOUND`。<br/>3. 傳入 `quantity = 0`、負數、浮點數或字串回傳 `400 INVALID_REQUEST`。 |
-| `CART-FR-004` | 1. `DELETE /api/v1/cart/items/{skuId}` 移除目標品項；移除不存在於車內之 SKU 仍冪等成功。<br/>2. `DELETE /api/v1/cart` 清空整車；對已空或尚未建車之買家呼叫仍冪等成功。 |
-| `CART-FR-005` | 1. 單次輸入數量 `> 99`（或系統上限）回 `400 INVALID_REQUEST`；累加後超過 99 件或加入第 51 種不同 SKU 回 `409 CART_LIMIT_EXCEEDED`，購物車不變。<br/>2. 調低系統上限參數後，既有超標品項完整保留，允許執行 `PUT` 調降數量與 `DELETE` 移除／清空，僅禁止新增不同 SKU 或調高數量（回 `409 CART_LIMIT_EXCEEDED`）。 |
-| `CART-FR-006` | 1. 訂單成立後呼叫扣減，按實際購買數量精準扣減：剩餘 `> 0` 保留餘額、扣至 `<= 0` 移除該列。<br/>2. 僅勾選部分品項結帳時，未勾選品項與結帳期間他裝置新加入之 SKU 皆完整保留；全程不鎖定庫存。 |
+| `CART-FR-004` | 1. `DELETE /api/v1/cart/items/{skuId}` 移除目標品項；移除不存在於車內之 SKU 仍冪等成功。<br/>2. `DELETE /api/v1/cart` 清空整車；對已空或尚未建車之買家呼叫仍冪等成功。<br/>3. 兩者都回 `204 No Content`，`catalog` 或 `inventory` 故障時仍可使用。 |
+| `CART-FR-005` | 1. 單次輸入數量 `> 99`（或系統上限）回 `400 INVALID_REQUEST`；累加後超過 99 件或加入第 51 種不同 SKU 回 `409 CART_LIMIT_EXCEEDED`，購物車不變。<br/>2. 調低系統上限參數後，既有超標品項完整保留，允許執行 `PUT` 調降數量與 `DELETE` 移除／清空，僅禁止新增不同 SKU 或調高已超標 SKU 的數量（回 `409 CART_LIMIT_EXCEEDED`）。 |
+| `CART-FR-006` | 1. 訂單建立事件送達後，按實際購買數量精準扣減：剩餘 `> 0` 保留餘額、扣至 `<= 0` 移除該列。<br/>2. 僅勾選部分品項結帳時，未勾選品項與結帳期間他裝置新加入之 SKU 皆完整保留；全程不鎖定庫存。 |
 | `CART-FR-007` | 1. 同買家多執行緒／多裝置併發首次加入時僅建立一台購物車，無 `500` 錯誤。<br/>2. 同買家併發多次 `POST` 累加同一 SKU 無遺失更新；49 種 SKU 時併發加入 2 種新 SKU 恰好 1 成功、1 回 `409 CART_LIMIT_EXCEEDED`。 |
 | `CART-FR-008` | 1. 未登入呼叫回 `401 UNAUTHENTICATED`；持 `mercato-staff`（`OPS_ADMIN`／`SUPER_ADMIN`）Token 呼叫回 `403 FORBIDDEN`；停權買家回 `403 ACCOUNT_NOT_ACTIVE`。<br/>2. 買家 A 無法讀取、修改或刪除買家 B 之購物車資料。<br/>3. 全部錯誤回應符合 RFC 9457 `application/problem+json`（含 `code`、`correlationId`）。 |
 
@@ -442,7 +452,7 @@ PR #23 係於模組一（IAM 資料庫即時授權）、模組二（Catalog/Sear
 | 執行順序 | 承接人／角色 | 交付目標 | 對應重點 |
 | :---: | :--- | :--- | :--- |
 | **Step 1（先行）** | **Henry**（SA / SD） | 模組四 SA／SD（`docs/design/cart.md`）與擱置 PR #23 評估決議 | 1. 依據本 PRD 與第六節盤點表，逐項評估 PR #23（`feat/p0a-cart`）的資料表、jOOQ 對齊、IAM 權限對齊、批次查詢與短交易鎖邊界，決定沿用重整或重開分支。<br/>2. 產出完整 ERD、Sequence Diagrams、多警示並存與小計計算細則、以及下單扣減對接 `ordering` 的事件／介面與冪等契約。 |
-| **Step 2（待 SA／SD 定稿後）** | **後端團隊**（Backend） | OpenAPI Spec（`contracts/openapi/cart.yaml`） | 依據定稿 SA／SD 產出 `/api/v1/cart/**` 完整 OpenAPI 契約（含請求／回應 Schema、四種警示枚舉、RFC 9457 錯誤碼與 `details` 結構）。 |
+| **Step 2（待 SA／SD 定稿後）** | **後端團隊**（Backend） | OpenAPI Spec（`docs/api/cart-openapi.yaml`） | 依據定稿 SA／SD 產出 `/api/v1/cart/**` 完整 OpenAPI 契約（含請求／回應 Schema、四種警示枚舉、RFC 9457 錯誤碼與 `details` 結構）。 |
 | **Step 3（待 OpenAPI 定稿後）** | **Alex**（UI / UX） | 買家購物車 UI Spec（供 P1 前台對接） | 依據定稿 OpenAPI 設計購物車列表、多警示並存樣式（漲／降價、缺貨、庫存不足、已下架）、數量加減與移除確認互動、容量上限提示與部分勾選結帳狀態。 |
 | **Step 3（待 OpenAPI 定稿後）** | **Mary**（QA） | QA 測試計畫與 RTM（需求追蹤矩陣） | 以 `CART-FR-001` ～ `CART-FR-008` 與 `CART-NFR-001` ～ `CART-NFR-005` 建立 RTM，覆蓋多警示並存、`POST` 刷新基準價 vs `PUT` 保留基準價、50／99 上限與降限相容、下單精準扣減、多裝置併發與跨帳號／跨 Realm 隔離測試。 |
 | **Step 4（待契約與測試計畫就緒後）** | **後端團隊**（Backend）與 **Dennis**（DevOps） | 模組四實作（收斂 PR #23 或新實作）與監控儀表板對接 | 完成 `mercato-core/modules/cart` 程式碼、Flyway migration、整合與併發測試、ArchUnit 驗證及 LGTM 監控指標對接。 |
