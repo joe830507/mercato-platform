@@ -1,7 +1,7 @@
 # ADR-0005：支付、逾時與取消競態仲裁及庫存單向收斂狀態機
 
 - **狀態**：Accepted
-- **日期**：2026-12-27（2026-12-31 依模組三設計修訂：名稱對照、期限欄位、依賴反轉、回補上限）
+- **日期**：2026-12-27（2026-12-31 依模組三設計修訂：名稱對照、期限欄位、依賴反轉、回補上限；2027-01-02 依模組五設計補註第 4、5 節）
 - **對應版本 / 階段**：`mercato` v1.3 / P0a（批次一第 3 項、批次三第 8–9 項、批次四第 10 項）
 - **相關文件**：
   - [mercato.md](../mercato.md)（第六、十、十一節）
@@ -119,6 +119,7 @@ HELD ──────────────┼─── Release ────
   2. `first_confirmed_at <= payment_deadline_at + 30m` 且訂單已為 `EXPIRED`（包含期限內付款但逾時排程搶先跑完）：向 `inventory` 呼叫顯式冪等指令 **`ReReserveAndCommit(checkout_id)`**——若原預留為 `RELEASED` 則以條件式原子更新重新扣庫轉 `COMMITTED`；若原 `Release` 尚未到達（仍為 `HELD`）則直接轉 `COMMITTED`（令遲到 `Release` 成為 No-Op）；若為 `COMMITTED`（當機重試）直接回報成功。成功後 `Ordering` 將訂單 CAS 轉 `PAID`；若庫存不足回報缺貨，則維持 `EXPIRED` 並自動觸發退款。
   3. `first_confirmed_at > payment_deadline_at + 30m`：一律觸發自動退款，不轉 `PAID`；若訂單仍為 `PENDING_PAYMENT` 則同時轉 `EXPIRED` 並送出 `Release`。
   4. 訂單為 `CANCELLING` 或 `CANCELLED`（買家已取消）：不論時間早晚，一律觸發自動退款。
+- **2027-01-02 補註（[ADR-0016](ADR-0016-checkout-lease-and-single-payment-decision.md)）**：P0 單體內，第 2 點的 `ReReserveAndCommit` 加入與訂單狀態相同的交易，一起提交或一起回滾，所以下方「重新保留後、改訂單前」不會留下中間狀態，中斷後重送同一事件即可。P2 拆服務後才分成兩段，屆時依下方規則冪等收斂。退款一律經 `mercato.payment.commands.v1` 通知 `payment`。
 - **恢復途中當機防呆（情境 C）**：若系統在「寬限期內重新保留庫存成功後、更新訂單為 `PAID` 前」當機，重啟時牆上時鐘雖已超過寬限期，由於恢復流程依據不可變的 `first_confirmed_at` 判定，仍會沿著寬限期內路徑冪等完成 `PAID`（不重複扣庫、不誤退款）；而任何在異常路徑下需要觸發防禦性退款的流程，若不確定庫存是否已確認扣減，則統一發出冪等的 `CancelRestock`（`mercato.inventory.cancel_restock`）指令，確保不論預留處於 `HELD`、`COMMITTED` 或 `RELEASED` 皆安全收斂至 `CANCELLED_RESTOCKED`，不會出現「退了款卻仍扣著庫存」或重複回補的資損。
 
 ### 5. `checkout_sessions.settled_payment_id` 防雙重付款（情境 13）
@@ -136,6 +137,8 @@ HELD ──────────────┼─── Release ────
 - 若受影響列數為 `1`，該筆付款成為本次結帳唯一有效付款；若為 `0`，再比對現有 `settled_payment_id`：
   - 與當前 `paymentId` 相同 → 屬於重複通知（情境 6），冪等略過。
   - 與當前 `paymentId` 不同 → 屬於同結帳重複付款（情境 13），立即為多付的該筆 `paymentId` 建立自動退款，原訂單不受影響。
+
+**2027-01-02 補註（[ADR-0016](ADR-0016-checkout-lease-and-single-payment-decision.md)）**：「有效成功付款」指真的讓訂單轉為 `PAID` 的付款，上述更新與訂單轉 `PAID` 在同一交易。因過晚、缺貨或已取消而退款的付款**不寫入** `settled_payment_id`，寬限期內的另一筆付款仍可成立。同一 `paymentId` 可能由不同事件各通知一次，因此每筆付款的裁決另存於 `payment_decisions`，只裁決一次；是否為重複通知以它判斷，不只比對 `settled_payment_id`。
 
 ### 6. 獨立退款狀態機與人工介入降級（情境 11）
 

@@ -210,8 +210,10 @@ CREATE TABLE mercato_cart.cart_items (
 
 | 設定 | 預設 | 只限制 |
 | ----- | :-----: | ----- |
-| `mercato.cart.max-distinct-skus` | 50 | 加入**新的** SKU |
-| `mercato.cart.max-qty-per-sku` | 99 | **該** SKU 的數量 |
+| `mercato.purchase-limits.max-distinct-skus` | 50 | 加入**新的** SKU |
+| `mercato.purchase-limits.max-qty-per-sku` | 99 | **該** SKU 的數量 |
+
+設定由購物車、結帳與庫存共用，歸屬見[訂單設計第十一節](ordering.md#十一共用的數量上限)。
 
 種類數已超標時（上限調低過），車內已有的 SKU 仍可在件數上限內增加。以下 `M` 是件數上限、`K` 是種類上限、`q` 是請求數量、`cur` 是車內原數量。
 
@@ -472,9 +474,9 @@ List<StockLevel> findStocks(Collection<String> skuIds);
 | ----- | ----- |
 | 購物車的 `buyer_id` | Token 的 `sub`，即 `AuthenticatedActor.subjectId()` 與 `iam` 的 `account_id`（[ADR-0008](../adr/ADR-0008-identity-and-authorization-boundary.md)） |
 | `mercato.md` 第七節的範例 | `customerId: "cus_0193fa1122"`，看起來是另一種編號；程式中沒有任何地方產生 `cus_` 編號 |
-| [訂單 PRD](../ordering/prd-srs.md) `ORD-FR-010` | 寫成 `buyerId` |
+| [訂單 PRD](../ordering/prd-srs.md) `ORD-FR-010` | 原寫成 `buyerId`，已更正為 `customerId` |
 
-**修正**：欄位名稱維持 `customerId`，**值就是 Token 的 `sub`**，不另設顧客編號。本 PR 已把 `mercato.md` 的範例與說明改清楚；訂單 PRD 的名稱由模組五設計時統一。若兩者不同，`cart` 會找不到購物車而什麼都不扣，也不會報錯，所以必須有跨模組測試。
+**修正**：欄位名稱維持 `customerId`，**值就是 Token 的 `sub`**，不另設顧客編號。本 PR 已把 `mercato.md` 的範例與說明改清楚；訂單 PRD 已由模組五設計更正。若兩者不同，`cart` 會找不到購物車而什麼都不扣，也不會報錯，所以必須有跨模組測試。
 
 ### 5.4 消費失敗與影響範圍
 
@@ -496,9 +498,7 @@ List<StockLevel> findStocks(Collection<String> skuIds);
 | 這筆訂單、庫存預留 | 不受影響。訂單已提交；庫存指令走獨立的 topic |
 | 其他結帳，含同一位買家的 | 不受影響 |
 | 這位買家 | 已購買的品項留在購物車，可能誤以為還沒買 |
-| **同一筆結帳的 `payment`** | **會受影響**：後續的訂單事件（例如取消後要退款）都排在後面等。同一個事件也依訂閱順序逐一投遞，`cart` 先失敗時，排在後面的 `payment` 收不到這一個 |
-
-最後一項對買家影響最大：購物車扣不掉，會讓這筆結帳的退款延後到人工重送之後。建議見 [5.5](#55-模組五必須提供) 第 7 點。
+| 同一筆結帳的 `payment` | 不受影響。退款走獨立的 `mercato.payment.commands.v1`，`payment` 不訂閱訂單事件（[ADR-0016](../adr/ADR-0016-checkout-lease-and-single-payment-decision.md)） |
 
 ### 5.5 模組五必須提供
 
@@ -508,7 +508,7 @@ List<StockLevel> findStocks(Collection<String> skuIds);
 4. 每張訂單只寫一次建立事件，`idempotencyKey` 為 `{orderId}:v1:created`。補送一律用 Outbox 重送原事件；用新的 `eventId` 再寫一筆，Inbox 無法辨識，會重複扣減。
 5. 契約檔放在 `mercato-core/contracts/json-schema/`，兩個模組的測試都要驗證它，並有一個測試從真實登入、結帳一路驗到購物車被扣減。
 6. 開始寫訂單事件之前，`cart` 的消費者必須已上線。沒有訂閱者的事件會重試後轉 `FAILED`。
-7. **退款不要和購物車扣減排在同一個分區。** 建議比照庫存指令，為付款另設指令 topic。由模組五、六設計時決定，見[第十六節](#十六差異與已定事項) Q1。
+7. **退款不要和購物車扣減排在同一個分區。** 已定案：退款走獨立的 `mercato.payment.commands.v1`，見[訂單設計 7.3](ordering.md#73-退款指令)。
 
 結帳的品項以請求為準，`ordering` 不讀取購物車。
 
@@ -685,7 +685,7 @@ List<StockLevel> findStocks(Collection<String> skuIds);
 
 * 賣家分組：由 `catalog` 查回 `sellerId` 放進品項，資料表不必存。多張訂單各有自己的事件與 `eventId`，扣減不需改。
 * 拆服務：[4.1](#41-加入購物車) 的鎖內補查必須改寫；兩個批次查詢改為遠端呼叫，要有自己的逾時與熔斷。
-* 事件改走 Kafka 後，每個消費者各自前進，`cart` 失敗不再擋住 `payment`。
+* 事件改走 Kafka 後，每個消費者各自前進，`cart` 失敗不再擋住其他消費者。
 
 ## 十二、PR #23 盤點
 
@@ -817,7 +817,7 @@ CT3 不可再拆成「先有寫入、之後才做 503」：那段期間的重試
 | `mercato.md` 第七節 | `customerId` 範例像是另一種編號 | 已改為 Token 的 `sub` |
 | `mercato.md` 第十一節第 6 項 | 沒有清空 API；兩種上限與 `PUT` 沒有分清楚 | 已改寫 |
 | 測試計畫 T2 | 「不在車內的規格改數量或移除、已下架商品改數量」沒有規定 | 依序為 `404`、`204`、允許並帶警示 |
-| 訂單 PRD `ORD-FR-010` | 事件欄位寫 `buyerId` | 模組五設計時改為 `customerId` |
+| 訂單 PRD `ORD-FR-010` | 事件欄位寫 `buyerId` | 已由模組五設計改為 `customerId` |
 
 ### 16.2 待決定事項
 
@@ -825,7 +825,7 @@ CT3 不可再拆成「先有寫入、之後才做 503」：那段期間的重試
 
 | # | 問題 | 建議 | 由誰決定 |
 | :-----: | ----- | ----- | ----- |
-| Q1 | 購物車扣減失敗會擋住同一筆結帳後續的訂單事件，`payment` 因此晚收到退款通知 | 退款另設付款指令 topic，比照庫存指令（ADR-0004 已有相同理由） | 模組五、六設計時由架構決定 |
+| Q1 | 購物車扣減失敗會擋住同一筆結帳後續的訂單事件 | **已定案**：退款走 `mercato.payment.commands.v1`，`payment` 不訂閱訂單事件（[ADR-0016](../adr/ADR-0016-checkout-lease-and-single-payment-decision.md)） | 已由架構決定 |
 | Q2 | `SkuOffer` 沒有商品主圖，規格沒有自己的圖時，購物車只能顯示預設圖 | P0 接受；P1 做前台時在 `SkuOffer` 增加商品主圖，購物車沿用 `imageUrl` 欄位 | 產品 |
 | Q3 | 本文件在回應增加 PRD 沒有列出的 `limits` | 採用，否則前端要寫死可調整的數值 | 產品 |
 
@@ -847,8 +847,8 @@ CT3 不可再拆成「先有寫入、之後才做 503」：那段期間的重試
 * 最重要的一條：每個 `503` 與 `409` 之後，資料庫必須與請求前完全相同。
 
 **Dennis**
-* 依[第十節](#十觀測)建立告警。值班手冊增加：扣減失敗如何查原因與重送，並同時檢查同一筆結帳是否有等待中的退款。
+* 依[第十節](#十觀測)建立告警。值班手冊增加：扣減失敗如何查原因與重送，不需檢查退款，它走另一個 topic。
 * `http_server_requests_seconds` 要開啟直方圖才有 p95，會影響全站的指標量，先在 P0b 評估。
 
 **模組五（訂單）**
-* [5.5](#55-模組五必須提供) 的七點是 CT4 與結帳上線的前提，其中 `customerId` 的值與退款的 topic 要最先定案。
+* [5.5](#55-模組五必須提供) 的七點是 CT4 與結帳上線的前提，做法已定於[訂單設計第七節](ordering.md#七契約)。

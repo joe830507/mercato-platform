@@ -79,7 +79,7 @@
 | **平台營運（`OPS_ADMIN`）** | `mercato-staff`（強制 MFA）<br/>`scope_type = PLATFORM` | **P0 啟用** | 透過後台端點（`/api/v1/admin/payments/**`、`/api/v1/admin/refunds/**`、`/api/v1/admin/reconciliations/**`）與資料驅動權限點操作：<br/>- `payment:refund:read`：查詢付款與退款清單／詳情（含 `MANUAL_REVIEW` 待辦）<br/>- `payment:refund:retry`：對 `MANUAL_REVIEW` 退款執行「重新呼叫金流商退款（Retry）」<br/>- `payment:reconciliation:read`：檢視每日不可變對帳報告與差異明細<br/>- `payment:reconciliation:run`：手動指定日期重跑對帳<br/>- `payment:reconciliation:resolve`：對對帳差異標記人工處置狀態與備註<br/>- **不可執行 `payment:refund:manual_settle`**（線下結案限定 `SUPER_ADMIN`）；**禁止持 `mercato-staff` Token 呼叫前台買家端點**（回 `403 FORBIDDEN`） |
 | **超級管理員（`SUPER_ADMIN`）** | `mercato-staff`（強制 MFA）<br/>`scope_type = PLATFORM` | **P0 啟用** | 擁有 `OPS_ADMIN` 上述全部權限點，並獨享高風險保留權限點：<br/>- **`payment:refund:manual_settle`（限定 `SUPER_ADMIN`）**：對 `MANUAL_REVIEW` 退款執行「人工線下已退款結案（Mark Manual Settled）」，必填線下退款憑證單號與原因並強制寫入 IAM 審計；該權限點列為 `SUPER_ADMIN` 保留權限，禁止授權予其他自訂角色（違反回 `409 RESERVED_PERMISSION`） |
 | **外部金流商（PSP Webhook / Mock PSP）** | 無 Keycloak JWT；採專屬 HMAC-SHA256 簽章＋±5 分鐘視窗 | **P0 啟用** | 僅可呼叫 Webhook 接收端點（如 `POST /api/v1/webhooks/payments/{provider}`）；簽章不符或時間戳超出 ±5 分鐘視窗一律回 `401 UNAUTHENTICATED` 並觸發安全告警指標 |
-| **系統排程與內部模組（`ordering`、`iam`）** | 內部介面／Outbox & Inbox 事件／背景排程 | **P0 啟用** | - `payment` 背景排程：執行 `UNKNOWN` 付款主動查單、退款自動退避重試（最多 5 次）與每日凌晨對帳<br/>- `ordering`：透過 `mercato.order.events.v1`（或核定介面）觸發全額退款，並消費 `mercato.payment.events.v1` 執行寬限期仲裁與推動 `CANCELLING → CANCELLED`<br/>- `iam`：提供 RBAC 權限點查核與不可竄改審計寫入（`AuditLogWriter`） |
+| **系統排程與內部模組（`ordering`、`iam`）** | 內部介面／Outbox & Inbox 事件／背景排程 | **P0 啟用** | - `payment` 背景排程：執行 `UNKNOWN` 付款主動查單、退款自動退避重試（最多 5 次）與每日凌晨對帳<br/>- `ordering`：透過指令 topic `mercato.payment.commands.v1`（`mercato.payment.request_refund`）觸發全額退款，並消費 `mercato.payment.events.v1` 執行寬限期仲裁與推動 `CANCELLING → CANCELLED`<br/>- `iam`：提供 RBAC 權限點查核與不可竄改審計寫入（`AuditLogWriter`） |
 | **賣家角色（`SELLER_OWNER`／`SELLER_STAFF`）** | `mercato-buyer`<br/>`scope_type = SELLER`（`scope_id = seller_id`） | **P2 預留** | 僅可查詢歸屬自身 `seller_id` 之撥款結算與收款摘要，嚴禁存取他店帳務或平台金流設定 |
 
 > **跨帳號隔離與防 IDOR 原則**：前台買家發起或查詢付款不接受外部傳入 `buyerId`，一律由已驗證 JWT 之 `subject` 解析 `buyer_id` 並核對 `checkout_id` 歸屬；存取非本人之 `checkout_id` 或 `payment_id` 一律回傳 `404 NOT_FOUND`，不透露該筆資源是否存在。
@@ -161,7 +161,7 @@
      - 即使寫入成功後應用程式立刻當機，重啟後 Outbox Relay 會自動接續投遞至 `ordering`，確保零掉單。
   3. **與 `ordering` 仲裁邊界分工**：
      - `payment` **不自行判斷訂單是否過期或是否恢復庫存**，一律交由 `ordering` 依據 `first_confirmed_at` 對照 `payment_deadline_at + 30m` 仲裁。
-     - 當 `ordering` 判定以下任一情境並發出退款觸發（事件或核定介面）時，`payment` 立即建立全額自動退款任務：
+     - 當 `ordering` 判定以下任一情境並發出退款指令（`mercato.payment.commands.v1` 的 `mercato.payment.request_refund`）時，`payment` 立即建立全額自動退款任務：
        1. 超過 30 分鐘寬限期之晚到付款（`first_confirmed_at > payment_deadline_at + 30m`）；
        2. 寬限期內 `EXPIRED` 訂單呼叫 `reacquire` 缺貨失敗；
        3. 訂單已由買家或後台取消（`CANCELLING`／`CANCELLED`）；
@@ -507,9 +507,9 @@ sequenceDiagram
 
 | 互動對象 | 相依方向與介面／契約 | 用途與邊界說明 |
 | :--- | :--- | :--- |
-| **`ordering`** | 非同步事件 `mercato.payment.events.v1` 與 `mercato.order.events.v1`（`partition_key = checkoutId`），以及核定之唯讀結帳查詢契約（避免循環依賴） | 1. 付款發起前檢核 `checkout_id` 歸屬、應付金額（`TWD`）與 `payment_deadline_at`<br/>2. 發布付款成功（含不可變 `first_confirmed_at`）、明確失敗與退款完成事件交由 `ordering` 仲裁與推進狀態<br/>3. 接收 `ordering` 因訂單取消、逾寬限期晚到、寬限期缺貨或 `settled_payment_id` 衝突所觸發之全額退款請求 |
+| **`ordering`** | 非同步事件 `mercato.payment.events.v1`（發出）與退款指令 `mercato.payment.commands.v1`（接收，不訂閱訂單事件；`partition_key` 皆為 `checkoutId`），以及核定之唯讀結帳查詢契約（避免循環依賴） | 1. 付款發起前檢核 `checkout_id` 歸屬、應付金額（`TWD`）與 `payment_deadline_at`<br/>2. 發布付款成功（含不可變 `first_confirmed_at`）、明確失敗與退款完成事件交由 `ordering` 仲裁與推進狀態<br/>3. 接收 `ordering` 因訂單取消、逾寬限期晚到、寬限期缺貨或 `settled_payment_id` 衝突所觸發之全額退款請求 |
 | **`iam`** | `payment → iam.api`（權限點查核＋`AuditLogWriter`） | 買家 `ROLE_BUYER` 與 `ACTIVE` 狀態即時查核；後台 6 項權限點把關（含限定 `SUPER_ADMIN` 之 `payment:refund:manual_settle`）；所有後台寫入操作強制寫入不可竄改之 IAM 審計紀錄（且零敏感卡號／金鑰） |
-| **`outbox-core` / `event-envelope`** | `payment → libs/outbox-core`、`libs/event-envelope` | 透過 `OutboxWriter` 同交易發布 `mercato.payment.events.v1`（確保情境 9 當機不掉單），並以 `InboxGuard` 確保 Webhook 與退款觸發事件消費之冪等性 |
+| **`outbox-core` / `event-envelope`** | `payment → libs/outbox-core`、`libs/event-envelope` | 透過 `OutboxWriter` 同交易發布 `mercato.payment.events.v1`（確保情境 9 當機不掉單），並以 `InboxGuard` 確保 Webhook 與退款指令消費之冪等性 |
 | **外部 PSP / Mock PSP** | `payment` 內部 `PaymentGateway` 介面與實作 | P0a 採可注入故障之 Mock PSP（僅限 `local`／`test` 環境啟用）；P1 無痛切換 Stripe 測試模式 |
 
 ### 6.3 給架構師 Henry（SA/SD）的關鍵收斂項目

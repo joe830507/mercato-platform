@@ -567,7 +567,7 @@ public enum CheckoutOrderState {
 | `findStock`、`findInStockSkuIds`、`findReservationStatus` | 不變。只供顯示或判斷流程，不能用來決定能否售出 |
 | `CheckoutOrderLookup`、`CheckoutOrderState` | 新增，見 [4.4](#44-孤兒預留掃描) |
 
-`reserve` 的 `LINES_MISMATCH` 與 `CHECKOUT_CLOSED` 不會直接給買家看到：`checkoutId` 由 `ordering` 綁定 `Idempotency-Key`，內容不同時 `ordering` 會先擋下。仍然收到時，由 `ordering` 回 `409` 並要求以新的結帳重試。
+`reserve` 的 `LINES_MISMATCH` 與 `CHECKOUT_CLOSED` 不會直接給買家看到：`checkoutId` 由 `ordering` 綁定 `Idempotency-Key`，內容不同時 `ordering` 會先擋下。仍然收到時由 `ordering` 處理，見[訂單設計 4.4](ordering.md#44-接手與補償)。
 
 付款期限建議由 `ordering` 在預留前算好，存進 `checkout_sessions`，建立訂單時用同一個值。兩者若有些微差距，只影響積壓統計，不影響庫存正確性。
 
@@ -694,7 +694,7 @@ public enum CheckoutOrderState {
 | `503 SERVICE_UNAVAILABLE`（既有，不排順序） | 等鎖逾時、資料庫或授權查詢故障（在哪一步故障就在哪一步回應） | 可，用同一把鍵 |
 | `500 INTERNAL_ERROR`（既有，不排順序） | 未預期的錯誤，含庫存列的賣家與 `catalog` 不同（在哪一步故障就在哪一步回應） | 查明後再處理 |
 
-* **不沿用 `422 IDEMPOTENCY_KEY_REUSED_WITH_DIFFERENT_PAYLOAD`**：那是 `mercato.md` 為結帳定的代碼與狀態，PRD 要求調帳回 `409`。同一個代碼不該對應兩種狀態，所以另立新碼，見[第十六節](#十六差異與已定事項)。
+* **`IDEMPOTENCY_KEY_CONFLICT` 與結帳共用**：同鍵不同內容一律回 `409`，結帳也使用同一個代碼（2027-01-01 owner 決定），見[第十六節](#十六差異與已定事項)。
 * **不沿用 `OUT_OF_STOCK` 表示調帳不足**：它代表買家缺貨，會用在前台提示與缺貨統計，混用會誤導。
 * 可售數量只在後台的 `INSUFFICIENT_STOCK` 出現，不會出現在買家的回應。
 * `inventory` 用自己的例外處理器產生這三個代碼，做法與 `catalog` 相同，不讓 `iam` 認識庫存的錯誤。
@@ -949,7 +949,7 @@ B1 與 B2 可以同時進行，B4 與 B5 也可以。B3 最大，但不可拆：
 
 | # | 問題 | 決定 |
 | :-----: | ----- | ----- |
-| Q1 | 同鍵不同內容：結帳是 `422`，調帳依 PRD 是 `409`，兩者不一致 | 維持不同代碼，結帳 `422`、調帳 `409`。結帳 API 實作時不必統一 |
+| Q1 | 同鍵不同內容，結帳與調帳的狀態碼原本不一致 | 已統一為 `409 IDEMPOTENCY_KEY_CONFLICT`（2027-01-01 owner 決定），見[訂單設計](ordering.md#86-錯誤碼) |
 | Q2 | 回補超過上限時，`OPS_ADMIN` 能調降庫存但不能重送事件 | 只有 `SUPER_ADMIN` 能重送事件，不放寬 `OPS_ADMIN` 權限 |
 | Q3 | 逾時積壓的告警門檻，PRD 沒有定數值 | 採最舊逾期超過 300 秒、持續 5 分鐘。這是試跑值，上線後依實際流量校準 |
 | Q4 | 資料庫執行帳號與 migration 帳號相同時，`REVOKE` 沒有意義 | 正式環境拆分執行帳號與 migration 帳號並 `REVOKE`，列為上線前必要工作，和 `audit_logs` 一起處理 |
