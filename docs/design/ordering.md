@@ -224,9 +224,10 @@ CREATE TABLE mercato_ordering.checkout_requests (
     CONSTRAINT chk_checkout_requests_lease CHECK ((lease_token IS NULL) = (lease_until IS NULL)),
     CONSTRAINT chk_checkout_requests_result CHECK (
         (status = 'PROCESSING' AND result_status IS NULL AND result_code IS NULL AND result_body IS NULL)
-        OR (status = 'COMPLETED' AND lease_token IS NULL AND result_body IS NOT NULL
+        OR (status = 'COMPLETED' AND lease_token IS NULL
+            AND result_status IS NOT NULL AND result_body IS NOT NULL
             AND ((result_status = 201 AND result_code IS NULL AND checkout_id IS NOT NULL)
-                OR (result_status = 409
+                OR (result_status = 409 AND result_code IS NOT NULL
                     AND result_code IN ('ITEM_UNAVAILABLE', 'PRICE_CHANGED', 'OUT_OF_STOCK'))))
     )
 );
@@ -506,6 +507,7 @@ CREATE TRIGGER trg_payment_decisions_prevent_truncate
 | 項目 | 結果 |
 | ----- | ----- |
 | 約束 | 第二個有效工作階段、同一結帳第二張訂單、第二筆有效付款：`23505`。手機格式、單號含 `O`、金額不平衡：`23514`。修改歷程、刪除明細、清空裁決：被 trigger 拒絕 |
+| 請求結果的 NULL 漏洞 | CHECK 算出 NULL 時 PostgreSQL 會放行，所以 `chk_checkout_requests_result` 明寫 `IS NOT NULL`。`COMPLETED` 但沒有 `result_status`、`409` 但沒有 `result_code`：都是 `23514`；處理中、`201` 與三種 `409` 仍可寫入。V2 其他 25 個 CHECK 以各欄位的代表值（可為空的欄位含 NULL）組合計算，都不會得到 NULL |
 | 等鎖逾時 | 3 秒後 `55P03`，沒有變更。逾時掃描遇到鎖住的訂單直接略過 |
 | 查詢計畫（50 萬張訂單） | 買家清單 0.6 毫秒，後台清單與兩種掃描都在 0.1 毫秒以內，一次反查 100 個 `checkout_id` 0.8 毫秒，都使用上表的索引 |
 
@@ -1410,7 +1412,7 @@ OpenAPI 由後端下一步產出到 `docs/api/ordering-openapi.yaml`，以下是
 | :-----: | ----- | ----- | ----- |
 | Q1 | 後台能不能取消待付款的訂單 | P0 不開放，維持 PRD。15 分鐘後會自動釋放；要開放只需在轉換表加一格 | 產品 |
 | Q2 | 填錯物流單號後無法修改 | P0 接受。P1 新增「更正單號」操作，保留更正前的值並寫審計 | 產品 |
-| Q3 | 收件資訊保存多久、何時刪除 | P0 不刪除。上線前由 owner 訂出期限，P1 與帳號註銷一起實作 | owner |
+| Q3 | 收件資訊保存多久、何時刪除 | P0 不刪除。上線前由 owner 訂出期限，P1 與帳號註銷一起實作。刪除時 `checkout_requests.content_hash` 也要一併處理，因為它是由姓名、手機、地址算出來的 | owner |
 | Q4 | 後台查看完整收件資訊要不要留紀錄 | P0 依 PRD 只審計寫入。P1 若有客服角色再加入查看紀錄 | owner |
 
 ### 17.3 已定事項
