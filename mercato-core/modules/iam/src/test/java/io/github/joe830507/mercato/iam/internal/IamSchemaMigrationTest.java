@@ -16,14 +16,16 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.postgresql.util.PSQLException;
+import org.springframework.core.io.ClassPathResource;
 import org.springframework.dao.DataAccessException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.jdbc.datasource.SingleConnectionDataSource;
+import org.springframework.jdbc.datasource.init.ScriptUtils;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
 /**
- * Every rejection listed in docs/design/iam.md section 4.2, plus the V3 seeds and the upgrade from V2.
+ * Every rejection listed in docs/design/iam.md section 4.2, plus the IAM seeds and the upgrade from V2.
  * Each test runs in a transaction that is rolled back.
  */
 class IamSchemaMigrationTest {
@@ -480,7 +482,7 @@ class IamSchemaMigrationTest {
 
     @Test
     void seedsPermissionsWithExactlyFiveReserved() {
-        assertThat(count("mercato_iam.permissions")).isEqualTo(24);
+        assertThat(count("mercato_iam.permissions")).isEqualTo(25);
         assertThat(jdbc.queryForList(
                 "SELECT permission_code FROM mercato_iam.permissions WHERE is_reserved", String.class))
                 .containsExactlyInAnyOrder("iam:role:manage", "iam:account:create", "iam:account:disable",
@@ -493,15 +495,31 @@ class IamSchemaMigrationTest {
                 "iam:account:read", "iam:account:create", "iam:account:disable", "iam:account:suspend",
                 "iam:account:unlock", "iam:role:read", "iam:role:manage", "audit:log:read", "outbox:event:read",
                 "outbox:event:replay", "catalog:product:read", "catalog:product:write", "catalog:product:publish",
-                "catalog:category:write", "inventory:stock:adjust", "order:read", "order:ship", "order:cancel",
+                "catalog:category:write", "inventory:stock:read", "inventory:stock:adjust",
+                "order:read", "order:ship", "order:cancel",
                 "iam:self:read", "iam:self:revoke_sessions");
         assertThat(permissionsOf("OPS_ADMIN")).containsExactlyInAnyOrder(
                 "outbox:event:read", "catalog:product:read", "catalog:product:write", "catalog:product:publish",
-                "catalog:category:write", "inventory:stock:adjust", "order:read", "order:ship", "order:cancel",
+                "catalog:category:write", "inventory:stock:read", "inventory:stock:adjust",
+                "order:read", "order:ship", "order:cancel",
                 "iam:self:read", "iam:self:revoke_sessions");
         assertThat(permissionsOf("BUYER")).containsExactlyInAnyOrder(
                 "iam:self:read", "iam:self:revoke_sessions", "cart:own:manage", "checkout:own:create",
                 "order:own:read", "order:own:cancel");
+    }
+
+    @Test
+    void repeatingStockReadMigrationKeepsOnlyTheTwoStaffGrants() {
+        ScriptUtils.executeSqlScript(connection,
+                new ClassPathResource("db/migration/iam/V4__add_inventory_stock_read_permission.sql"));
+
+        assertThat(count("mercato_iam.permissions WHERE permission_code = 'inventory:stock:read' AND NOT is_reserved"))
+                .isEqualTo(1);
+        assertThat(jdbc.queryForList("""
+                SELECT r.role_code FROM mercato_iam.role_permissions rp
+                JOIN mercato_iam.roles r ON r.role_id = rp.role_id
+                WHERE rp.permission_code = 'inventory:stock:read'
+                """, String.class)).containsExactlyInAnyOrder("SUPER_ADMIN", "OPS_ADMIN");
     }
 
     // Upgrade from V2
@@ -532,7 +550,7 @@ class IamSchemaMigrationTest {
 
         // Once the rows are resolved, the same migration runs without a Flyway repair.
         database.update("DELETE FROM mercato_iam.users_profile");
-        assertThat(flyway(url, "latest").migrate().migrationsExecuted).isEqualTo(1);
+        assertThat(flyway(url, "latest").migrate().migrationsExecuted).isEqualTo(2);
     }
 
     @Test

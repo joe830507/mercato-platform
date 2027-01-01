@@ -651,7 +651,8 @@ class RoleAdministrationIntegrationTest {
         JsonNode operations = first.get("items").get(2);
         assertThat(operations.propertyNames()).containsExactlyInAnyOrder("roleId", "roleCode", "displayName",
                 "realmType", "scopeType", "system", "permissionCodes", "version");
-        assertThat(strings(operations.get("permissionCodes"))).hasSize(11).isSorted().contains("order:ship");
+        assertThat(strings(operations.get("permissionCodes"))).hasSize(12).isSorted()
+                .contains("order:ship", "inventory:stock:read", "inventory:stock:adjust");
         assertThat(first.get("hasMore").asBoolean()).isTrue();
 
         JsonNode second = ok(get(admin, IAM + "/roles?size=3&cursor=" + first.get("nextCursor").asString()));
@@ -671,7 +672,9 @@ class RoleAdministrationIntegrationTest {
             assertThat(body.get("hasMore").asBoolean()).isEqualTo(page < 2);
             cursor = "&cursor=" + body.get("nextCursor").asString("");
         }
-        assertThat(all).hasSize(24).doesNotHaveDuplicates();
+        assertThat(all).hasSize(25).doesNotHaveDuplicates();
+        assertThat(all).extracting(permission -> permission.get("permissionCode").asString())
+                .containsOnlyOnce("inventory:stock:read");
         assertThat(all.getFirst().propertyNames())
                 .containsExactlyInAnyOrder("permissionCode", "description", "reserved");
         assertThat(all.stream().filter(permission -> permission.get("reserved").asBoolean())
