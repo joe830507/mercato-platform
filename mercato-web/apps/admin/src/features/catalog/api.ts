@@ -99,3 +99,51 @@ export async function saveCategory(api: ApiClient, action: Action, name: string,
     ? '內容沒有變更。'
     : '分類已更名，用分類名稱搜尋的結果約數秒後更新。';
 }
+
+export type Detail = Catalog['schemas']['AdminProduct'];
+export type Basics = Omit<Catalog['schemas']['UpdateProductRequest'], 'expectedVersion' | 'reason'>;
+export type NewSku = Catalog['schemas']['NewSku'];
+const productPath = '/api/v1/admin/catalog/products/{productId}';
+export const detailKey = (id: string) => ['catalog', 'product', id];
+
+export function useProduct(productId: string, created: boolean) {
+  const api = useApi();
+  return useQuery({
+    queryKey: detailKey(productId),
+    queryFn: async ({ signal }) =>
+      unwrap(
+        await api.GET(productPath, {
+          params: { path: { productId } },
+          signal: AbortSignal.any([signal, AbortSignal.timeout(30_000)]),
+        }),
+      ),
+    // 建立後導向詳情時直接顯示 POST 回應。之後的重新連線仍可重讀。
+    staleTime: created ? 1000 : 0,
+  });
+}
+
+export async function createProduct(
+  api: ApiClient,
+  body: Catalog['schemas']['CreateProductRequest'],
+) {
+  return unwrap(
+    await api.POST('/api/v1/admin/catalog/products', {
+      body,
+      signal: AbortSignal.timeout(30_000),
+    }),
+  );
+}
+
+export async function updateProduct(
+  api: ApiClient,
+  productId: string,
+  body: Catalog['schemas']['UpdateProductRequest'],
+) {
+  return unwrap(
+    await api.PUT(productPath, {
+      params: { path: { productId } },
+      body,
+      signal: AbortSignal.timeout(30_000),
+    }),
+  );
+}
