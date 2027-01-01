@@ -3,11 +3,14 @@ package io.github.joe830507.mercato.inventory.internal;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import io.github.joe830507.mercato.inventory.api.ReservationLine;
 import io.github.joe830507.mercato.inventory.api.ReserveResult;
 import io.github.joe830507.mercato.inventory.api.ReserveResult.Outcome;
 import java.sql.Timestamp;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
+import java.util.Random;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -27,7 +30,7 @@ class ReservationTest extends InventoryTestBase {
         var lines = skus.stream().map(sku -> line(sku, 2)).toList();
 
         assertThat(inventory.reserve(checkoutId, lines))
-                .isEqualTo(ReserveResult.outOfStock(skus.get(shortIndex)));
+                .isEqualTo(ReserveResult.outOfStock(List.of(skus.get(shortIndex))));
 
         for (int i = 0; i < 3; i++) {
             assertStock(skus.get(i), i == shortIndex ? 1 : 10, 0);
@@ -46,8 +49,42 @@ class ReservationTest extends InventoryTestBase {
         String unknown = newId("sku_z");
 
         assertThat(inventory.reserve(newId("chk"), List.of(line(known, 1), line(unknown, 1))))
-                .isEqualTo(ReserveResult.outOfStock(unknown));
+                .isEqualTo(ReserveResult.outOfStock(List.of(unknown)));
         assertStock(known, 1, 0);
+    }
+
+    /** Every non-empty set of short SKUs among five, one of which has no stock record when short. */
+    @Test
+    void everyShortSkuIsReportedWhateverItsPosition() {
+        for (int shortSet = 1; shortSet < 32; shortSet++) {
+            List<String> skus = new ArrayList<>();
+            List<String> shortSkus = new ArrayList<>();
+            for (int i = 0; i < 5; i++) {
+                boolean isShort = (shortSet >> i & 1) == 1;
+                String sku = isShort && i == 2 ? newId("sku_s2") : newSku("s" + i, isShort ? 1 : 10);
+                skus.add(sku);
+                if (isShort) {
+                    shortSkus.add(sku);
+                }
+            }
+            String checkoutId = newId("chk");
+            List<ReservationLine> lines = new ArrayList<>(skus.stream().map(sku -> line(sku, 2)).toList());
+            Collections.shuffle(lines, new Random(shortSet));
+
+            assertThat(inventory.reserve(checkoutId, lines)).isEqualTo(ReserveResult.outOfStock(shortSkus));
+
+            for (int i = 0; i < skus.size(); i++) {
+                String sku = skus.get(i);
+                if (i == 2 && shortSkus.contains(sku)) {
+                    assertThat(inventory.findStock(sku)).isEmpty();
+                } else {
+                    assertStock(sku, shortSkus.contains(sku) ? 1 : 10, 0);
+                }
+            }
+            assertThat(inventory.findReservationStatus(checkoutId)).isEmpty();
+            assertThat(countRows("reservation_line", checkoutId)).isZero();
+            assertThat(countRows("stock_movement", checkoutId)).isZero();
+        }
     }
 
     @Test

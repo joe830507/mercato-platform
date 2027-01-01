@@ -19,8 +19,9 @@ import java.util.Set;
 public interface InventoryModuleApi {
 
     /**
-     * Holds all lines for a checkout, or none of them. Nothing is recorded on
-     * {@link ReserveResult.Outcome#OUT_OF_STOCK}, so the same checkout may try again.
+     * Holds all lines for a checkout, or none of them. On
+     * {@link ReserveResult.Outcome#OUT_OF_STOCK} the result lists every short SKU, and nothing is
+     * recorded, so the same checkout may try again.
      *
      * @throws IllegalArgumentException if {@code lines} is empty or repeats a SKU
      */
