@@ -3,6 +3,25 @@
  * 網址只放帳號 ID 等識別碼，不可放 Email（ADR-0013）。
  */
 export const pages = {
+  products: { path: '/products', title: '商品管理', nav: true, permissions: ['catalog:product:read'] },
+  productCreate: {
+    path: '/products/new',
+    title: '建立商品',
+    nav: false,
+    permissions: ['catalog:product:read', 'catalog:product:write'],
+  },
+  productDetail: {
+    path: '/products/:productId',
+    title: '商品詳情',
+    nav: false,
+    permissions: ['catalog:product:read'],
+  },
+  categories: {
+    path: '/categories',
+    title: '分類管理',
+    nav: true,
+    permissions: ['catalog:category:read'],
+  },
   accounts: { path: '/accounts', title: '帳號管理', nav: true, permissions: ['iam:account:read'] },
   accountCreate: {
     path: '/accounts/new',
