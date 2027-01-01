@@ -215,6 +215,10 @@ class StockWriteRulesTest extends InventoryTestBase {
                     .isBetween(Duration.ofSeconds(9), Duration.ofSeconds(20));
             blocker.rollback();
         }
+        for (String operation : List.of("adjust", "reserve", "command")) {
+            assertThat(metrics.get(InventoryMetrics.LOCK_TIMEOUTS_METRIC_NAME)
+                    .tag("operation", operation).counter().count()).as(operation).isEqualTo(1);
+        }
         // Nothing was written, so the same key still works.
         assertThat(inventory.adjustStock(adjustment)).isEqualTo(AdjustmentOutcome.APPLIED);
         assertStock(sku, 5, 1);

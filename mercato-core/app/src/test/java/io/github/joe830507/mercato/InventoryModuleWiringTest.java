@@ -131,8 +131,18 @@ class InventoryModuleWiringTest {
 
     /** An alert on the metric needs it to exist before the first rejection. */
     @Test
-    void rejectionMetricIsOnTheApplicationRegistry() {
-        assertThat(meterRegistry.get("mercato_inventory_command_rejected_total").counter().count()).isZero();
+    void inventoryMetricsAreOnTheApplicationRegistry() {
+        assertThat(meterRegistry.get("mercato_inventory_command_rejected_total").counters())
+                .hasSize(2)
+                .allSatisfy(counter -> assertThat(counter.count()).isZero());
+        assertThat(meterRegistry.get("mercato_inventory_adjustments_total").counters()).hasSize(4);
+        assertThat(meterRegistry.get("mercato_inventory_lock_timeouts_total").counters()).hasSize(3);
+        assertThat(List.of(
+                "mercato_inventory_overdue_held_reservations",
+                "mercato_inventory_oldest_overdue_held_seconds",
+                "mercato_inventory_reconcile_mismatched_skus",
+                "mercato_inventory_reconcile_last_success_epoch_seconds"))
+                .allSatisfy(name -> assertThat(meterRegistry.find(name).gauge()).as(name).isNotNull());
     }
 
     @Test

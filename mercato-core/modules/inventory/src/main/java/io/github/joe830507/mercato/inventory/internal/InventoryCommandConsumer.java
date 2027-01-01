@@ -11,8 +11,6 @@ import io.github.joe830507.mercato.libs.outbox.InProcessEventPublisher;
 import io.github.joe830507.mercato.libs.outbox.InboxGuard;
 import io.github.joe830507.mercato.libs.outbox.NonRetryableEventException;
 import io.github.joe830507.mercato.libs.outbox.OutboxEvent;
-import io.micrometer.core.instrument.Counter;
-import io.micrometer.core.instrument.MeterRegistry;
 import jakarta.annotation.PostConstruct;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -31,7 +29,6 @@ import tools.jackson.databind.ObjectMapper;
 class InventoryCommandConsumer implements EventConsumer {
 
     static final String CONSUMER_GROUP = "inventory";
-    static final String REJECTED_METRIC_NAME = "mercato_inventory_command_rejected_total";
 
     private static final Logger log = LoggerFactory.getLogger(InventoryCommandConsumer.class);
 
@@ -42,22 +39,20 @@ class InventoryCommandConsumer implements EventConsumer {
     private final InboxGuard inbox;
     private final InventoryModuleApi inventory;
     private final ObjectMapper objectMapper;
-    private final Counter rejectedCounter;
+    private final InventoryMetrics metrics;
 
     InventoryCommandConsumer(
             InProcessEventPublisher publisher,
             InboxGuard inbox,
             InventoryModuleApi inventory,
             ObjectMapper objectMapper,
-            MeterRegistry meterRegistry
+            InventoryMetrics metrics
     ) {
         this.publisher = publisher;
         this.inbox = inbox;
         this.inventory = inventory;
         this.objectMapper = objectMapper;
-        this.rejectedCounter = Counter.builder(REJECTED_METRIC_NAME)
-                .description("Inventory commands refused because orders and inventory disagree")
-                .register(meterRegistry);
+        this.metrics = metrics;
     }
 
     /** Runs while the context is starting; the relay only polls once the application is ready. */
@@ -97,11 +92,11 @@ class InventoryCommandConsumer implements EventConsumer {
 
     /**
      * Orders and inventory disagree and redelivery cannot fix that, so the event counts as processed
-     * and later commands of the checkout still run. Reported before the commit: a crash in between
-     * repeats the alert instead of losing it.
+     * and later commands of the checkout still run. Logged before the commit: a crash in between
+     * repeats the log instead of losing it. The counter only counts committed events.
      */
     private void reportRejection(OutboxEvent event, String checkoutId, CommandResult result) {
-        rejectedCounter.increment();
+        metrics.commandRejected(result.outcome() == CommandResult.Outcome.NOT_FOUND);
         log.error("Inventory command rejected: event_id={}, event_type={}, checkout_id={}, outcome={}, status={}",
                 event.eventId(), event.eventType(), checkoutId, result.outcome(), result.status());
     }

@@ -46,6 +46,15 @@ mercato:
   inventory:
     # Most pieces of one SKU that a checkout may reserve
     max-quantity-per-line: 99
+    # An adjustment of at least this many pieces counts as size="large"
+    large-adjustment-threshold: 1000
+    # How often the gauges of overdue HELD reservations query the database
+    metrics-sample-interval: 30s
+    # Checks that stock, ledger and HELD lines agree; also runs shortly after every startup
+    reconcile:
+      initial-delay: 1m
+      cron: "0 0 3 * * *"
+      zone: Asia/Taipei
   outbox:
     schema: mercato_outbox
     max-auto-retries: 5

@@ -21,7 +21,7 @@ import io.github.joe830507.mercato.libs.outbox.OutboxEvent;
 import io.github.joe830507.mercato.libs.outbox.OutboxProperties;
 import io.github.joe830507.mercato.libs.outbox.OutboxRelay;
 import io.github.joe830507.mercato.libs.outbox.OutboxWriter;
-import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import io.micrometer.core.instrument.Counter;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -30,6 +30,7 @@ import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Random;
 import java.util.UUID;
@@ -59,11 +60,10 @@ class InventoryCommandConsumerTest extends InventoryTestBase {
     private final Clock clock = ((InstantSource) now::get).withZone(ZoneOffset.UTC);
     private final OutboxProperties properties = new OutboxProperties();
     private final ObjectMapper objectMapper = new ObjectMapper();
-    private final SimpleMeterRegistry metrics = new SimpleMeterRegistry();
     private final OutboxWriter outbox = new OutboxWriter(NAMED_JDBC, objectMapper, clock, properties);
     private final InProcessEventPublisher publisher = new InProcessEventPublisher(TRANSACTIONS, NAMED_JDBC);
     private final InventoryCommandConsumer consumer = new InventoryCommandConsumer(
-            publisher, new InboxGuard(NAMED_JDBC, clock, properties), inventory, objectMapper, metrics);
+            publisher, new InboxGuard(NAMED_JDBC, clock, properties), inventory, objectMapper, inventoryMetrics);
     private final OutboxRelay relay = relay(() -> { });
 
     @BeforeAll
@@ -431,12 +431,14 @@ class InventoryCommandConsumerTest extends InventoryTestBase {
         assertThat(outboxRow(event)).containsEntry("status", "PUBLISHED").containsEntry("retry_count", 0);
         assertThat(inboxCount(event)).isEqualTo(1);
         assertThat(rejections()).isEqualTo(1);
+        assertThat(metrics.get(InventoryMetrics.REJECTED_METRIC_NAME)
+                .tag("outcome", outcome.toLowerCase(Locale.ROOT)).counter().count()).isEqualTo(1);
         assertThat(errors).singleElement().satisfies(error -> assertThat(error.getFormattedMessage())
                 .contains(checkoutId, outcome, event.eventId().toString()));
     }
 
     private double rejections() {
-        return metrics.counter(InventoryCommandConsumer.REJECTED_METRIC_NAME).count();
+        return metrics.get(InventoryMetrics.REJECTED_METRIC_NAME).counters().stream().mapToDouble(Counter::count).sum();
     }
 
     private static List<ILoggingEvent> errorsLoggedDuring(Runnable action) {

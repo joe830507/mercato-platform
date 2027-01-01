@@ -10,6 +10,7 @@ import io.github.joe830507.mercato.inventory.api.ReserveResult;
 import io.github.joe830507.mercato.inventory.api.StockAdjustment;
 import io.github.joe830507.mercato.inventory.api.StockLevel;
 import io.github.joe830507.mercato.libs.testsupport.MercatoContainers;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
@@ -63,8 +64,12 @@ abstract class InventoryTestBase {
     static final JdbcTransactionManager TRANSACTIONS = new JdbcTransactionManager(DATA_SOURCE);
     static final JdbcClient JDBC = JdbcClient.create(DATA_SOURCE);
 
+    final SimpleMeterRegistry metrics = new SimpleMeterRegistry();
+
+    final InventoryMetrics inventoryMetrics = new InventoryMetrics(metrics, 1000);
+
     final InventoryService inventory = new InventoryService(
-            repository(), TRANSACTIONS, Clock.fixed(NOW, ZoneOffset.UTC), 99);
+            repository(), TRANSACTIONS, Clock.fixed(NOW, ZoneOffset.UTC), inventoryMetrics, 99);
 
     /** jOOQ must join the Spring transaction, as it does in the application. */
     static InventoryRepository repository() {
