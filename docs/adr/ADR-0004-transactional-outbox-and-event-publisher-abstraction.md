@@ -94,6 +94,7 @@
     - `mercato.inventory.release_reservation`（未付款的訂單逾時或取消）
     - `mercato.inventory.cancel_restock`（已付款的訂單進入取消中）
   - **拆分理由（隔離 Head-of-Line 阻塞）**：`mercato.order.events.v1` 由 `cart`、`payment` 及 P3 後的下游服務消費；將庫存指令隔離到專屬的 `mercato.inventory.commands.v1` 後，即使 `cart` 或其他下游消費者在 `mercato.order.events.v1` 上發生 `FAILED`／`BLOCKED`，也絕不會對同一 `checkoutId` 的庫存指令造成 Head-of-Line 阻塞。
+  - **2027-01-02 補註（[ADR-0016](ADR-0016-checkout-lease-and-single-payment-decision.md)）**：退款依相同理由改走專屬的 `mercato.payment.commands.v1`（`partitionKey = checkoutId`，發布者 `ordering`，消費者 `payment`）。`payment` 不再訂閱 `mercato.order.events.v1`。
   - **保證範圍**：排序與分區皆以 `(topic, partition_key)` 為作用域，直接對應 P2 Kafka 的「單一 Topic 內單一 Partition 保序」語意（例如 `mercato.inventory.commands.v1` 內對同一 `checkoutId` 發出的 `mercato.inventory.commit_reservation` 一定早於後續的 `mercato.inventory.cancel_restock`）。
   - **避免跨 Topic 誤阻斷**：加上 `topic` 維度後，單一 Topic（例如 `mercato.order.events.v1` 或 `mercato.payment.events.v1`）的 `FAILED`／`BLOCKED` 事件不會對同一 `checkoutId` 的另一個 Topic（例如 `mercato.inventory.commands.v1`）造成 Head-of-Line 阻塞。
   - **不保證跨模組／跨 Topic 順序**：無論是 P0a 共用表依 `(topic, partition_key)` 輪詢，或 P2 切換至 Kafka/Redpanda 的獨立 Topic，**跨模組／跨 Topic 之間絕不保證到達順序**。跨模組的一致性與最終收斂完全仰賴 **Order 單一本地交易狀態 CAS**、**消費端冪等 Inbox（`processed_events`）**，以及 **`inventory` 單向收斂狀態機**（見 [ADR-0005](ADR-0005-payment-expiry-cancel-arbitration-and-inventory-fsm.md)）。

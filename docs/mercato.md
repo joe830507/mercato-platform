@@ -220,7 +220,7 @@ mercato-core/
   * 期限後 30 分鐘內（含期限內）、訂單已逾時：重新保留庫存，成功就轉已付款；已被買走則維持已逾時並自動退款。**期限內付款但逾時排程先處理完，也適用這條。**
   * 超過 30 分鐘：一律退款，不轉已付款；仍是待付款則同時轉已逾時並釋放庫存。
   * 買家已取消的訂單：不論時間，一律退款。
-* **一次結帳只有一筆有效付款**：由 `settled_payment_id` 鎖定第一筆，其他成功付款自動退款。
+* **一次結帳只有一筆有效付款**：由 `settled_payment_id` 鎖定第一筆讓訂單轉已付款的付款，其他成功付款自動退款。因過晚、缺貨或已取消而退款的付款不占用它。同一筆付款只裁決一次，重複通知不改變結果。
 * **孤兒預留清理**（第 9 項）：由 `inventory` 掃描，透過 `inventory.api` 定義、`ordering` 實作的介面查訂單，`inventory` 不反向依賴 `ordering`。只處理仍為 `HELD` 的預留，釋放前必須先查訂單狀態。已付款則補送 Commit；取消中或已取消則執行冪等的 CancelRestock；查詢失敗則跳過。
 * **退款**：有獨立狀態。首次呼叫後最多自動重試 5 次（可設定），仍失敗則轉人工處理 `MANUAL_REVIEW` 並告警。訂單維持取消中，直到退款完成。
 
@@ -259,12 +259,11 @@ mercato-core/
 | 被限流 | `429 RATE_LIMITED`（請稍後再試） |
 | 商品無法購買（下架、草稿或不存在） | `409 ITEM_UNAVAILABLE`，列出全部無法購買的商品 |
 | 價格已變 | `409 PRICE_CHANGED`，列出全部變價商品與最新價格 |
-| 人工調帳重用已成功的 `Idempotency-Key`，但 `skuId`、`delta` 或去除前後空白的 `reason` 不同 | `409 IDEMPOTENCY_KEY_CONFLICT` |
+| 同一個 `Idempotency-Key` 搭配不同內容：結帳時品項、數量、預期價格或收件資訊不同；人工調帳時重用已成功的鍵，但 `skuId`、`delta` 或去除前後空白的 `reason` 不同 | `409 IDEMPOTENCY_KEY_CONFLICT` |
 | 人工調帳扣減後可售量會小於 0 | `409 INSUFFICIENT_STOCK`，`details.availableQty` 為拒絕當下的可售量，不含本次扣減 |
 | 人工調帳後可售量與預留量合計會超過 10,000,000 | `409 STOCK_LIMIT_EXCEEDED`，`details.totalQty` 為拒絕當下的總量，不含本次增量，`details.limit` 為 10,000,000 |
 | 結帳時庫存不足 | `409 OUT_OF_STOCK`，列出這次結帳的全部缺貨商品 |
 | 結帳時同一個 `Idempotency-Key` 還在處理中 | `409 CHECKOUT_IN_PROGRESS`，稍後用同一個 key 重試 |
-| 結帳時同一個 `Idempotency-Key` 搭配不同內容 | `422 IDEMPOTENCY_KEY_REUSED_WITH_DIFFERENT_PAYLOAD` |
 | 未預期的錯誤 | `500 INTERNAL_ERROR`，不透露內部細節 |
 | 沒有金鑰可驗證 token、授權查詢的資料庫故障，或開帳時 Keycloak 無法使用。搜尋時查詢庫存失敗，或購物車查詢商品、庫存失敗，整個請求回 `503 SERVICE_UNAVAILABLE`，不可當成缺貨或下架；購物車這時一定沒有寫入 | `503 SERVICE_UNAVAILABLE` |
 
@@ -295,7 +294,7 @@ mercato-core/
   "datacontenttype": "application/json",
   "data": {
     "orderId": "ord_019403f08a1b70008123",
-    "orderNo": "MC20261226000189",
+    "orderNo": "ORD-20261226-7K3M9Q",
     "customerId": "3f6c1b9e-5d0a-4c7e-9b32-8a1f0e6d2c47",
     "currency": "TWD",
     "totalAmountMinor": 128000,
@@ -333,8 +332,9 @@ mercato-core/
 | Kafka Topic | Partition Key | 發布者 | 消費者（跨階段） | 
 | ----- | ----- | ----- | ----- | 
 | `mercato.catalog.events.v1` | `productId`（分類事件用分類 ID） | `catalog` | `search`、P1 `storefront`（快取失效） |
-| `mercato.order.events.v1` | `checkoutId` | `ordering` | `cart`、`payment`、**P3 以後：`mercato-notifier-go`、`mercato-chat`、`mercato-risk-py`** | 
+| `mercato.order.events.v1` | `checkoutId` | `ordering` | `cart`、**P3 以後：`mercato-notifier-go`、`mercato-chat`、`mercato-risk-py`** | 
 | `mercato.inventory.commands.v1` | `checkoutId` | `ordering` | `inventory` | 
+| `mercato.payment.commands.v1` | `checkoutId` | `ordering` | `payment` | 
 | `mercato.payment.events.v1` | `checkoutId` | `payment` | `ordering`、**P3 以後：`mercato-notifier-go`** | 
 | `mercato.behavior.events.v1` | `sessionId` / `customerId` | P1 `storefront` 收集端 | **P3 以後：推薦系統（Python）**、分析管線 | 
 | `mercato.<domain>.events.v1.dlq.<consumer>` | 原 Key | 各消費者 | 人工檢視、告警與批次重放 | 
@@ -350,6 +350,11 @@ mercato-core/
 * `data` 只有 `checkoutId`。由訂單狀態轉換在同一交易寫出（第 7 項起）。
 * 使用獨立的 topic，購物車等其他消費者失敗時，不會擋住庫存指令。
 * 消費者對自己 topic 內不認得的類型、版本或格式，以不可重試的錯誤直接轉 `FAILED`，修正後可重送。訂閱事件 topic 的消費者遇到與自己無關的類型則略過。
+
+### 訂單事件與退款指令
+
+* P0 的訂單事件只有 `mercato.order.created`，每張訂單一筆，與建單同一交易寫出。其他狀態事件等有消費者再加。
+* 需要退款時，`ordering` 以 `mercato.payment.request_refund` 通知 `payment`，走獨立的 `mercato.payment.commands.v1`，購物車扣減失敗時不會擋住退款。欄位見[訂單設計 7.3](design/ordering.md#73-退款指令)。
 
 ## 八、PostgreSQL `outbox_events` 與 `processed_events` DDL
 
@@ -539,11 +544,11 @@ CREATE TABLE mercato_outbox.processed_events (
 
 冪等：
 
-* `Idempotency-Key` 以買家為範圍。內容依 SKU 排序後，比對商品、數量與 `expectedPriceMinor`。
-* 請求通過輸入檢查與限流後，key 就綁定內容；不論上次結果為何，換內容一律回 `422`。P0a 不刪除 key。
+* `Idempotency-Key` 以買家為範圍。內容依 SKU 排序後，比對商品、數量、`expectedPriceMinor` 與收件資訊。
+* 請求通過輸入檢查與限流後，key 就綁定內容；不論上次結果為何，換內容一律回 `409 IDEMPOTENCY_KEY_CONFLICT`。P0a 不刪除 key。
 * 只固定保存建單成功，以及 `ITEM_UNAVAILABLE`、`PRICE_CHANGED`、`OUT_OF_STOCK` 三種結果；買家重新確認後要換新的 key。其他錯誤可用同一個 key 重試。
 * 同一個 key 正在處理時，重複的請求最多等 5 秒，仍未完成回 `409 CHECKOUT_IN_PROGRESS`。
-* 處理中當機，30 秒後可由重送的請求接手：已有預留就沿用，並以保存的價格建單；沒有預留則重新檢查。
+* 處理中當機，30 秒後可由重送的請求接手：已通過檢查且未滿 2 分鐘，就沿用原 `checkoutId`、保存的價格與付款期限繼續；還沒通過檢查則重新檢查；滿 2 分鐘則釋放預留，換新的 `checkoutId` 重新檢查，避免買家拿到快到期的訂單。
 * 建單失敗並釋放庫存後，同一個 key 重試要換新的 `checkoutId`。
 * 已知限制：預留後當機且買家不再重送時，庫存會被占住，直到第 9 項的孤兒預留清理完成。
 

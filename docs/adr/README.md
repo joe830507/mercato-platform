@@ -24,6 +24,7 @@
 | ADR-0013 | 後台前端技術與瀏覽器端 Auth／CORS | Accepted | P0（並行開發） | [ADR-0013-admin-frontend-stack-and-browser-auth.md](ADR-0013-admin-frontend-stack-and-browser-auth.md) |
 | ADR-0014 | 庫存流水帳不可修改，並兼作調帳的冪等紀錄 | Accepted | P0 / P2 | [ADR-0014-append-only-stock-ledger-as-adjustment-idempotency-record.md](ADR-0014-append-only-stock-ledger-as-adjustment-idempotency-record.md) |
 | ADR-0015 | 購物車不鎖價不預留、下單扣減走事件、加入不做冪等 | Accepted | P0 / P2 | [ADR-0015-cart-without-holds-event-deduction-and-non-idempotent-add.md](ADR-0015-cart-without-holds-event-deduction-and-non-idempotent-add.md) |
+| ADR-0016 | 結帳冪等與租約分表、付款單向依賴、每筆付款只裁決一次 | Accepted | P0 / P2 | [ADR-0016-checkout-lease-and-single-payment-decision.md](ADR-0016-checkout-lease-and-single-payment-decision.md) |
 
 ## 撰寫與維護規範
 
