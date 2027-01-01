@@ -1,7 +1,7 @@
-import { Alert, Anchor, Button, Group, Stack, Table, Text } from '@mantine/core';
+import { Alert, Anchor, Button, Group, Stack, Text } from '@mantine/core';
 import { useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
-import { Link, useBeforeUnload, useBlocker, useNavigate } from 'react-router';
+import { Link, useNavigate } from 'react-router';
 
 import { useApi } from '../../api/context';
 import { pages } from '../../app/pages';
@@ -27,9 +27,10 @@ import {
   type Errors,
   type Specs,
 } from './productForm';
+import { Comparison } from './Comparison';
+import { useUnsaved } from './useUnsaved';
 import { ProductFields, SpecFields } from './ProductFields';
 
-const leave = '有未儲存的變更，確定要離開嗎？';
 const archivedMessage = '這個商品已封存，只能更改分類。';
 
 function differences(latest: Detail, mine: Basics, options: ReturnType<typeof categoryOptions>) {
@@ -52,43 +53,12 @@ function differences(latest: Detail, mine: Basics, options: ReturnType<typeof ca
     return data[key];
   }
   return (Object.keys(labels) as (keyof Basics)[])
-    .map((key) => ({ label: labels[key], current: format(latest, key), input: format(mine, key) }))
+    .map((key) => ({
+      label: labels[key],
+      current: format(latest, key),
+      input: format(mine, key),
+    }))
     .filter((row) => row.current !== row.input);
-}
-
-function Comparison({
-  rows,
-  conflict,
-}: {
-  rows: ReturnType<typeof differences>;
-  conflict: 'version' | 'network' | 'archived';
-}) {
-  if (!rows.length) {
-    if (conflict === 'network') return <Text>目前的內容與你輸入的相同，不需要再送一次。</Text>;
-    if (conflict === 'version')
-      return <Text>你要修改的欄位沒有被改動，商品的其他內容已更新。</Text>;
-    return null;
-  }
-  return (
-    <Table style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
-      <Table.Thead>
-        <Table.Tr>
-          <Table.Th>欄位</Table.Th>
-          <Table.Th>目前的內容</Table.Th>
-          <Table.Th>你輸入的內容</Table.Th>
-        </Table.Tr>
-      </Table.Thead>
-      <Table.Tbody>
-        {rows.map(({ label, current, input }) => (
-          <Table.Tr key={label}>
-            <Table.Th>{label}</Table.Th>
-            <Table.Td>{current || '—'}</Table.Td>
-            <Table.Td>{input || '—'}</Table.Td>
-          </Table.Tr>
-        ))}
-      </Table.Tbody>
-    </Table>
-  );
 }
 
 type Editing = {
@@ -115,19 +85,13 @@ export function ProductEditor({ editing }: { editing?: Editing }) {
   const [latest, setLatest] = useState<Detail>();
   const [readError, setReadError] = useState<unknown>();
   const form = useRef<HTMLFormElement>(null);
-  const saved = useRef(false);
+
   const dirty = !!(
     specs.names.length ||
     specs.rows.length ||
     JSON.stringify(data) !== JSON.stringify(basics(original))
   );
-  useBlocker(() => !saved.current && dirty && !window.confirm(leave));
-  useBeforeUnload((e) => {
-    if (!saved.current && dirty) {
-      e.preventDefault();
-      e.returnValue = true;
-    }
-  });
+  const { markSaved, canLeave } = useUnsaved(dirty);
   useEffect(() => {
     if (pending) return;
     const key = Object.keys(errors)[0];
@@ -190,7 +154,7 @@ export function ProductEditor({ editing }: { editing?: Editing }) {
       await client.cancelQueries({ queryKey: key });
       client.setQueryData(key, result);
       void client.invalidateQueries({ queryKey: ['catalog', 'products'] });
-      saved.current = true;
+      markSaved();
       if (editing)
         editing.close(
           result.version === base?.version
@@ -380,7 +344,7 @@ export function ProductEditor({ editing }: { editing?: Editing }) {
               disabled={pending}
               onClick={() => {
                 if (!editing) void navigate(pages.products.path);
-                else if (!dirty || window.confirm(leave)) editing.close();
+                else if (canLeave()) editing.close();
               }}
             >
               取消

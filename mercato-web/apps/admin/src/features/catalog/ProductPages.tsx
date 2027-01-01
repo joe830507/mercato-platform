@@ -2,12 +2,14 @@ import { Alert, Anchor, Button, Group, Skeleton, Stack, Table, Text, Title } fro
 import { useState } from 'react';
 import { Link, useLocation, useParams } from 'react-router';
 
-import { pages } from '../../app/pages';
+import { pages, productPublishPermission } from '../../app/pages';
 import { RequirePermission } from '../../app/RequirePermission';
 import { useCurrentStaff } from '../../auth/currentStaff';
 import { ApiErrorAlert, LoadErrorAlert } from '../../shared/ApiErrorAlert';
 import { ErrorPage } from '../../shared/ErrorPage';
-import { CatalogError, useCategories, useProduct, type Detail } from './api';
+import { CatalogError, useCategories, useProduct, type Detail, type ProductAction } from './api';
+import { ProductActionDialog } from './ProductActionDialog';
+import { addBlocked, knownSku, writable, money } from './productActions';
 import { ProductEditor } from './ProductEditor';
 import { ProductImage } from './ProductImage';
 import { categoryOptions, statuses } from './productForm';
@@ -51,6 +53,14 @@ function ProductDetail({ id }: { id: string }) {
   const [created, setCreated] = useState(!!state?.created);
   const [original, setOriginal] = useState<Detail>();
   const staff = useCurrentStaff();
+  const [dialog, setDialog] = useState<{ original: Detail; action: ProductAction }>();
+  const [warning, setWarning] = useState<string>();
+  const write = staff.status === 'ready' && staff.can(...pages.productCreate.permissions);
+  const publish = staff.status === 'ready' && staff.can(productPublishPermission);
+  async function reload() {
+    const result = await query.refetch({ throwOnError: true });
+    return result.data!;
+  }
   const error = query.error;
   if (error instanceof CatalogError && error.status === 403)
     return (
@@ -71,22 +81,19 @@ function ProductDetail({ id }: { id: string }) {
               setNotice(message);
               setOriginal(undefined);
             },
-            reload: async () => {
-              const result = await query.refetch({ throwOnError: true });
-              return result.data!;
-            },
+            reload,
           }}
         />
       </Stack>
     );
-  if (error instanceof CatalogError && error.status === 404)
+  if (!dialog && error instanceof CatalogError && error.status === 404)
     return (
       <ErrorPage title="找不到這個商品。">
         <ApiErrorAlert error={error} message="" />
         <Back />
       </ErrorPage>
     );
-  if (error)
+  if (error && !dialog)
     return (
       <Stack>
         <Back />
@@ -98,10 +105,17 @@ function ProductDetail({ id }: { id: string }) {
         />
       </Stack>
     );
-  const product = query.data;
+  const product = query.data ?? dialog?.original;
   if (!product) return <Skeleton height={240} aria-label="載入商品中" />;
   const known = Object.hasOwn(statuses, product.status);
   const archived = product.status === 'ARCHIVED';
+  const canWrite = write && writable(product);
+  const canPublish = publish && writable(product);
+  const open = (action: ProductAction) => {
+    setWarning(undefined);
+    setNotice(undefined);
+    setDialog({ original: product, action });
+  };
   const saleable = product.skus.some((s) => s.status === 'ACTIVE');
   const primary = product.images.some((i) => i.primary);
   return (
@@ -109,6 +123,28 @@ function ProductDetail({ id }: { id: string }) {
       <Back />
       {created && product.status === 'DRAFT' && (
         <Alert color="green">商品已建立為草稿，買家還看不到。</Alert>
+      )}
+      {warning && <Alert color="red">{warning}</Alert>}
+      {dialog && (
+        <ProductActionDialog
+          {...dialog}
+          allowed={['add', 'edit', 'price'].includes(dialog.action.kind) ? write : publish}
+          close={(message, error) => {
+            setDialog(undefined);
+            setCreated(false);
+            if (error) setWarning(message);
+            else setNotice(message);
+          }}
+          reload={reload}
+          editImages={
+            canWrite
+              ? () => {
+                  setDialog(undefined);
+                  setOriginal(product);
+                }
+              : undefined
+          }
+        />
       )}
       {notice && <Alert color="green">{notice}</Alert>}
       <Group>
@@ -118,6 +154,18 @@ function ProductDetail({ id }: { id: string }) {
           {archived && '（不可恢復）'}
         </Text>
       </Group>
+      {canPublish && (
+        <Group>
+          {product.status === 'ACTIVE' ? (
+            <Button onClick={() => open({ kind: 'unpublish' })}>下架</Button>
+          ) : (
+            <Button onClick={() => open({ kind: 'publish' })}>上架</Button>
+          )}
+          <Button variant="outline" color="red" onClick={() => open({ kind: 'archive' })}>
+            封存
+          </Button>
+        </Group>
+      )}
       {archived && <Alert>已封存的商品只能更改分類。</Alert>}
       {['DRAFT', 'INACTIVE'].includes(product.status) && (!saleable || !primary) && (
         <Alert>
@@ -126,8 +174,15 @@ function ProductDetail({ id }: { id: string }) {
       )}
       <Group justify="space-between">
         <Title order={3}>基本資料</Title>
-        {known && staff.status === 'ready' && staff.can(...pages.productCreate.permissions) && (
-          <Button onClick={() => setOriginal(product)}>{archived ? '更改分類' : '編輯'}</Button>
+        {known && write && (
+          <Button
+            onClick={() => {
+              setWarning(undefined);
+              setOriginal(product);
+            }}
+          >
+            {archived ? '更改分類' : '編輯'}
+          </Button>
         )}
       </Group>
       <Text>品牌：{product.brand || '—'}</Text>
@@ -152,6 +207,14 @@ function ProductDetail({ id }: { id: string }) {
         {product.listedAt ? new Date(product.listedAt).toLocaleString('zh-TW') : '—'}
       </Group>
       <Title order={3}>規格（{product.skus.length} / 100）</Title>
+      {canWrite &&
+        (addBlocked(product) ? (
+          <Text>{addBlocked(product)}</Text>
+        ) : (
+          <Button w="fit-content" onClick={() => open({ kind: 'add' })}>
+            新增規格
+          </Button>
+        ))}
       {!product.skus.length ? (
         <Text>還沒有規格。至少要有一個可售規格才能上架。</Text>
       ) : (
@@ -159,9 +222,11 @@ function ProductDetail({ id }: { id: string }) {
           <Table>
             <Table.Thead>
               <Table.Tr>
-                {['貨號', '規格', '售價', '狀態'].map((label) => (
-                  <Table.Th key={label}>{label}</Table.Th>
-                ))}
+                {['貨號', '規格', '售價', '狀態', ...(canWrite || canPublish ? ['操作'] : [])].map(
+                  (label) => (
+                    <Table.Th key={label}>{label}</Table.Th>
+                  ),
+                )}
               </Table.Tr>
             </Table.Thead>
             <Table.Tbody>
@@ -178,10 +243,50 @@ function ProductDetail({ id }: { id: string }) {
                       {s.specName}
                     </Group>
                   </Table.Td>
-                  <Table.Td>NT${(s.priceMinor / 100).toLocaleString('zh-TW')}</Table.Td>
+                  <Table.Td>{money(s.priceMinor)}</Table.Td>
                   <Table.Td>
                     {s.status === 'ACTIVE' ? '可售' : s.status === 'INACTIVE' ? '停售' : s.status}
                   </Table.Td>
+                  {(canWrite || canPublish) && (
+                    <Table.Td>
+                      {knownSku(s) && (
+                        <Group gap="xs">
+                          {canWrite && (
+                            <>
+                              <Button
+                                size="xs"
+                                variant="light"
+                                onClick={() => open({ kind: 'edit', sku: s })}
+                              >
+                                編輯規格
+                              </Button>
+                              <Button
+                                size="xs"
+                                variant="light"
+                                onClick={() => open({ kind: 'price', sku: s })}
+                              >
+                                改價
+                              </Button>
+                            </>
+                          )}
+                          {canPublish && (
+                            <Button
+                              size="xs"
+                              variant="outline"
+                              onClick={() =>
+                                open({
+                                  kind: s.status === 'ACTIVE' ? 'deactivate' : 'activate',
+                                  sku: s,
+                                })
+                              }
+                            >
+                              {s.status === 'ACTIVE' ? '停售' : '恢復可售'}
+                            </Button>
+                          )}
+                        </Group>
+                      )}
+                    </Table.Td>
+                  )}
                 </Table.Tr>
               ))}
             </Table.Tbody>

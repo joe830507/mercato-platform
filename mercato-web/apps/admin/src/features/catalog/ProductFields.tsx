@@ -178,7 +178,11 @@ export function SpecFields({
   change,
   errors,
   title,
+  single,
+  fixedNames,
 }: {
+  single?: 'add' | 'edit';
+  fixedNames?: boolean;
   specs: Specs;
   change: (specs: Specs) => void;
   errors: Errors;
@@ -187,52 +191,56 @@ export function SpecFields({
   const { names, rows } = specs;
   return (
     <Stack>
-      <Title order={4}>規格（最多 100 個）</Title>
-      <Group align="end">
-        {names.map((name, i) => (
-          <Group key={i} gap="xs" align="end">
-            <TextInput
-              label={'屬性名稱 ' + (i + 1)}
-              name={'name' + i}
-              value={name}
-              error={errors['name' + i]}
-              onChange={(e) =>
-                change({
-                  ...specs,
-                  names: replace(names, i, e.currentTarget.value),
-                })
-              }
-            />
-            <Button
-              variant="subtle"
-              disabled={names.length === 1 && rows.length > 1}
-              onClick={() =>
-                change({
-                  names: remove(names, i),
-                  rows: rows.map((row) => ({
-                    ...row,
-                    values: remove(row.values, i),
-                  })),
-                })
-              }
-            >
-              移除屬性
-            </Button>
-          </Group>
-        ))}
-        <Button
-          variant="light"
-          disabled={names.length >= 5}
-          onClick={() =>
-            change({
-              names: [...names, ''],
-              rows: rows.map((row) => ({ ...row, values: [...row.values, ''] })),
-            })
-          }
-        >
-          新增屬性
-        </Button>
-      </Group>
+      {!single && <Title order={4}>規格（最多 100 個）</Title>}
+      {fixedNames ? (
+        <Text>要改變屬性種類，請另建商品。</Text>
+      ) : (
+        <Group align="end">
+          {names.map((name, i) => (
+            <Group key={i} gap="xs" align="end">
+              <TextInput
+                label={'屬性名稱 ' + (i + 1)}
+                name={'name' + i}
+                value={name}
+                error={errors['name' + i]}
+                onChange={(e) =>
+                  change({
+                    ...specs,
+                    names: replace(names, i, e.currentTarget.value),
+                  })
+                }
+              />
+              <Button
+                variant="subtle"
+                disabled={names.length === 1 && rows.length > 1}
+                onClick={() =>
+                  change({
+                    names: remove(names, i),
+                    rows: rows.map((row) => ({
+                      ...row,
+                      values: remove(row.values, i),
+                    })),
+                  })
+                }
+              >
+                移除屬性
+              </Button>
+            </Group>
+          ))}
+          <Button
+            variant="light"
+            disabled={names.length >= 5}
+            onClick={() =>
+              change({
+                names: [...names, ''],
+                rows: rows.map((row) => ({ ...row, values: [...row.values, ''] })),
+              })
+            }
+          >
+            新增屬性
+          </Button>
+        </Group>
+      )}
       {names.length > 0 && !rows.length && (
         <Text c="dimmed" size="sm">
           沒有規格時不會儲存屬性名稱。請先新增規格或移除屬性。
@@ -276,17 +284,19 @@ export function SpecFields({
                   />
                 );
               })}
-              <TextInput
-                flex={1}
-                miw={130}
-                label="售價（元）"
-                withAsterisk
-                inputMode="numeric"
-                name={key + '.priceMinor'}
-                value={row.price}
-                error={errors[key + '.priceMinor']}
-                onChange={(e) => update({ price: e.currentTarget.value })}
-              />
+              {single !== 'edit' && (
+                <TextInput
+                  flex={1}
+                  miw={130}
+                  label="售價（元）"
+                  withAsterisk
+                  inputMode="numeric"
+                  name={key + '.priceMinor'}
+                  value={row.price}
+                  error={errors[key + '.priceMinor']}
+                  onChange={(e) => update({ price: e.currentTarget.value })}
+                />
+              )}
               <TextInput
                 flex={1}
                 miw={150}
@@ -303,47 +313,53 @@ export function SpecFields({
                   alt={[title, ...row.values].join(' / ')}
                 />
               )}
-              <Checkbox
-                label="可售"
-                checked={row.status === 'ACTIVE'}
-                onChange={(e) =>
-                  update({
-                    status: e.currentTarget.checked ? 'ACTIVE' : 'INACTIVE',
-                  })
-                }
-              />
-              <Button
-                variant="subtle"
-                color="red"
-                onClick={() => change({ ...specs, rows: remove(rows, i) })}
-              >
-                移除
-              </Button>
+              {single !== 'edit' && (
+                <Checkbox
+                  label={single ? '立即可售' : '可售'}
+                  checked={row.status === 'ACTIVE'}
+                  onChange={(e) =>
+                    update({
+                      status: e.currentTarget.checked ? 'ACTIVE' : 'INACTIVE',
+                    })
+                  }
+                />
+              )}
+              {!single && (
+                <Button
+                  variant="subtle"
+                  color="red"
+                  onClick={() => change({ ...specs, rows: remove(rows, i) })}
+                >
+                  移除
+                </Button>
+              )}
             </Group>
           </Stack>
         );
       })}
-      <Button
-        variant="light"
-        disabled={rows.length >= 100 || (!names.length && !!rows.length)}
-        onClick={() =>
-          change({
-            ...specs,
-            rows: [
-              ...rows,
-              {
-                skuCode: '',
-                price: '',
-                imageUrl: '',
-                status: 'ACTIVE',
-                values: names.map(() => ''),
-              },
-            ],
-          })
-        }
-      >
-        新增規格
-      </Button>
+      {!single && (
+        <Button
+          variant="light"
+          disabled={rows.length >= 100 || (!names.length && !!rows.length)}
+          onClick={() =>
+            change({
+              ...specs,
+              rows: [
+                ...rows,
+                {
+                  skuCode: '',
+                  price: '',
+                  imageUrl: '',
+                  status: 'ACTIVE',
+                  values: names.map(() => ''),
+                },
+              ],
+            })
+          }
+        >
+          新增規格
+        </Button>
+      )}
     </Stack>
   );
 }
