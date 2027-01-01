@@ -43,6 +43,9 @@ spring:
 mercato:
   flyway:
     enabled: true
+  inventory:
+    # Most pieces of one SKU that a checkout may reserve
+    max-quantity-per-line: 99
   outbox:
     schema: mercato_outbox
     max-auto-retries: 5

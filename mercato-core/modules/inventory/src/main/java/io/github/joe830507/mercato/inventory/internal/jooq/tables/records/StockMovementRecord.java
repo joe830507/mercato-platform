@@ -160,6 +160,92 @@ public class StockMovementRecord extends UpdatableRecordImpl<StockMovementRecord
         return (Instant) get(9);
     }
 
+    /**
+     * Setter for
+     * <code>mercato_inventory.stock_movement.available_before</code>.
+     */
+    public void setAvailableBefore(Integer value) {
+        set(10, value);
+    }
+
+    /**
+     * Getter for
+     * <code>mercato_inventory.stock_movement.available_before</code>.
+     */
+    public Integer getAvailableBefore() {
+        return (Integer) get(10);
+    }
+
+    /**
+     * Setter for <code>mercato_inventory.stock_movement.available_after</code>.
+     */
+    public void setAvailableAfter(Integer value) {
+        set(11, value);
+    }
+
+    /**
+     * Getter for <code>mercato_inventory.stock_movement.available_after</code>.
+     */
+    public Integer getAvailableAfter() {
+        return (Integer) get(11);
+    }
+
+    /**
+     * Setter for <code>mercato_inventory.stock_movement.reserved_before</code>.
+     */
+    public void setReservedBefore(Integer value) {
+        set(12, value);
+    }
+
+    /**
+     * Getter for <code>mercato_inventory.stock_movement.reserved_before</code>.
+     */
+    public Integer getReservedBefore() {
+        return (Integer) get(12);
+    }
+
+    /**
+     * Setter for <code>mercato_inventory.stock_movement.reserved_after</code>.
+     */
+    public void setReservedAfter(Integer value) {
+        set(13, value);
+    }
+
+    /**
+     * Getter for <code>mercato_inventory.stock_movement.reserved_after</code>.
+     */
+    public Integer getReservedAfter() {
+        return (Integer) get(13);
+    }
+
+    /**
+     * Setter for <code>mercato_inventory.stock_movement.actor_id</code>.
+     */
+    public void setActorId(String value) {
+        set(14, value);
+    }
+
+    /**
+     * Getter for <code>mercato_inventory.stock_movement.actor_id</code>.
+     */
+    public String getActorId() {
+        return (String) get(14);
+    }
+
+    /**
+     * Setter for <code>mercato_inventory.stock_movement.correlation_id</code>.
+     */
+    public void setCorrelationId(String value) {
+        set(15, value);
+    }
+
+    /**
+     * Getter for <code>mercato_inventory.stock_movement.correlation_id</code>.
+     */
+    public String getCorrelationId() {
+        return (String) get(15);
+    }
+
     // -------------------------------------------------------------------------
     // Primary key information
     // -------------------------------------------------------------------------
@@ -183,7 +269,7 @@ public class StockMovementRecord extends UpdatableRecordImpl<StockMovementRecord
     /**
      * Create a detached, initialised StockMovementRecord
      */
-    public StockMovementRecord(Long movementId, String skuId, String sellerId, String movementType, String checkoutId, String adjustmentId, Integer availableDelta, Integer reservedDelta, String reason, Instant occurredAt) {
+    public StockMovementRecord(Long movementId, String skuId, String sellerId, String movementType, String checkoutId, String adjustmentId, Integer availableDelta, Integer reservedDelta, String reason, Instant occurredAt, Integer availableBefore, Integer availableAfter, Integer reservedBefore, Integer reservedAfter, String actorId, String correlationId) {
         super(StockMovement.STOCK_MOVEMENT);
 
         setMovementId(movementId);
@@ -196,6 +282,12 @@ public class StockMovementRecord extends UpdatableRecordImpl<StockMovementRecord
         setReservedDelta(reservedDelta);
         setReason(reason);
         setOccurredAt(occurredAt);
+        setAvailableBefore(availableBefore);
+        setAvailableAfter(availableAfter);
+        setReservedBefore(reservedBefore);
+        setReservedAfter(reservedAfter);
+        setActorId(actorId);
+        setCorrelationId(correlationId);
         resetTouchedOnNotNull();
     }
 }

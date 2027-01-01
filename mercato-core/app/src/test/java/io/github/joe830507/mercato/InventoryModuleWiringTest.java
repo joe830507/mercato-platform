@@ -16,6 +16,7 @@ import io.github.joe830507.mercato.libs.eventenvelope.UuidV7Generator;
 import io.github.joe830507.mercato.libs.outbox.OutboxWriter;
 import io.github.joe830507.mercato.libs.testsupport.MercatoContainers;
 import io.micrometer.core.instrument.MeterRegistry;
+import java.time.Instant;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.List;
@@ -80,8 +81,8 @@ class InventoryModuleWiringTest {
         ) {
             return args -> {
                 inventory.adjustStock(
-                        new StockAdjustment("adj_startup", "sel_self_operated", "sku_startup", 1, "initial stock"));
-                inventory.reserve("chk_startup", List.of(new ReservationLine("sku_startup", 1)));
+                        new StockAdjustment("adj_startup", "sel_self_operated", "sku_startup", 1, "initial stock", "acc_staff", "test"));
+                inventory.reserve("chk_startup", Instant.now().plusSeconds(900), List.of(new ReservationLine("sku_startup", 1)));
                 new TransactionTemplate(transactionManager).executeWithoutResult(tx -> outbox.write(
                         InventoryCommandType.TOPIC,
                         EventEnvelope.<InventoryCommand>builder()
@@ -115,12 +116,12 @@ class InventoryModuleWiringTest {
 
     @Test
     void refusedReservationDoesNotPoisonTheCallersTransaction() {
-        inventory.adjustStock(new StockAdjustment("adj_1", "sel_self_operated", "sku_1", 1, "initial stock"));
+        inventory.adjustStock(new StockAdjustment("adj_1", "sel_self_operated", "sku_1", 1, "initial stock", "acc_staff", "test"));
 
         new TransactionTemplate(transactionManager).executeWithoutResult(tx -> {
-            assertThat(inventory.reserve("chk_1", List.of(new ReservationLine("sku_1", 2))).outcome())
+            assertThat(inventory.reserve("chk_1", Instant.now().plusSeconds(900), List.of(new ReservationLine("sku_1", 2))).outcome())
                     .isEqualTo(ReserveResult.Outcome.OUT_OF_STOCK);
-            assertThat(inventory.reserve("chk_2", List.of(new ReservationLine("sku_1", 1))).outcome())
+            assertThat(inventory.reserve("chk_2", Instant.now().plusSeconds(900), List.of(new ReservationLine("sku_1", 1))).outcome())
                     .isEqualTo(ReserveResult.Outcome.RESERVED);
         });
 

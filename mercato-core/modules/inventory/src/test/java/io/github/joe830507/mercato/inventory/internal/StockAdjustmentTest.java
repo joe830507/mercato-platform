@@ -13,7 +13,7 @@ class StockAdjustmentTest extends InventoryTestBase {
     @Test
     void duplicatedAdjustmentAppliesOnce() throws Exception {
         String sku = newId("sku");
-        StockAdjustment adjustment = new StockAdjustment(newId("adj"), SELLER, sku, 7, "initial stock");
+        StockAdjustment adjustment = new StockAdjustment(newId("adj"), SELLER, sku, 7, "initial stock", ACTOR, "test");
 
         List<AdjustmentOutcome> outcomes =
                 runTogether(Collections.nCopies(20, () -> inventory.adjustStock(adjustment)));
@@ -46,11 +46,11 @@ class StockAdjustmentTest extends InventoryTestBase {
     void reusedIdAndForeignSellerAreRefused() {
         String sku = newId("sku");
         String adjustmentId = newId("adj");
-        inventory.adjustStock(new StockAdjustment(adjustmentId, SELLER, sku, 5, "initial stock"));
+        inventory.adjustStock(new StockAdjustment(adjustmentId, SELLER, sku, 5, "initial stock", ACTOR, "test"));
 
-        assertThat(inventory.adjustStock(new StockAdjustment(adjustmentId, SELLER, sku, 6, "initial stock")))
+        assertThat(inventory.adjustStock(new StockAdjustment(adjustmentId, SELLER, sku, 6, "initial stock", ACTOR, "test")))
                 .isEqualTo(AdjustmentOutcome.ID_REUSED);
-        assertThat(inventory.adjustStock(new StockAdjustment(newId("adj"), "sel_other", sku, 1, "theft")))
+        assertThat(inventory.adjustStock(new StockAdjustment(newId("adj"), "sel_other", sku, 1, "stolen goods", ACTOR, "test")))
                 .isEqualTo(AdjustmentOutcome.SELLER_MISMATCH);
         assertStock(sku, 5, 0);
     }

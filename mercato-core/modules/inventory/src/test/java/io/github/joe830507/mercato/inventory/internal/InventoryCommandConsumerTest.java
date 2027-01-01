@@ -138,7 +138,7 @@ class InventoryCommandConsumerTest extends InventoryTestBase {
 
         assertPublishedAfterPoll(send(RELEASE, checkoutId));
 
-        assertThat(inventory.reserve(checkoutId, List.of(line(sku, 1))).outcome())
+        assertThat(inventory.reserve(checkoutId, DEADLINE, List.of(line(sku, 1))).outcome())
                 .isEqualTo(ReserveResult.Outcome.CHECKOUT_CLOSED);
         assertStock(sku, 5, 0);
     }
@@ -292,6 +292,42 @@ class InventoryCommandConsumerTest extends InventoryTestBase {
         assertPublishedAfterPoll(send(CANCEL_RESTOCK, checkoutId));
         assertState(checkoutId, ReservationStatus.CANCELLED_RESTOCKED, sku, 5, 0);
         assertThat(rejections()).isEqualTo(1);
+    }
+
+    @Test
+    void restockOverTheLimitFailsAtOnceAndSucceedsWhenReplayedLater() {
+        consumer.subscribe();
+        String sku = newSku("a", 5);
+        String checkoutId = reserved(line(sku, 5));
+        inventory.commit(checkoutId);
+        fill(sku, 9_999_998);
+
+        OutboxEvent event = send(CANCEL_RESTOCK, checkoutId);
+        relay.pollOnce();
+
+        assertFailed(event, "stock limit");
+        assertState(checkoutId, ReservationStatus.COMMITTED, sku, 9_999_998, 0);
+
+        adjust(sku, -10);
+        publisher.publish(event);
+        assertState(checkoutId, ReservationStatus.CANCELLED_RESTOCKED, sku, 9_999_993, 0);
+    }
+
+    @Test
+    void ledgerCarriesTheCorrelationIdOfTheCommand() {
+        consumer.subscribe();
+        String sku = newSku("a", 5);
+        String checkoutId = reserved(line(sku, 2));
+
+        assertPublishedAfterPoll(write(envelope(COMMIT, checkoutId).correlationId("req_from_order").build()));
+
+        assertThat(JDBC.sql("""
+                        SELECT correlation_id FROM mercato_inventory.stock_movement
+                         WHERE checkout_id = ? AND movement_type = 'COMMIT'
+                        """)
+                .param(checkoutId)
+                .query(String.class)
+                .single()).isEqualTo("req_from_order");
     }
 
     @Test

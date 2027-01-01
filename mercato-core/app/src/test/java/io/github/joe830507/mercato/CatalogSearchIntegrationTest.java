@@ -548,7 +548,7 @@ class CatalogSearchIntegrationTest {
     }
 
     private void stock(String skuId, int delta) {
-        inventory.adjustStock(new StockAdjustment("adj_" + UUID.randomUUID(), "sel_self_operated", skuId, delta, "test"));
+        inventory.adjustStock(new StockAdjustment("adj_" + UUID.randomUUID(), "sel_self_operated", skuId, delta, "test stock", "acc_staff", "test"));
     }
 
     private String newProduct(String title) {

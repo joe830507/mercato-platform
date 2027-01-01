@@ -102,12 +102,43 @@ public class StockMovement extends TableImpl<StockMovementRecord> {
     /**
      * The column <code>mercato_inventory.stock_movement.reason</code>.
      */
-    public final TableField<StockMovementRecord, String> REASON = createField(DSL.name("reason"), SQLDataType.VARCHAR(256), this, "");
+    public final TableField<StockMovementRecord, String> REASON = createField(DSL.name("reason"), SQLDataType.VARCHAR(500), this, "");
 
     /**
      * The column <code>mercato_inventory.stock_movement.occurred_at</code>.
      */
     public final TableField<StockMovementRecord, Instant> OCCURRED_AT = createField(DSL.name("occurred_at"), SQLDataType.INSTANT.nullable(false), this, "");
+
+    /**
+     * The column
+     * <code>mercato_inventory.stock_movement.available_before</code>.
+     */
+    public final TableField<StockMovementRecord, Integer> AVAILABLE_BEFORE = createField(DSL.name("available_before"), SQLDataType.INTEGER.nullable(false), this, "");
+
+    /**
+     * The column <code>mercato_inventory.stock_movement.available_after</code>.
+     */
+    public final TableField<StockMovementRecord, Integer> AVAILABLE_AFTER = createField(DSL.name("available_after"), SQLDataType.INTEGER.nullable(false), this, "");
+
+    /**
+     * The column <code>mercato_inventory.stock_movement.reserved_before</code>.
+     */
+    public final TableField<StockMovementRecord, Integer> RESERVED_BEFORE = createField(DSL.name("reserved_before"), SQLDataType.INTEGER.nullable(false), this, "");
+
+    /**
+     * The column <code>mercato_inventory.stock_movement.reserved_after</code>.
+     */
+    public final TableField<StockMovementRecord, Integer> RESERVED_AFTER = createField(DSL.name("reserved_after"), SQLDataType.INTEGER.nullable(false), this, "");
+
+    /**
+     * The column <code>mercato_inventory.stock_movement.actor_id</code>.
+     */
+    public final TableField<StockMovementRecord, String> ACTOR_ID = createField(DSL.name("actor_id"), SQLDataType.VARCHAR(128).nullable(false), this, "");
+
+    /**
+     * The column <code>mercato_inventory.stock_movement.correlation_id</code>.
+     */
+    public final TableField<StockMovementRecord, String> CORRELATION_ID = createField(DSL.name("correlation_id"), SQLDataType.VARCHAR(128), this, "");
 
     private StockMovement(Name alias, Table<StockMovementRecord> aliased) {
         this(alias, aliased, (Field<?>[]) null, null);
@@ -173,6 +204,8 @@ public class StockMovement extends TableImpl<StockMovementRecord> {
     @Override
     public List<Check<StockMovementRecord>> getChecks() {
         return Arrays.asList(
+            Internal.createCheck(this, DSL.name("chk_stock_movement_balance"), "(((((available_before)::bigint + available_delta) = available_after) AND (((reserved_before)::bigint + reserved_delta) = reserved_after)))", true),
+            Internal.createCheck(this, DSL.name("chk_stock_movement_reason"), "((((movement_type)::text <> 'ADJUST'::text) OR (reason IS NOT NULL)))", true),
             Internal.createCheck(this, DSL.name("chk_stock_movement_reference"), "(((((movement_type)::text = 'ADJUST'::text) AND (adjustment_id IS NOT NULL) AND (checkout_id IS NULL)) OR (((movement_type)::text <> 'ADJUST'::text) AND (checkout_id IS NOT NULL) AND (adjustment_id IS NULL))))", true),
             Internal.createCheck(this, DSL.name("chk_stock_movement_type"), "(((movement_type)::text = ANY ((ARRAY['ADJUST'::character varying, 'RESERVE'::character varying, 'COMMIT'::character varying, 'RELEASE'::character varying, 'REACQUIRE'::character varying, 'CANCEL_RESTOCK'::character varying])::text[])))", true)
         );

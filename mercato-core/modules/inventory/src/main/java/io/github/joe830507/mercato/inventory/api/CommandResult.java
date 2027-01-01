@@ -16,6 +16,8 @@ public record CommandResult(Outcome outcome, ReservationStatus status) {
         REJECTED,
         /** Released stock has since been sold, so it could not be taken again. */
         OUT_OF_STOCK,
+        /** Returning the sold stock would take a SKU's total over the limit; nothing changed. */
+        STOCK_LIMIT_EXCEEDED,
         /** This checkout never reserved anything. */
         NOT_FOUND
     }

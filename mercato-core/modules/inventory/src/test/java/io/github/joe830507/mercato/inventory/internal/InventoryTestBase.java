@@ -27,6 +27,7 @@ import org.jooq.SQLDialect;
 import org.jooq.impl.DSL;
 import org.junit.jupiter.api.AfterEach;
 import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.jdbc.datasource.TransactionAwareDataSourceProxy;
 import org.springframework.jdbc.support.JdbcTransactionManager;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
@@ -38,6 +39,8 @@ abstract class InventoryTestBase {
 
     static final Instant NOW = Instant.parse("2026-01-02T03:04:05.123456Z");
     static final String SELLER = "sel_self_operated";
+    static final String ACTOR = "acc_staff";
+    static final Instant DEADLINE = NOW.plusSeconds(900);
 
     // One container for all test classes; Testcontainers removes it when the JVM exits.
     private static final PostgreSQLContainer POSTGRES = MercatoContainers.newPostgresContainer();
@@ -61,7 +64,13 @@ abstract class InventoryTestBase {
     static final JdbcClient JDBC = JdbcClient.create(DATA_SOURCE);
 
     final InventoryService inventory = new InventoryService(
-            new InventoryRepository(JDBC, DSL.using(DATA_SOURCE, SQLDialect.POSTGRES)), TRANSACTIONS, Clock.fixed(NOW, ZoneOffset.UTC));
+            repository(), TRANSACTIONS, Clock.fixed(NOW, ZoneOffset.UTC), 99);
+
+    /** jOOQ must join the Spring transaction, as it does in the application. */
+    static InventoryRepository repository() {
+        return new InventoryRepository(
+                JDBC, DSL.using(new TransactionAwareDataSourceProxy(DATA_SOURCE), SQLDialect.POSTGRES));
+    }
 
     @AfterEach
     void invariantsHold() {
@@ -95,6 +104,20 @@ abstract class InventoryTestBase {
                 .list())
                 .as("SKUs violating I1 (non-negative), I2 (reserved = HELD), I3 (conservation) or the ledger")
                 .isEmpty();
+        assertThat(JDBC.sql("""
+                        SELECT sku_id
+                          FROM (SELECT sku_id, available_before, reserved_before,
+                                       LAG(available_after, 1, 0) OVER w AS previous_available,
+                                       LAG(reserved_after, 1, 0) OVER w AS previous_reserved
+                                  FROM mercato_inventory.stock_movement
+                                WINDOW w AS (PARTITION BY sku_id ORDER BY movement_id)) m
+                         WHERE available_before <> previous_available
+                            OR reserved_before <> previous_reserved
+                        """)
+                .query(String.class)
+                .list())
+                .as("SKUs whose ledger quantities do not continue from the previous movement")
+                .isEmpty();
     }
 
     static String newId(String prefix) {
@@ -109,7 +132,17 @@ abstract class InventoryTestBase {
     }
 
     AdjustmentOutcome adjust(String skuId, int delta) {
-        return inventory.adjustStock(new StockAdjustment(newId("adj"), SELLER, skuId, delta, "test"));
+        return inventory.adjustStock(new StockAdjustment(newId("adj"), SELLER, skuId, delta, "test stock", ACTOR, "test"));
+    }
+
+    /** Adds to the available stock until it reaches {@code available}. */
+    void fill(String skuId, int available) {
+        int missing = available - inventory.findStock(skuId).orElseThrow().availableQty();
+        while (missing > 0) {
+            int delta = Math.min(missing, StockAdjustment.MAX_QUANTITY_DELTA);
+            assertThat(adjust(skuId, delta)).isEqualTo(AdjustmentOutcome.APPLIED);
+            missing -= delta;
+        }
     }
 
     static ReservationLine line(String skuId, int quantity) {
@@ -118,7 +151,7 @@ abstract class InventoryTestBase {
 
     String reserved(ReservationLine... lines) {
         String checkoutId = newId("chk");
-        assertThat(inventory.reserve(checkoutId, List.of(lines)).outcome())
+        assertThat(inventory.reserve(checkoutId, DEADLINE, List.of(lines)).outcome())
                 .isEqualTo(ReserveResult.Outcome.RESERVED);
         return checkoutId;
     }

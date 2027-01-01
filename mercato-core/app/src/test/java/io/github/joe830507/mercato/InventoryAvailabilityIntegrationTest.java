@@ -6,6 +6,7 @@ import io.github.joe830507.mercato.inventory.api.InventoryModuleApi;
 import io.github.joe830507.mercato.inventory.api.ReservationLine;
 import io.github.joe830507.mercato.inventory.api.StockAdjustment;
 import io.github.joe830507.mercato.libs.testsupport.MercatoContainers;
+import java.time.Instant;
 import java.io.IOException;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -72,7 +73,7 @@ class InventoryAvailabilityIntegrationTest {
     void anonymousCallerLearnsOnlyWhetherEachSkuIsInStock() throws Exception {
         String inStock = newSku(7);
         String allReserved = newSku(3);
-        inventory.reserve("chk_" + UUID.randomUUID(), List.of(new ReservationLine(allReserved, 3)));
+        inventory.reserve("chk_" + UUID.randomUUID(), Instant.now().plusSeconds(900), List.of(new ReservationLine(allReserved, 3)));
         String unknown = "sku_unknown";
 
         HttpResponse<String> response =
@@ -151,7 +152,7 @@ class InventoryAvailabilityIntegrationTest {
     private String newSku(int quantity) {
         String skuId = "sku_" + UUID.randomUUID();
         inventory.adjustStock(new StockAdjustment(
-                "adj_" + UUID.randomUUID(), "sel_self_operated", skuId, quantity, "test"));
+                "adj_" + UUID.randomUUID(), "sel_self_operated", skuId, quantity, "test stock", "acc_staff", "test"));
         return skuId;
     }
 }

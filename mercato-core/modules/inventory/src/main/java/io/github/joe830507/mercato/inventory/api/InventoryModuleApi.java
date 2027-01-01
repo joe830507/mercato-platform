@@ -1,5 +1,6 @@
 package io.github.joe830507.mercato.inventory.api;
 
+import java.time.Instant;
 import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
@@ -23,9 +24,12 @@ public interface InventoryModuleApi {
      * {@link ReserveResult.Outcome#OUT_OF_STOCK} the result lists every short SKU, and nothing is
      * recorded, so the same checkout may try again.
      *
-     * @throws IllegalArgumentException if {@code lines} is empty or repeats a SKU
+     * @param paymentDeadlineAt when payment is due; only monitoring uses it, inventory never releases
+     *     because of it, and a repeated call keeps the first value
+     * @throws IllegalArgumentException if the deadline is missing, or {@code lines} is empty, repeats
+     *     a SKU or asks for more of one than allowed (99 unless configured otherwise)
      */
-    ReserveResult reserve(String checkoutId, List<ReservationLine> lines);
+    ReserveResult reserve(String checkoutId, Instant paymentDeadlineAt, List<ReservationLine> lines);
 
     /** Payment succeeded while stock was still held: {@code HELD -> COMMITTED}. */
     CommandResult commit(String checkoutId);
@@ -49,7 +53,10 @@ public interface InventoryModuleApi {
      */
     CommandResult reacquire(String checkoutId);
 
-    /** Adds or removes available stock, creating the SKU on its first adjustment. */
+    /**
+     * Adds or removes available stock, creating the SKU on its first adjustment. For tests and sample
+     * data only: it checks no permission and writes no audit log.
+     */
     AdjustmentOutcome adjustStock(StockAdjustment adjustment);
 
     Optional<StockLevel> findStock(String skuId);
