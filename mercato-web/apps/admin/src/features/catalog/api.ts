@@ -147,3 +147,81 @@ export async function updateProduct(
     }),
   );
 }
+
+export type Sku = Detail['skus'][number];
+export type ProductAction =
+  | { kind: 'publish' | 'unpublish' | 'archive' | 'add'; sku?: never }
+  | { kind: 'activate' | 'deactivate' | 'edit' | 'price'; sku: Sku };
+
+export async function saveAction(
+  api: ApiClient,
+  product: Detail,
+  action: ProductAction,
+  input: NewSku,
+  reason: string,
+) {
+  const { productId, version: expectedVersion } = product;
+  const signal = AbortSignal.timeout(30000);
+  const params = { path: { productId } };
+  const path = `${productPath}/skus` as const;
+  switch (action.kind) {
+    case 'publish':
+      return unwrap(
+        await api.POST(`${productPath}/publish`, {
+          params,
+          signal,
+          body: { expectedVersion },
+        }),
+      );
+    case 'archive':
+    case 'unpublish':
+      return unwrap(
+        await api.POST(`${productPath}/${action.kind}`, {
+          params,
+          signal,
+          body: { expectedVersion, reason },
+        }),
+      );
+    case 'add':
+      return unwrap(await api.POST(path, { params, signal, body: { ...input, expectedVersion } }));
+  }
+  const skuParams = { path: { productId, skuId: action.sku.skuId } };
+  const skuPath = `${productPath}/skus/{skuId}` as const;
+  switch (action.kind) {
+    case 'activate':
+    case 'deactivate':
+      return unwrap(
+        await api.POST(`${skuPath}/${action.kind}`, {
+          params: skuParams,
+          signal,
+          body: { expectedVersion },
+        }),
+      );
+    case 'price':
+      return unwrap(
+        await api.POST(`${skuPath}/price`, {
+          params: skuParams,
+          signal,
+          body: {
+            expectedVersion,
+            priceMinor: input.priceMinor,
+            currency: 'TWD',
+            ...(reason && { reason }),
+          },
+        }),
+      );
+    case 'edit':
+      return unwrap(
+        await api.PUT(skuPath, {
+          params: skuParams,
+          signal,
+          body: {
+            expectedVersion,
+            skuCode: input.skuCode,
+            attributes: input.attributes,
+            imageUrl: input.imageUrl ?? null,
+          },
+        }),
+      );
+  }
+}

@@ -47,3 +47,5 @@ export const pages = {
   string,
   { path: string; title: string; nav: boolean; permissions: string[] }
 >;
+
+export const productPublishPermission = 'catalog:product:publish';

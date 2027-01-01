@@ -79,6 +79,13 @@ export function validate(data: Basics, { names, rows }: Specs, original?: Detail
   data.images.forEach(({ url }, i) => {
     if (!validUrl(url)) errors['images[' + i + '].url'] = invalidImage;
   });
+  return { ...errors, ...validateSpecs({ names, rows }) };
+}
+export function validPrice(value: string) {
+  return /^\d+$/.test(value) && Number(value) >= 1 && Number(value) <= 100000000;
+}
+export function validateSpecs({ names, rows }: Specs) {
+  const errors: Errors = {};
   const keys = names.map((n) => n.trim());
   keys.forEach((name, i) => {
     if (!name || lengthOf(name) > 30) errors['name' + i] = '屬性名稱須為 1 至 30 字。';
@@ -93,7 +100,7 @@ export function validate(data: Basics, { names, rows }: Specs, original?: Detail
       errors[key + '.skuCode'] = '貨號只能使用英文、數字、點、底線與連字號，限 1 至 64 字。';
     else if (codes.has(code.toLowerCase())) errors[key + '.skuCode'] = '貨號重複。';
     codes.add(code.toLowerCase());
-    if (!/^\d+$/.test(row.price) || Number(row.price) < 1 || Number(row.price) > 100000000)
+    if (!validPrice(row.price))
       errors[key + '.priceMinor'] = '售價須為 1 至 100,000,000 的整數元。';
     if (row.imageUrl.trim() && !validUrl(row.imageUrl)) errors[key + '.imageUrl'] = invalidImage;
     const values = row.values.map((v) => v.trim());
