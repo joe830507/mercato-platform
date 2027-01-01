@@ -1,0 +1,582 @@
+openapi: 3.1.0
+info:
+  title: mercato Inventory API
+  version: 0.1.0
+  summary: 模組三後台庫存、異動流水帳與人工調帳（P0）
+  description: |
+    依據[庫存設計](../design/inventory.md)第六至八、十七節與 [PRD & SRS](../inventory/prd-srs.md)。
+    四支端點皆為 planned。公開可售查詢見 [Catalog & Search API](catalog-search-openapi.yaml)。
+    僅接受通過 MFA 的 mercato-staff 員工 Token。P0 由 OPS_ADMIN、SUPER_ADMIN
+    在 PLATFORM 範圍取得各操作的 x-required-permissions，依權限點授權。
+    所有回應（含錯誤）均禁止快取。庫存查詢不加鎖，數量僅供顯示。
+
+    錯誤依設計第八節優先序回第一個適用的狀態與代碼：
+    400、401、403、404、409（鍵衝突、可售不足、總量超限）、503、500。
+    結帳的 OUT_OF_STOCK、429 RATE_LIMITED 與 422 冪等錯誤不適用於這四支 API。
+servers:
+  - url: https://api.example.com
+tags:
+  - name: AdminInventory
+    description: 單倉庫存管理
+
+paths:
+  /api/v1/admin/inventory/stocks:
+    parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+    get:
+      tags: [AdminInventory]
+      operationId: listAdminStocks
+      summary: 批次查詢庫存
+      description: |
+        先從後台商品清單取得 SKU。依首次出現順序去重，不檢查 SKU 是否存在。
+        無庫存列（含未知 SKU）仍回傳該項，數量皆為 0，updatedAt 為 null。
+      security: [{staffBearer: []}]
+      x-required-permissions: ['inventory:stock:read']
+      x-implementation-status: planned
+      parameters:
+        - name: skuIds
+          in: query
+          required: true
+          description: 以逗號分隔 1 至 100 個 SKU ID。
+          style: form
+          explode: false
+          schema:
+            type: array
+            minItems: 1
+            maxItems: 100
+            items: {$ref: '#/components/schemas/SkuId'}
+          example: [sku_01, sku_02, sku_01]
+      responses:
+        '200':
+          description: 查詢成功
+          headers:
+            Cache-Control: {$ref: '#/components/headers/NoStore'}
+            X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/StockList'}
+              example:
+                items:
+                  - {skuId: sku_01, availableQty: 47, reservedQty: 2, totalQty: 49, updatedAt: '2026-12-30T08:00:00Z'}
+                  - {skuId: sku_02, availableQty: 0, reservedQty: 0, totalQty: 0, updatedAt: null}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
+        '500': {$ref: '#/components/responses/InternalError'}
+
+  /api/v1/admin/inventory/stocks/{skuId}:
+    parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+      - $ref: '#/components/parameters/SkuId'
+    get:
+      tags: [AdminInventory]
+      operationId: getAdminStock
+      summary: 查詢單一 SKU 庫存
+      description: |
+        無庫存列時向 catalog 確認。SKU 存在則數量皆為 0、updatedAt 為 null，否則回 404。
+      security: [{staffBearer: []}]
+      x-required-permissions: ['inventory:stock:read']
+      x-implementation-status: planned
+      responses:
+        '200':
+          description: 查詢成功
+          headers:
+            Cache-Control: {$ref: '#/components/headers/NoStore'}
+            X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Stock'}
+              example:
+                skuId: sku_01
+                availableQty: 47
+                reservedQty: 2
+                totalQty: 49
+                updatedAt: '2026-12-30T08:00:00Z'
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
+        '500': {$ref: '#/components/responses/InternalError'}
+
+  /api/v1/admin/inventory/stocks/{skuId}/movements:
+    parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+      - $ref: '#/components/parameters/SkuId'
+    get:
+      tags: [AdminInventory]
+      operationId: listAdminStockMovements
+      summary: 查詢唯讀異動流水帳
+      description: |
+        依 movementId 數值遞減，下一頁只取小於上一頁末筆 ID 的流水。
+        最新異動請重查第一頁。SKU 存在但無流水回空清單，不存在回 404。
+        流水只可新增，不提供修改或刪除。
+      security: [{staffBearer: []}]
+      x-required-permissions: ['inventory:stock:read']
+      x-implementation-status: planned
+      parameters:
+        - name: size
+          in: query
+          schema: {type: integer, minimum: 1, maximum: 100, default: 20}
+        - name: cursor
+          in: query
+          description: 首頁省略。原樣傳回上頁 nextCursor，內含檢查碼且綁定 SKU，竄改或跨 SKU 使用回 400。
+          schema: {$ref: '#/components/schemas/Cursor'}
+      responses:
+        '200':
+          description: 查詢成功
+          headers:
+            Cache-Control: {$ref: '#/components/headers/NoStore'}
+            X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MovementPage'}
+              example:
+                items:
+                  - movementId: '9007199254740993'
+                    movementType: ADJUST
+                    availableDelta: -3
+                    availableBefore: 50
+                    availableAfter: 47
+                    reservedDelta: 0
+                    reservedBefore: 2
+                    reservedAfter: 2
+                    checkoutId: null
+                    adjustmentId: 019403f0-8a1c-7b2e-9c44-000000000001
+                    reason: 盤點發現三件破損
+                    actorId: staff_01
+                    correlationId: req_01
+                    occurredAt: '2026-12-30T08:00:00Z'
+                nextCursor: null
+                hasMore: false
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
+        '500': {$ref: '#/components/responses/InternalError'}
+
+  /api/v1/admin/inventory/stocks/{skuId}/adjustments:
+    parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+      - $ref: '#/components/parameters/SkuId'
+    post:
+      tags: [AdminInventory]
+      operationId: adjustAdminStock
+      summary: 以相對增減量調整可售庫存
+      description: |
+        正數入庫、負數出庫，預留量不變。不接受 sellerId 或絕對數量。
+        可售不足不部分扣減。加總須避免溢位，超過 10,000,000 回 409，不能回 500。
+        庫存、流水與審計日誌在同一交易提交或回滾。
+
+        全域以 Idempotency-Key 識別調帳。成功後同鍵、同 skuId、delta 與 trim 後的 reason
+        重送回第一次的 200 與相同內容，不重複異動。操作者不參與比對，回原操作者。
+        任何一項不同回 409 IDEMPOTENCY_KEY_CONFLICT。availableAfter 是當時的數量，
+        成功後另查最新庫存。前端對絕對值達 1,000 的調帳應再次確認。
+      security: [{staffBearer: []}]
+      x-required-permissions: ['inventory:stock:adjust']
+      x-implementation-status: planned
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          description: 每次新調帳產生新 UUID，逾時或 503 原樣重試沿用同鍵。缺漏或格式不符回 400。
+          schema: {$ref: '#/components/schemas/AdjustmentId'}
+          example: 019403f0-8a1c-7b2e-9c44-000000000001
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/AdjustmentRequest'}
+            examples:
+              inbound:
+                value: {delta: 50, reason: 新品首批到貨入庫}
+              outbound:
+                value: {delta: -3, reason: 盤點發現三件破損}
+      responses:
+        '200':
+          description: 調帳成功或重送原結果
+          headers:
+            Cache-Control: {$ref: '#/components/headers/NoStore'}
+            X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Adjustment'}
+              example:
+                adjustmentId: 019403f0-8a1c-7b2e-9c44-000000000001
+                movementId: '9007199254740993'
+                skuId: sku_01
+                delta: -3
+                availableBefore: 50
+                availableAfter: 47
+                reservedQty: 2
+                reason: 盤點發現三件破損
+                actorId: staff_01
+                occurredAt: '2026-12-30T08:00:00Z'
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/AdjustmentConflict'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
+        '500': {$ref: '#/components/responses/InternalError'}
+
+components:
+  securitySchemes:
+    staffBearer:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: mercato-staff realm 簽發的 Access Token。
+
+  parameters:
+    CorrelationId:
+      in: header
+      name: X-Correlation-Id
+      description: 選填追蹤 ID，格式不符時改用系統產生的值。實際值見回應標頭。
+      schema: {type: string}
+      example: req_01
+    SkuId:
+      in: path
+      name: skuId
+      required: true
+      schema: {$ref: '#/components/schemas/SkuId'}
+      example: sku_01
+
+  headers:
+    NoStore:
+      required: true
+      schema: {type: string, const: no-store}
+      example: no-store
+    CorrelationId:
+      description: 本次請求的追蹤 ID。
+      schema: {type: string, pattern: '^[A-Za-z0-9._-]{1,128}$'}
+
+  responses:
+    InvalidRequest:
+      description: INVALID_REQUEST 參數、游標、鍵或調帳內容不合規則，修正後再送。
+      headers:
+        Cache-Control: {$ref: '#/components/headers/NoStore'}
+        X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+      content:
+        application/problem+json:
+          schema: {$ref: '#/components/schemas/Problem'}
+          examples:
+            INVALID_REQUEST:
+              value:
+                type: https://mercato.dev/problems/invalid-request
+                title: Bad Request
+                status: 400
+                detail: 參數、游標、鍵或調帳內容不合規則，修正後再送。
+                code: INVALID_REQUEST
+                correlationId: req_02
+                details: {}
+    Unauthenticated:
+      description: UNAUTHENTICATED 未登入或 Token 無效、過期，請重新登入。
+      headers:
+        Cache-Control: {$ref: '#/components/headers/NoStore'}
+        X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+      content:
+        application/problem+json:
+          schema: {$ref: '#/components/schemas/Problem'}
+          examples:
+            UNAUTHENTICATED:
+              value:
+                type: https://mercato.dev/problems/unauthenticated
+                title: Unauthorized
+                status: 401
+                detail: 未登入或 Token 無效、過期，請重新登入。
+                code: UNAUTHENTICATED
+                correlationId: req_02
+                details: {}
+    Forbidden:
+      description: FORBIDDEN 缺少權限點或使用買家 Token。 ACCOUNT_NOT_ACTIVE 員工帳號已停用或停權。
+      headers:
+        Cache-Control: {$ref: '#/components/headers/NoStore'}
+        X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+      content:
+        application/problem+json:
+          schema: {$ref: '#/components/schemas/Problem'}
+          examples:
+            FORBIDDEN:
+              value:
+                type: https://mercato.dev/problems/forbidden
+                title: Forbidden
+                status: 403
+                detail: 缺少權限點或使用買家 Token。
+                code: FORBIDDEN
+                correlationId: req_02
+                details: {}
+            ACCOUNT_NOT_ACTIVE:
+              value:
+                type: https://mercato.dev/problems/account-not-active
+                title: Forbidden
+                status: 403
+                detail: 員工帳號已停用或停權。
+                code: ACCOUNT_NOT_ACTIVE
+                correlationId: req_02
+                details: {}
+    NotFound:
+      description: NOT_FOUND 商品目錄中沒有此 SKU。
+      headers:
+        Cache-Control: {$ref: '#/components/headers/NoStore'}
+        X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+      content:
+        application/problem+json:
+          schema: {$ref: '#/components/schemas/Problem'}
+          examples:
+            NOT_FOUND:
+              value:
+                type: https://mercato.dev/problems/not-found
+                title: Not Found
+                status: 404
+                detail: 商品目錄中沒有此 SKU。
+                code: NOT_FOUND
+                correlationId: req_02
+                details: {}
+    AdjustmentConflict:
+      description: IDEMPOTENCY_KEY_CONFLICT 同鍵已成功用於其他內容，新調帳須換鍵。 INSUFFICIENT_STOCK 扣減後可售量會小於 0。 STOCK_LIMIT_EXCEEDED 調帳後總庫存會超過上限。 後兩種拒絕不占用鍵，原內容可同鍵重試，變更內容須換鍵。
+      headers:
+        Cache-Control: {$ref: '#/components/headers/NoStore'}
+        X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+      content:
+        application/problem+json:
+          schema: {$ref: '#/components/schemas/Conflict'}
+          examples:
+            IDEMPOTENCY_KEY_CONFLICT:
+              value:
+                type: https://mercato.dev/problems/idempotency-key-conflict
+                title: Conflict
+                status: 409
+                detail: 同鍵已成功用於其他內容，新調帳須換鍵。
+                code: IDEMPOTENCY_KEY_CONFLICT
+                correlationId: req_02
+                details: {}
+            INSUFFICIENT_STOCK:
+              value:
+                type: https://mercato.dev/problems/insufficient-stock
+                title: Conflict
+                status: 409
+                detail: 扣減後可售量會小於 0。
+                code: INSUFFICIENT_STOCK
+                correlationId: req_02
+                details: {availableQty: 2}
+            STOCK_LIMIT_EXCEEDED:
+              value:
+                type: https://mercato.dev/problems/stock-limit-exceeded
+                title: Conflict
+                status: 409
+                detail: 調帳後總庫存會超過上限。
+                code: STOCK_LIMIT_EXCEEDED
+                correlationId: req_02
+                details: {totalQty: 9999999, limit: 10000000}
+    ServiceUnavailable:
+      description: SERVICE_UNAVAILABLE 等鎖逾時、資料庫或授權查詢故障，稍後重試，調帳沿用原鍵。
+      headers:
+        Cache-Control: {$ref: '#/components/headers/NoStore'}
+        X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+      content:
+        application/problem+json:
+          schema: {$ref: '#/components/schemas/Problem'}
+          examples:
+            SERVICE_UNAVAILABLE:
+              value:
+                type: https://mercato.dev/problems/service-unavailable
+                title: Service Unavailable
+                status: 503
+                detail: 等鎖逾時、資料庫或授權查詢故障，稍後重試，調帳沿用原鍵。
+                code: SERVICE_UNAVAILABLE
+                correlationId: req_02
+                details: {}
+    InternalError:
+      description: INTERNAL_ERROR 未預期錯誤，含庫存與目錄賣家不一致。查明原因後再處理。
+      headers:
+        Cache-Control: {$ref: '#/components/headers/NoStore'}
+        X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+      content:
+        application/problem+json:
+          schema: {$ref: '#/components/schemas/Problem'}
+          examples:
+            INTERNAL_ERROR:
+              value:
+                type: https://mercato.dev/problems/internal-error
+                title: Internal Server Error
+                status: 500
+                detail: 未預期錯誤，含庫存與目錄賣家不一致。查明原因後再處理。
+                code: INTERNAL_ERROR
+                correlationId: req_02
+                details: {}
+
+  schemas:
+    SkuId:
+      type: string
+      pattern: '^[A-Za-z0-9_-]{1,64}$'
+    Quantity:
+      type: integer
+      minimum: 0
+      maximum: 10000000
+    Stock:
+      type: object
+      required: [skuId, availableQty, reservedQty, totalQty, updatedAt]
+      properties:
+        skuId: {$ref: '#/components/schemas/SkuId'}
+        availableQty: {$ref: '#/components/schemas/Quantity'}
+        reservedQty: {$ref: '#/components/schemas/Quantity'}
+        totalQty:
+          $ref: '#/components/schemas/Quantity'
+          description: availableQty + reservedQty，兩者合計上限 10,000,000。
+        updatedAt:
+          type: [string, 'null']
+          format: date-time
+          description: 最後更新時間（UTC），無庫存列時為 null。
+    StockList:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          minItems: 1
+          maxItems: 100
+          items: {$ref: '#/components/schemas/Stock'}
+
+    Cursor:
+      type: string
+      description: 綁定 SKU 的 Base64url 游標。
+      pattern: '^[A-Za-z0-9_-]+={0,2}$'
+    MovementPage:
+      type: object
+      required: [items, nextCursor, hasMore]
+      properties:
+        items:
+          type: array
+          maxItems: 100
+          items: {$ref: '#/components/schemas/Movement'}
+        nextCursor:
+          description: 有下一頁時傳回游標，末頁為 null。
+          oneOf:
+            - $ref: '#/components/schemas/Cursor'
+            - type: 'null'
+        hasMore: {type: boolean}
+    MovementId:
+      type: string
+      pattern: '^[0-9]+$'
+      description: 十進位字串，避免 JavaScript 整數失真。
+    Movement:
+      type: object
+      description: 可售與預留各自滿足 Before + Delta = After。ADJUST 關聯調帳鍵，其他類型關聯結帳單。
+      required:
+        - movementId
+        - movementType
+        - availableDelta
+        - availableBefore
+        - availableAfter
+        - reservedDelta
+        - reservedBefore
+        - reservedAfter
+        - checkoutId
+        - adjustmentId
+        - reason
+        - actorId
+        - correlationId
+        - occurredAt
+      properties:
+        movementId: {$ref: '#/components/schemas/MovementId'}
+        movementType:
+          type: string
+          enum: [ADJUST, RESERVE, COMMIT, RELEASE, REACQUIRE, CANCEL_RESTOCK]
+          description: 依序為人工調帳、預留、確認扣減、釋放、寬限期重新扣回、取消回補。
+        availableDelta: {type: integer}
+        availableBefore: {$ref: '#/components/schemas/Quantity'}
+        availableAfter: {$ref: '#/components/schemas/Quantity'}
+        reservedDelta: {type: integer}
+        reservedBefore: {$ref: '#/components/schemas/Quantity'}
+        reservedAfter: {$ref: '#/components/schemas/Quantity'}
+        checkoutId: {type: [string, 'null'], description: 人工調帳時為 null。}
+        adjustmentId: {type: [string, 'null'], description: 非調帳時為 null。}
+        reason: {type: [string, 'null'], maxLength: 500, description: 調帳原因必填。}
+        actorId: {type: string, description: 員工帳號 ID，歷史調帳可能為 UNKNOWN，系統異動為 SYSTEM。}
+        correlationId: {type: [string, 'null'], description: 原異動追蹤 ID，歷史資料可為 null。}
+        occurredAt: {type: string, format: date-time, description: 異動時間（UTC）。}
+
+    AdjustmentId:
+      type: string
+      pattern: '^[A-Za-z0-9_-]{1,64}$'
+      description: 原請求的 Idempotency-Key。
+    Delta:
+      type: integer
+      minimum: -100000
+      maximum: 100000
+      not: {const: 0}
+      description: 僅限非零 JSON 整數。小數、字串、零或超出範圍均回 400。
+    Reason:
+      type: string
+      minLength: 5
+      pattern: '^(?![\s\S]*[\u0000-\u001F\u007F-\u009F])\s*\S[\s\S]{3,498}\S\s*$'
+      description: 去除前後空白後須為 5 至 500 個 Unicode 字元，禁止控制字元，不截斷。原因永久保存，請勿填寫個資。
+    AdjustmentRequest:
+      type: object
+      required: [delta, reason]
+      properties:
+        delta: {$ref: '#/components/schemas/Delta'}
+        reason: {$ref: '#/components/schemas/Reason'}
+    Adjustment:
+      type: object
+      required: [adjustmentId, movementId, skuId, delta, availableBefore, availableAfter, reservedQty, reason, actorId, occurredAt]
+      properties:
+        adjustmentId: {$ref: '#/components/schemas/AdjustmentId'}
+        movementId: {$ref: '#/components/schemas/MovementId'}
+        skuId: {$ref: '#/components/schemas/SkuId'}
+        delta: {$ref: '#/components/schemas/Delta'}
+        availableBefore: {$ref: '#/components/schemas/Quantity'}
+        availableAfter:
+          $ref: '#/components/schemas/Quantity'
+          description: availableBefore + delta，與 reservedQty 合計最多 10,000,000。
+        reservedQty: {$ref: '#/components/schemas/Quantity'}
+        reason:
+          $ref: '#/components/schemas/Reason'
+          maxLength: 500
+          description: 已去除前後空白的原因。
+        actorId: {type: string, description: 首次成功調帳的員工帳號 ID。}
+        occurredAt: {type: string, format: date-time, description: 首次成功調帳時間（UTC）。}
+
+    Problem:
+      type: object
+      description: RFC 9457，依 code 判斷錯誤，無補充資料時 details 為空物件。
+      required: [type, title, status, detail, code, correlationId, details]
+      properties:
+        type: {type: string, format: uri}
+        title: {type: string}
+        status: {type: integer, minimum: 400, maximum: 599}
+        detail: {type: string}
+        instance: {type: string, format: uri-reference}
+        code: {type: string}
+        correlationId: {type: string, maxLength: 128}
+        details: {type: object, additionalProperties: true}
+    Conflict:
+      allOf:
+        - $ref: '#/components/schemas/Problem'
+        - type: object
+          properties:
+            status: {const: 409}
+          oneOf:
+            - required: [code]
+              properties:
+                code: {const: IDEMPOTENCY_KEY_CONFLICT}
+            - required: [code]
+              properties:
+                code: {const: INSUFFICIENT_STOCK}
+                details:
+                  type: object
+                  required: [availableQty]
+                  properties:
+                    availableQty: {$ref: '#/components/schemas/Quantity'}
+            - required: [code]
+              properties:
+                code: {const: STOCK_LIMIT_EXCEEDED}
+                details:
+                  type: object
+                  required: [totalQty, limit]
+                  properties:
+                    totalQty: {$ref: '#/components/schemas/Quantity'}
+                    limit: {type: integer, const: 10000000}
