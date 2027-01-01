@@ -21,7 +21,7 @@ class TokenRolePermissionsTest {
             "iam:self:read", "iam:self:revoke_sessions",
             "outbox:event:read",
             "catalog:product:read", "catalog:product:write", "catalog:product:publish", "catalog:category:write",
-            "inventory:stock:adjust",
+            "inventory:stock:read", "inventory:stock:adjust",
             "order:read", "order:ship", "order:cancel"
     );
     private static final Set<String> ADMIN = Set.of(
@@ -30,7 +30,7 @@ class TokenRolePermissionsTest {
             "iam:account:unlock", "iam:role:read", "iam:role:manage",
             "audit:log:read", "outbox:event:read", "outbox:event:replay",
             "catalog:product:read", "catalog:product:write", "catalog:product:publish", "catalog:category:write",
-            "inventory:stock:adjust",
+            "inventory:stock:read", "inventory:stock:adjust",
             "order:read", "order:ship", "order:cancel"
     );
 

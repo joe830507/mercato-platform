@@ -705,11 +705,13 @@ P0 使用 Keycloak 頁面加後端 API，不做自製 SPA。Keycloak theme 只�
 | `outbox:event:replay` | ✓ | | |
 | `catalog:product:read`、`catalog:product:write`、`catalog:product:publish` | ✓ | ✓ | |
 | `catalog:category:write` | ✓ | ✓ | |
+| `inventory:stock:read`（庫存與流水查詢） | ✓ | ✓ | |
 | `inventory:stock:adjust` | ✓ | ✓ | |
 | `order:read`、`order:ship`、`order:cancel` | ✓ | ✓ | |
 | `iam:self:read`、`iam:self:revoke_sessions` | ✓ | ✓ | ✓ |
 | `cart:own:manage`、`checkout:own:create`、`order:own:read`、`order:own:cancel` | | | ✓ |
 
+* `inventory:stock:read` 與調帳權限分開。IAM V4 將讀取權限指派給 `SUPER_ADMIN` 和 `OPS_ADMIN`，詳見[庫存設計 §六](inventory.md#六權限)。
 * **保留權限只能屬於 `SUPER_ADMIN`**。`iam:role:manage` 能指派 `SUPER_ADMIN`，放進自訂角色就等於讓持有人自行升級；其餘四項能開帳、停權或解鎖。以 `permissions.is_reserved` 標示，API 與[資料庫約束](#42-鍵與約束)各擋一次。
 * `SUPER_ADMIN` 的權限也是資料列，程式不寫「超級管理員一律放行」。
 * 新增權限點由使用它的 PR 加一份 `iam` migration，並同時決定指派給哪些角色、是否保留；只有程式碼認得的權限點才有意義，所以不提供新增權限點的 API。

@@ -372,6 +372,23 @@ class AuditLogIntegrationTest {
     }
 
     @Test
+    void storesOnlyStockQuantitiesBeforeAndAfterAdjustment() {
+        AuditLogRecord written = new TransactionTemplate(transactionManager).execute(status ->
+                auditLogWriter.recordSuccess(entry().action("STOCK_ADJUST").resourceType("stock")
+                        .beforeState(Map.of("availableQty", 2, "reservedQty", 3, "version", 1))
+                        .afterState(Map.of("availableQty", 0, "reservedQty", 3, "delta", -2))
+                        .metadata(Map.of("delta", -2))
+                        .build()));
+
+        assertThat(jdbcTemplate.queryForObject("""
+                SELECT before_state = '{"availableQty": 2, "reservedQty": 3}'::jsonb
+                   AND after_state = '{"availableQty": 0, "reservedQty": 3}'::jsonb
+                   AND metadata ->> 'delta' = '-2'
+                  FROM mercato_iam.audit_logs WHERE audit_id = ?
+                """, Boolean.class, written.auditId())).isTrue();
+    }
+
+    @Test
     void failedAuditSurvivesRollbackWhileSuccessAndItsClientInfoDoNot() {
         new TransactionTemplate(transactionManager).executeWithoutResult(status -> {
             auditLogWriter.recordSuccess(entry().ipAddress("192.0.2.1").build());
