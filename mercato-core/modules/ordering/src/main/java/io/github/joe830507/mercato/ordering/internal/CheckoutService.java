@@ -16,6 +16,7 @@ import java.time.Clock;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.Semaphore;
@@ -62,7 +63,7 @@ class CheckoutService {
         try {
             result = dispatch(input, correlation);
         } catch (RuntimeException failure) {
-            result = classify(failure);
+            result = classify(failure, null, null);
         }
         metrics.checkout(result.metric());
         return result;
@@ -135,6 +136,8 @@ class CheckoutService {
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
             return BUSY;
+        } catch (RuntimeException failure) {
+            return classify(failure, request.id(), request.checkoutId());
         } finally {
             if (waiting) {
                 waiters.release();
@@ -164,21 +167,24 @@ class CheckoutService {
     private CheckoutResult process(Request lease, CheckoutInput input, String correlation) {
         boolean retryClosed = true;
         Session session = null;
-        if (lease.checkoutId() != null) {
+        String activeCheckoutId = lease.checkoutId();
+        if (activeCheckoutId != null) {
             try {
                 session = store.resume(lease);
+                activeCheckoutId = session.id();
             } catch (LostLease lost) {
                 throw lost;
             } catch (RuntimeException failure) {
-                return compensate(lease, classify(failure), false);
+                return compensate(lease, activeCheckoutId, classify(failure, lease.id(), activeCheckoutId), false);
             }
             if (!clock.instant().isBefore(session.created().plus(policy.resumeWindow()))) {
-                CheckoutResult result = compensate(lease, null, true);
+                CheckoutResult result = compensate(lease, activeCheckoutId, null, true);
                 if (result != null) {
                     return result;
                 }
                 metrics.takeover("restarted");
                 session = null;
+                activeCheckoutId = null;
             } else {
                 metrics.takeover("resumed");
             }
@@ -194,6 +200,7 @@ class CheckoutService {
                         return store.reject(lease, rejected);
                     }
                     session = store.open(lease, lines);
+                    activeCheckoutId = session.id();
                 }
                 ReserveResult reservation = reserve(session);
                 switch (reservation.outcome()) {
@@ -206,22 +213,29 @@ class CheckoutService {
                     case CHECKOUT_CLOSED -> {
                         restart = retryClosed;
                         retryClosed = false;
-                        failure = restart ? null : UNAVAILABLE;
+                        if (restart) {
+                            failure = null;
+                        } else {
+                            log.error("Checkout failed reason=CHECKOUT_CLOSED_EXHAUSTED request_id={} checkout_id={}",
+                                    lease.id(), activeCheckoutId);
+                            failure = UNAVAILABLE;
+                        }
                     }
-                    case LINES_MISMATCH -> throw new IllegalStateException("Inconsistent reservation lines");
-                    default -> throw new IllegalStateException("Unknown reservation outcome");
+                    case LINES_MISMATCH -> throw new CheckoutFailure("LINES_MISMATCH");
+                    default -> throw new CheckoutFailure("UNKNOWN_RESERVATION_OUTCOME");
                 }
             } catch (LostLease lost) {
                 throw lost;
             } catch (RuntimeException problem) {
-                failure = classify(problem);
+                failure = classify(problem, lease.id(), activeCheckoutId);
             }
             // Never retry a failed compensation. A subsequent owner will recheck the durable state.
-            CheckoutResult result = compensate(lease, failure, restart);
+            CheckoutResult result = compensate(lease, activeCheckoutId, failure, restart);
             if (result != null) {
                 return result;
             }
             session = null;
+            activeCheckoutId = null;
         }
     }
 
@@ -232,7 +246,7 @@ class CheckoutService {
             store.catalog(() -> catalog.findSkus(ids)).forEach(offer -> offers.put(offer.sku().skuId(), offer));
         } catch (RuntimeException failure) {
             metrics.dependencyFailure("catalog");
-            throw new DependencyFailure();
+            throw new DependencyFailure("catalog", failure);
         }
         var unavailable = ids.stream().filter(id -> !offers.containsKey(id) || !offers.get(id).available())
                 .map(id -> Map.of("skuId", id)).toList();
@@ -248,9 +262,11 @@ class CheckoutService {
                         "currentPriceMinor", line.unitPriceMinor(), "currency", line.currency()));
             }
         }
-        if (lines.stream().anyMatch(line -> !line.sellerId().equals(lines.getFirst().sellerId())
-                || !"TWD".equals(line.currency()) || line.unitPriceMinor() % 100 != 0)) {
-            throw new IllegalStateException("Inconsistent catalog offer");
+        if (lines.stream().anyMatch(line -> !line.sellerId().equals(lines.getFirst().sellerId()))) {
+            throw new CheckoutFailure("CROSS_SELLER");
+        }
+        if (lines.stream().anyMatch(line -> !"TWD".equals(line.currency()) || line.unitPriceMinor() % 100 != 0)) {
+            throw new CheckoutFailure("INVALID_CATALOG_OFFER");
         }
         return changed.isEmpty() ? null : rejected("PRICE_CHANGED", changed);
     }
@@ -261,30 +277,92 @@ class CheckoutService {
                     session.lines().stream().map(Line::reservation).toList());
         } catch (RuntimeException failure) {
             metrics.dependencyFailure("inventory");
-            throw new DependencyFailure();
+            throw new DependencyFailure("inventory", failure);
         }
     }
 
-    private CheckoutResult compensate(Request lease, CheckoutResult failure, boolean restart) {
+    private CheckoutResult compensate(Request lease, String checkoutId, CheckoutResult failure, boolean restart) {
         try {
-            var result = store.compensate(lease, inventory, failure, restart);
-            metrics.compensation(result != null && result.status() == 201 ? "already_ordered" : "released");
-            return result;
+            var outcome = store.compensate(lease, inventory, failure, restart);
+            if (outcome.result() != null && outcome.result().status() == 201) {
+                metrics.compensation("already_ordered");
+            } else if (outcome.released()) {
+                metrics.compensation("released");
+            }
+            return outcome.result();
         } catch (LostLease lost) {
             throw lost;
         } catch (RuntimeException problem) {
+            logFailure("Checkout compensation failed", problem, lease.id(), checkoutId);
             metrics.compensation("failed");
             return problem instanceof UnknownCommit || failure == INTERNAL ? INTERNAL : UNAVAILABLE;
         }
     }
 
-    private static class DependencyFailure extends RuntimeException {}
+    private static class DependencyFailure extends RuntimeException {
+        final String dependency;
 
-    private CheckoutResult classify(RuntimeException failure) {
-        // Neither SQL diagnostics (which can include the failing row) nor request data belong in logs.
-        log.error("Checkout failed ({})", failure.getClass().getSimpleName());
+        DependencyFailure(String dependency, Throwable cause) {
+            super(null, cause);
+            this.dependency = dependency;
+        }
+    }
+
+    private CheckoutResult classify(RuntimeException failure, String requestId, String checkoutId) {
+        logFailure("Checkout failed", failure, requestId, checkoutId);
+        return isDatabaseFailure(failure) || failure instanceof DependencyFailure ? UNAVAILABLE : INTERNAL;
+    }
+
+    private static boolean isDatabaseFailure(Throwable failure) {
         return failure instanceof DataAccessException || failure instanceof TransactionException
-                || failure instanceof org.jooq.exception.DataAccessException || failure instanceof DependencyFailure
-                ? UNAVAILABLE : INTERNAL;
+                || failure instanceof org.jooq.exception.DataAccessException;
+    }
+
+    // Never log exception messages, SQL diagnostics, content hashes, or recipient data.
+    private static void logFailure(String event, RuntimeException failure, String requestId, String checkoutId) {
+        String reason;
+        if (failure instanceof CheckoutFailure cf) {
+            reason = cf.reason;
+        } else if (failure instanceof DependencyFailure df) {
+            reason = "DEPENDENCY_" + df.dependency.toUpperCase(Locale.ROOT);
+        } else if (failure instanceof UnknownCommit) {
+            reason = "UNKNOWN_COMMIT";
+        } else if (isDatabaseFailure(failure)) {
+            reason = "DATABASE_FAILURE";
+        } else {
+            reason = "UNEXPECTED_FAILURE";
+        }
+        Throwable root = rootCause(failure);
+        String state = sqlState(failure);
+        StringBuilder detail = new StringBuilder();
+        detail.append(event).append(" reason=").append(reason)
+                .append(" cause=").append(root.getClass().getSimpleName());
+        if (state != null) {
+            detail.append(" sql_state=").append(state);
+        }
+        if (requestId != null) {
+            detail.append(" request_id=").append(requestId);
+        }
+        if (checkoutId != null) {
+            detail.append(" checkout_id=").append(checkoutId);
+        }
+        log.error("{}", detail);
+    }
+
+    private static Throwable rootCause(Throwable failure) {
+        Throwable current = failure;
+        while (current.getCause() != null && current.getCause() != current) {
+            current = current.getCause();
+        }
+        return current;
+    }
+
+    private static String sqlState(Throwable failure) {
+        for (Throwable current = failure; current != null; current = current.getCause()) {
+            if (current instanceof SQLException sql && sql.getSQLState() != null && !sql.getSQLState().isEmpty()) {
+                return sql.getSQLState();
+            }
+        }
+        return null;
     }
 }

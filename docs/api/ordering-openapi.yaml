@@ -45,7 +45,7 @@ paths:
         多送的金額或身分欄位忽略。
       security: [{buyerBearer: []}]
       x-required-permissions: ['checkout:own:create']
-      x-implementation-status: implemented
+      x-implementation-status: existing
       parameters:
         - name: Idempotency-Key
           in: header
@@ -582,7 +582,8 @@ components:
             completedAt: null
     InvalidCheckout:
       description: |
-        結帳輸入無效。details.errors 的 field 使用從 0 起算的索引，例如 items[0].quantity。
+        結帳輸入無效。輸入驗證遇到第一個錯誤即停止，details.errors 一次只回第一項。
+        details.errors 的 field 使用從 0 起算的索引，例如 items[0].quantity。
         REQUIRED 表示缺少必填欄位或為 null，INVALID_FORMAT 表示字串型別或格式不符，
         INVALID_VALUE 表示空清單、非正整數、長度不符或含控制字元，
         DUPLICATE 表示 SKU 重複，LIMIT_EXCEEDED 表示超過購買上限。

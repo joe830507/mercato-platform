@@ -14,6 +14,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.Arrays;
 import java.util.List;
+import java.util.UUID;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.Executors;
 import java.util.function.IntFunction;
@@ -56,15 +57,39 @@ class CheckoutIntegrationTest extends CartIntegrationTestBase {
     }
 
     HttpResponse<String> post(Buyer buyer, String key, String body) {
+        return postWithToken(buyer.token(), key, body);
+    }
+
+    HttpResponse<String> postWithToken(String token, String key, String body) {
         try {
             var request = HttpRequest.newBuilder(URI.create("http://localhost:" + port + PATH))
                     .timeout(Duration.ofSeconds(20)).header("Content-Type", "application/json")
-                    .header("Authorization", "Bearer " + buyer.token()).header("Idempotency-Key", key)
+                    .header("Authorization", "Bearer " + token).header("Idempotency-Key", key)
                     .POST(HttpRequest.BodyPublishers.ofString(body));
             return HTTP.send(request.build(), HttpResponse.BodyHandlers.ofString());
         } catch (Exception e) {
             throw new IllegalStateException(e);
         }
+    }
+
+    @Test
+    void rejectsStaffAndBuyerWithoutCheckoutPermissionWith403AndNoRequestRow() {
+        String sku = sku(100, 2);
+        String purchase = body(sku);
+
+        String staffId = UUID.randomUUID().toString();
+        new AccountRows(jdbc).create(staffId, "STAFF", "ACTIVE", "OPS_ADMIN");
+        String staffToken = TestTokens.staff(staffId, "OPS_ADMIN");
+        problem(postWithToken(staffToken, "staff-key", purchase), 403, "FORBIDDEN");
+
+        String buyerWithoutPermissionId = UUID.randomUUID().toString();
+        new AccountRows(jdbc).create(buyerWithoutPermissionId, "BUYER", "ACTIVE");
+        String buyerWithoutPermissionToken = TestTokens.buyer(buyerWithoutPermissionId, "BUYER");
+        problem(postWithToken(buyerWithoutPermissionToken, "no-perm-key", purchase), 403, "FORBIDDEN");
+
+        assertThat(jdbc.queryForObject("""
+                SELECT count(*) FROM mercato_ordering.checkout_requests WHERE buyer_id IN (?, ?)
+                """, Integer.class, staffId, buyerWithoutPermissionId)).isZero();
     }
 
     @Test

@@ -95,7 +95,7 @@ class CheckoutOrderWriter {
             return new Receipt(session.id(), id, number, session.currency(), session.total(), 0, 0,
                     session.total(), session.created(), session.deadline());
         }
-        throw new IllegalStateException("Order number collision limit reached");
+        throw new CheckoutFailure("ORDER_NO_COLLISION");
     }
 
     void publish(Session session, Receipt order, String buyer, String correlation) {

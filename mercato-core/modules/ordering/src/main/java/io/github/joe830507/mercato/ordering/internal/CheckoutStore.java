@@ -53,11 +53,13 @@ class CheckoutStore {
 
     static class LostLease extends RuntimeException {}
     static class UnknownCommit extends RuntimeException {}
+    record Compensation(CheckoutResult result, boolean released) {}
 
     private final JdbcClient jdbc;
     private final ObjectMapper json;
     private final Clock clock;
     private final TransactionTemplate tx;
+    private final TransactionTemplate catalogTx;
     private final OrderingMetrics metrics;
     private final CheckoutPolicy policy;
 
@@ -68,20 +70,30 @@ class CheckoutStore {
         this.clock = clock;
         this.metrics = metrics;
         this.policy = policy;
-        tx = new TransactionTemplate(transactions);
-        tx.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
-        tx.setTimeout(10);
+        tx = template(transactions, 10);
+        catalogTx = template(transactions, 5);
+    }
+
+    private static TransactionTemplate template(PlatformTransactionManager transactions, int timeoutSeconds) {
+        TransactionTemplate template = new TransactionTemplate(transactions);
+        template.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
+        template.setTimeout(timeoutSeconds);
+        return template;
     }
 
     private <T> T transaction(Supplier<T> work) {
+        return transaction(tx, 10, work);
+    }
+
+    private <T> T transaction(TransactionTemplate template, int timeoutSeconds, Supplier<T> work) {
         boolean[] completed = {false};
         try {
-            return tx.execute(status -> {
+            return template.execute(status -> {
                 jdbc.sql("""
                         SELECT set_config('lock_timeout','3s',true),
                                set_config('statement_timeout','5s',true),
-                               set_config('transaction_timeout','10s',true)
-                        """).query((rs, row) -> rs.getString(1)).single();
+                               set_config('transaction_timeout',?,true)
+                        """).param(timeoutSeconds + "s").query((rs, row) -> rs.getString(1)).single();
                 T result = work.get();
                 completed[0] = true;
                 return result;
@@ -96,10 +108,7 @@ class CheckoutStore {
     }
 
     <T> T catalog(Supplier<T> lookup) {
-        return transaction(() -> {
-            jdbc.sql("SET LOCAL transaction_timeout = '5s'").update();
-            return lookup.get();
-        });
+        return transaction(catalogTx, 5, lookup);
     }
 
     private OffsetDateTime clockMicros() {
@@ -233,8 +242,11 @@ class CheckoutStore {
                           CheckoutOrderWriter writer) {
         return transaction(() -> {
             Session session = lockOpen(owned(lease).checkoutId());
-            if (!session.id().equals(reserved.id()) || !clock.instant().isBefore(session.deadline())) {
-                throw new IllegalStateException("Session expired or replaced");
+            if (!session.id().equals(reserved.id())) {
+                throw new CheckoutFailure("SESSION_REPLACED");
+            }
+            if (!clock.instant().isBefore(session.deadline())) {
+                throw new CheckoutFailure("SESSION_EXPIRED");
             }
             var order = writer.insert(session, input, correlation);
             jdbc.sql("UPDATE mercato_ordering.checkout_sessions SET status='ORDERED',updated_at=? WHERE checkout_id=?")
@@ -247,26 +259,28 @@ class CheckoutStore {
 
     // Locking the request first also resolves an ambiguous COMMIT. A committed order cleared the token
     // atomically with its 201, so a stale worker cannot touch its session or its reservation.
-    CheckoutResult compensate(Request lease, InventoryModuleApi inventory, CheckoutResult failure, boolean restart) {
+    Compensation compensate(Request lease, InventoryModuleApi inventory, CheckoutResult failure, boolean restart) {
         return transaction(() -> {
             Request current = lock(lease.id());
             if (current.result() != null) {
-                return current.result();
+                return new Compensation(current.result(), false);
             }
             if (!lease.token().equals(current.token())) {
                 throw new LostLease();
             }
+            boolean released = false;
             if (current.checkoutId() != null) {
                 Session session = lockOpen(current.checkoutId());
                 jdbc.sql("UPDATE mercato_ordering.checkout_sessions SET status='VOIDED',updated_at=? WHERE checkout_id=?")
                         .params(clockMicros(), session.id()).update();
                 var status = inventory.release(session.id()).status();
                 if (status != ReservationStatus.RELEASED && status != ReservationStatus.CANCELLED_RESTOCKED) {
-                    throw new IllegalStateException("Reservation not released");
+                    throw new CheckoutFailure("RESERVATION_NOT_RELEASED");
                 }
+                released = true;
             }
             if (failure != null && failure.status() == 409) {
-                return complete(lease, null, failure);
+                return new Compensation(complete(lease, null, failure), released);
             }
             if (restart) {
                 jdbc.sql("""
@@ -278,7 +292,7 @@ class CheckoutStore {
                            SET checkout_id=NULL,lease_token=NULL,lease_until=NULL,updated_at=? WHERE request_id=?
                         """).params(clockMicros(), lease.id()).update();
             }
-            return failure;
+            return new Compensation(failure, released);
         });
     }
 }

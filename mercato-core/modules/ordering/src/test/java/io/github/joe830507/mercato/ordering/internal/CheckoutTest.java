@@ -4,6 +4,10 @@ import static io.github.joe830507.mercato.inventory.api.ReserveResult.Outcome.*;
 import static org.assertj.core.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import com.networknt.schema.InputFormat;
 import com.networknt.schema.SchemaRegistry;
 import com.networknt.schema.SchemaRegistryConfig;
@@ -27,6 +31,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.slf4j.LoggerFactory;
 import org.springframework.jdbc.datasource.DataSourceUtils;
 import org.springframework.jdbc.support.JdbcTransactionManager;
 import org.springframework.transaction.support.DefaultTransactionStatus;
@@ -402,6 +407,8 @@ class CheckoutTest extends OrderingTestBase {
         assertThat(run().status()).isEqualTo(201);
         assertThat(meterRegistry.counter("mercato_ordering_dependency_failures_total", "dependency", "catalog")
                 .count()).isOne();
+        assertThat(meterRegistry.counter("mercato_ordering_checkout_compensations_total", "result", "released")
+                .count()).isZero();
     }
 
 
@@ -508,6 +515,111 @@ class CheckoutTest extends OrderingTestBase {
             verify(inventory).release(id);
             verify(inventory, never()).release(store.find(input).checkoutId());
             verify(inventory, times(2)).reserve(any(), any(), any());
+        }
+    }
+
+    @Test
+    void failureAndCompensationLogsExposeReasonsAndSqlStateWithoutPii() {
+        Logger logger = (Logger) LoggerFactory.getLogger(CheckoutService.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        try {
+            // 1. LINES_MISMATCH + compensation failure with SQLState and sensitive message
+            doReturn(ReserveResult.of(LINES_MISMATCH)).when(inventory).reserve(any(), any(), any());
+            doThrow(new RuntimeException("SQL leak privateName 0912345678",
+                    new SQLException("DETAIL: (recipient)=(privateAddress)", "40001")))
+                    .when(inventory).release(any());
+            assertThat(run().status()).isEqualTo(500);
+            var req = store.find(input);
+
+            List<ILoggingEvent> errors = appender.list.stream()
+                    .filter(e -> e.getLevel() == Level.ERROR).toList();
+            assertThat(errors).anySatisfy(e -> assertThat(e.getFormattedMessage())
+                    .contains("reason=LINES_MISMATCH")
+                    .contains("request_id=" + req.id())
+                    .contains("checkout_id=" + req.checkoutId()));
+            assertThat(errors).anySatisfy(e -> assertThat(e.getFormattedMessage())
+                    .contains("Checkout compensation failed")
+                    .contains("cause=SQLException")
+                    .contains("sql_state=40001")
+                    .contains("request_id=" + req.id())
+                    .contains("checkout_id=" + req.checkoutId()));
+
+            // 2. CROSS_SELLER, ORDER_NO_COLLISION, SESSION_EXPIRED
+            appender.list.clear();
+            doReturn(new CommandResult(CommandResult.Outcome.APPLIED, ReservationStatus.RELEASED))
+                    .when(inventory).release(any());
+
+            var crossInput = new CheckoutInput(newId("buyer"), "cross-key",
+                    List.of(new CheckoutInput.Item(sku, 1, 100), new CheckoutInput.Item("z", 1, 100)),
+                    input.recipient());
+            when(catalog.findSkus(any())).thenReturn(List.of(offer(sku, SELLER, 100), offer("z", "other", 100)));
+            assertThat(service.checkout(crossInput, "corr").status()).isEqualTo(500);
+            assertThat(appender.list).anySatisfy(e -> assertThat(e.getFormattedMessage())
+                    .contains("reason=CROSS_SELLER").contains("request_id="));
+
+            appender.list.clear();
+            when(catalog.findSkus(any())).thenReturn(List.of(offer(sku, SELLER, 100)));
+            when(inventory.reserve(any(), any(), any())).thenReturn(ReserveResult.of(RESERVED));
+            String taken = seedPendingOrder().orderNo();
+            doReturn(taken).when(writer).number(any());
+            var collisionInput = new CheckoutInput(newId("buyer"), "coll-key", input.items(), input.recipient());
+            assertThat(service.checkout(collisionInput, "corr").status()).isEqualTo(500);
+            assertThat(appender.list).anySatisfy(e -> assertThat(e.getFormattedMessage())
+                    .contains("reason=ORDER_NO_COLLISION").contains("request_id=").contains("checkout_id="));
+
+            appender.list.clear();
+            doCallRealMethod().when(writer).number(any());
+            when(inventory.reserve(any(), any(), any())).thenAnswer(call -> {
+                clock.advanceMillis(900000);
+                return ReserveResult.of(RESERVED);
+            });
+            var expiredInput = new CheckoutInput(newId("buyer"), "exp-key", input.items(), input.recipient());
+            assertThat(service.checkout(expiredInput, "corr").status()).isEqualTo(500);
+            assertThat(appender.list).anySatisfy(e -> assertThat(e.getFormattedMessage())
+                    .contains("reason=SESSION_EXPIRED").contains("request_id=").contains("checkout_id="));
+
+            // No PII, SQL details, or content hash in any emitted log
+            for (ILoggingEvent event : appender.list) {
+                assertThat(event.getFormattedMessage()).doesNotContain(
+                        "privateName", "0912345678", "privateAddress", "DETAIL:", "SQL leak", input.hash());
+                assertThat(event.getThrowableProxy()).isNull();
+            }
+        } finally {
+            logger.detachAppender(appender);
+            appender.stop();
+        }
+    }
+
+    @Test
+    void catalogTransactionTimeoutAbortsCumulativeQueriesOverFiveSeconds() {
+        Logger logger = (Logger) LoggerFactory.getLogger(CheckoutService.class);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        try {
+            when(catalog.findSkus(any())).thenAnswer(call -> {
+                assertThat(JDBC.sql("SHOW transaction_timeout").query(String.class).single()).isEqualTo("5s");
+                JDBC.sql("SELECT pg_sleep(2.6)").query((rs, row) -> rs.getObject(1)).single();
+                JDBC.sql("SELECT pg_sleep(2.6)").query((rs, row) -> rs.getObject(1)).single();
+                return List.of(offer(sku, SELLER, 100));
+            });
+            long start = System.nanoTime();
+            assertThat(run()).isEqualTo(CheckoutResult.UNAVAILABLE);
+            long elapsedMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
+            assertThat(elapsedMillis).isGreaterThanOrEqualTo(4800).isLessThan(8500);
+            assertThat(meterRegistry.counter("mercato_ordering_dependency_failures_total", "dependency", "catalog")
+                    .count()).isOne();
+            assertThat(meterRegistry.counter("mercato_ordering_checkout_compensations_total", "result", "released")
+                    .count()).isZero();
+            assertThat(appender.list).anySatisfy(e -> assertThat(e.getFormattedMessage())
+                    .contains("reason=DEPENDENCY_CATALOG")
+                    .contains("cause=")
+                    .contains("request_id="));
+        } finally {
+            logger.detachAppender(appender);
+            appender.stop();
         }
     }
 

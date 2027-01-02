@@ -711,8 +711,10 @@ sequenceDiagram
 **作廢的規則**
 
 * 步驟固定：鎖請求列 → 確認 `lease_token` → 鎖工作階段 → 確認不是 `ORDERED` → 標記 `VOIDED` → 呼叫 `inventory.release` → 清空請求的 `checkout_id` 與租約，或寫入固定結果 → 提交。
+* 若是同一持有者要接著重新檢查（例如接手逾 2 分鐘的工作階段，或首次遇到 `CHECKOUT_CLOSED` 後重試），作廢時保留 `lease_token` 與 `lease_until`，只清空 `checkout_id`，讓同一持有者直接建立新的工作階段。
 * `release` 透過 savepoint 加入這個交易，不是另外提交。
 * **任何作廢都要呼叫 `release`，缺貨也一樣**。缺貨時雖然沒有預留，但 `release` 會留下空的 `RELEASED` 紀錄。否則變慢的舊執行者可能在補貨後才呼叫 `reserve`，占住一筆沒有人要的庫存。
+* **建單時已到付款期限**（`now >= payment_deadline_at`）：不建立訂單，直接補償作廢並釋放庫存，回 `500`。
 * **建單結果不明**（提交時斷線）也走同一個流程，不可直接釋放。鎖請求列時會等舊連線結束，接著就能看到訂單到底有沒有成立；已成立就回保存的 201。
 * 補償失敗（例如資料庫中斷）時不再重試，租約到期後由重送者接手，沒有人重送就由孤兒掃描處理。
 
@@ -722,7 +724,7 @@ sequenceDiagram
 | ----- | ----- |
 | `RESERVED`、`ALREADY_RESERVED` | 建單 |
 | `OUT_OF_STOCK` | 作廢，固定 `409 OUT_OF_STOCK` |
-| `CHECKOUT_CLOSED` | 通常是自己已失去租約：改為等待結果。租約仍是自己的，代表被其他途徑釋放：作廢後換新編號，只重試一次 |
+| `CHECKOUT_CLOSED` | 通常是自己已失去租約：改為等待結果。租約仍是自己的，代表被其他途徑釋放：作廢（保留租約、只清 `checkout_id`）後換新編號，只重試一次；若連續兩次皆為 `CHECKOUT_CLOSED`，作廢並回 `503` |
 | `LINES_MISMATCH` | 不應發生：作廢，寫 `ERROR`，回 `500` |
 | 例外或逾時 | 結果不明：作廢並釋放，回 `503` |
 
