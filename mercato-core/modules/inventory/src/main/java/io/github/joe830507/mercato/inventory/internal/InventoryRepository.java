@@ -260,6 +260,32 @@ class InventoryRepository {
                 .fetchSingle(row -> new Overdue(row.value1(), Optional.ofNullable(row.value2())));
     }
 
+    /** A reservation the orphan scan looks at, and where its next page starts. */
+    record OrphanCandidate(Instant paymentDeadlineAt, String checkoutId) {
+    }
+
+    /**
+     * {@code HELD} reservations created before {@code createdBefore} whose payment deadline is before
+     * {@code deadlineBefore}, in deadline and checkout order. Takes no locks.
+     *
+     * @param after the last row of the previous page, or {@code null} for the first page
+     */
+    List<OrphanCandidate> findOrphanCandidates(
+            Instant createdBefore, Instant deadlineBefore, OrphanCandidate after, int limit) {
+        return dsl.select(RESERVATION.PAYMENT_DEADLINE_AT, RESERVATION.CHECKOUT_ID)
+                .from(RESERVATION)
+                .where(RESERVATION.STATUS.eq(ReservationStatus.HELD.name()))
+                .and(RESERVATION.CREATED_AT.lt(createdBefore))
+                .and(RESERVATION.PAYMENT_DEADLINE_AT.lt(deadlineBefore))
+                .and(after == null
+                        ? DSL.noCondition()
+                        : DSL.row(RESERVATION.PAYMENT_DEADLINE_AT, RESERVATION.CHECKOUT_ID)
+                                .gt(after.paymentDeadlineAt(), after.checkoutId()))
+                .orderBy(RESERVATION.PAYMENT_DEADLINE_AT, RESERVATION.CHECKOUT_ID)
+                .limit(limit)
+                .fetch(row -> new OrphanCandidate(row.value1(), row.value2()));
+    }
+
     /** A SKU whose stock row, ledger sums and {@code HELD} lines differ; sums are null without rows. */
     record StockMismatch(
             String skuId,

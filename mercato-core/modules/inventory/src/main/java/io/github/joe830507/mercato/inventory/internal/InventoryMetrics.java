@@ -20,6 +20,7 @@ class InventoryMetrics {
     static final String ADJUSTMENTS_METRIC_NAME = "mercato_inventory_adjustments_total";
     static final String REJECTED_METRIC_NAME = "mercato_inventory_command_rejected_total";
     static final String LOCK_TIMEOUTS_METRIC_NAME = "mercato_inventory_lock_timeouts_total";
+    static final String ORPHAN_SCAN_METRIC_NAME = "mercato_inventory_orphan_scan_total";
 
     /** PostgreSQL {@code lock_not_available}: {@code lock_timeout} expired. */
     private static final String LOCK_TIMEOUT_SQL_STATE = "55P03";
@@ -27,6 +28,11 @@ class InventoryMetrics {
     /** Which kind of stock write had to give up. */
     enum Operation {
         RESERVE, COMMAND, ADJUST
+    }
+
+    /** What the orphan scan did with a reservation. */
+    enum OrphanResult {
+        COMMITTED, RELEASED, CANCELLED, SKIPPED_PENDING, LOOKUP_FAILED
     }
 
     private final MeterRegistry registry;
@@ -47,6 +53,14 @@ class InventoryMetrics {
         for (Operation operation : Operation.values()) {
             lockTimeouts(operation);
         }
+        for (OrphanResult result : OrphanResult.values()) {
+            orphanScan(result);
+        }
+    }
+
+    /** Call after the transaction that handled the reservations, if any, has committed. */
+    void orphanScanned(OrphanResult result, int reservations) {
+        orphanScan(result).increment(reservations);
     }
 
     /** Call only for an adjustment that changed stock; counted once its transaction commits. */
@@ -92,6 +106,13 @@ class InventoryMetrics {
         return Counter.builder(LOCK_TIMEOUTS_METRIC_NAME)
                 .description("Stock writes that gave up waiting for a row lock")
                 .tag("operation", operation.name().toLowerCase(Locale.ROOT))
+                .register(registry);
+    }
+
+    private Counter orphanScan(OrphanResult result) {
+        return Counter.builder(ORPHAN_SCAN_METRIC_NAME)
+                .description("Overdue HELD reservations handled by the orphan scan")
+                .tag("result", result.name().toLowerCase(Locale.ROOT))
                 .register(registry);
     }
 
