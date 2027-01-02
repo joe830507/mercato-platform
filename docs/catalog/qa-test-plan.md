@@ -1,6 +1,6 @@
 # 商品目錄與搜尋驗收計畫
 
-原計畫基準為遠端 main 的 `17f1718`。實測結果與證據見：[需求追蹤矩陣](qa-rtm.md)｜[632170d 後端驗收紀錄](../qa/catalog-632170d/README.md)（CAT-QA-01～20 通過，CAT-QA-23 原失敗）｜[ed6e4da CAT-QA-23 重驗紀錄](../qa/catalog-ed6e4da/README.md)（含 `47dd2fe` 事件追蹤與 `ed6e4da` Loki 匯出重驗通過）｜[f277374 後台前端驗收紀錄](../qa/catalog-ui-f277374/README.md)（`CAT-UI-A01`～`A07` 與後台權限守衛 32/32 通過）。買家前台畫面子條件、跨模組結帳／購物車／訂單項目、CAT-QA-21／22／24 與 Kafka 消費端接續追蹤仍屬未到階段。設計中的 PostgreSQL 原型與既有測試只供選取回歸範圍，不能代替各階段交付版實測。
+原計畫基準為遠端 main 的 `17f1718`。實測結果與證據見：[需求追蹤矩陣](qa-rtm.md)｜[632170d 後端驗收紀錄](../qa/catalog-632170d/README.md)（CAT-QA-01～20 通過，CAT-QA-23 原失敗）｜[ed6e4da CAT-QA-23 重驗紀錄](../qa/catalog-ed6e4da/README.md)（含 `47dd2fe` 事件追蹤與 `ed6e4da` Loki 匯出重驗通過）｜[f277374 後台前端驗收紀錄](../qa/catalog-ui-f277374/README.md)（`CAT-UI-A01`～`A07` 與後台權限守衛實測 37 項全數通過；其餘項目見[未實機測試的項目](../qa/catalog-ui-f277374/README.md#untested-items)）。買家前台畫面子條件、跨模組結帳／購物車／訂單項目、CAT-QA-21／22／24 與 Kafka 消費端接續追蹤仍屬未到階段。設計中的 PostgreSQL 原型與既有測試只供選取回歸範圍，不能代替各階段交付版實測。
 
 ## 執行與紀錄
 

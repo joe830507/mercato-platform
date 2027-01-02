@@ -4,7 +4,7 @@
 
 ## 2027-01-02 商品後台前端驗收（`CAT-UI-A01`～`A07`）
 
-- **後台前端 E2E 驗收（`f277374`，含 PR #92、#95、#101）**：[f277374 後台前端真實前後端 E2E 驗收紀錄](../qa/catalog-ui-f277374/README.md)（32/32 項全數通過，含 Keycloak OIDC 實機登入、`AUTHORIZATION_SOURCE=database` 權限守衛、`CAT-UI-A01`～`A07` 全核心路徑及 `mercato-web` 250 項前端測試與建置）。
+- **後台前端 E2E 驗收（`f277374`，含 PR #92、#95、#101）**：[f277374 後台前端真實前後端 E2E 驗收紀錄](../qa/catalog-ui-f277374/README.md)（實測 37 項全數通過，含 Keycloak OIDC 實機登入、`AUTHORIZATION_SOURCE=database` 權限守衛、`CAT-UI-A01`～`A07` 正向與 5 項拒絕情境及 `mercato-web` 250 項前端測試與建置；其餘項目見[未實機測試的項目](../qa/catalog-ui-f277374/README.md#untested-items)）。
 
 | 畫面／範圍 | 結果（f277374） | 實測涵蓋內容 |
 |---|---|---|
