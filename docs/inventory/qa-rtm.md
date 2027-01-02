@@ -1,19 +1,21 @@
 # 庫存管理（Inventory）需求追蹤矩陣
 
-本表逐條對應 [PRD／SRS §一、三、四及 §7.1](prd-srs.md)（含 §1.3 補註）與[驗收測試計畫](qa-test-plan.md)。計畫基準為遠端 `main` 的 `ab559e9`，9 條功能需求（`INV-FR-001`～`009`）與 5 條非功能需求（`INV-NFR-001`～`005`）均已配置對應測試案例。
+本表逐條對應 [PRD／SRS §一、三、四及 §7.1](prd-srs.md)（含 §1.3 補註）與[驗收測試計畫](qa-test-plan.md)。原計畫基準 `ab559e9`，9 條功能需求（`INV-FR-001`～`009`）與 5 條非功能需求（`INV-NFR-001`～`005`）均已配置對應測試案例。
 
-## 執行狀態總覽（目前為規劃中／尚未實測）
+## 2027-01-02 後端與 LGTM 告警整體驗收（`705d790`）
 
-> 所有案例目前均為**規劃中（待實測）**。實測將待後端 B1～B6、DevOps 告警規則、後續模組（`ordering`／`payment`）、P0b 壓測與前端 SPA 交付後分階段執行並更新本表。
+- **驗收紀錄**：[705d790 逐案結果、實測證據與 LGTM 告警紀錄](../qa/inventory-705d790/README.md)（基準 `705d7900b271fa2e3d5cb6478711d5cb700877e4`，含 B1～B6 與 Grafana 告警 `#110`）。
+- **結論**：當期可驗證範圍（`INV-QA-01`～`INV-QA-19`＋LGTM PromQL／7 條 Grafana 告警／Loki／Tempo）**全數通過，無缺陷**。`INV-QA-07` 情境 B、需待 `ordering`/`payment` 串接之跨模組端到端結帳／退款子條件與 `INV-QA-20` 標註為**未到階段**。
 
-| 案例 | 目前狀態 | 適用範圍與需待後續模組驗證之項目 |
+| 案例 | 驗收狀態（705d790） | 適用範圍與需待後續模組驗證之項目 |
 | --- | --- | --- |
-| INV-QA-01、02、05、09～15、17、18 | 待實測（P0a 模組 B1～B6） | 本模組單倉帳本、後台 4 支 API、狀態機與取消回補亂序、3s 鎖逾時與 10s 整筆上限、V2→V3 升級與歷史負數回填、雙 Trigger、Delta 調帳冪等／邊界／10M 上限、回補超限與 `replay`、RBAC 與審計白名單、模組邊界與 RFC 9457 錯誤優先序。 |
-| INV-QA-19（模組內指標與日誌／Trace） | 待實測（P0a 模組 B5） | 全部庫存指標初始歸零、交易提交後遞增、重送不計、低基數標籤、逾期快取／NaN 降級、獨立 DB 帳實不符指標與 `correlationId`/`traceparent` 關聯。 |
-| INV-QA-19（Grafana 6 條試跑告警） | 待實測（需待 DevOps 建置庫存告警規則） | **需待 Dennis 建好 Grafana 庫存告警規則後**才能以真實服務＋期限已過資料＋真實等待實測 6 條試跑告警之觸發與恢復。 |
-| INV-QA-03、04、08、16 | 待實測（部分需待 `ordering`） | 模組介面層（`reserve` 全部缺貨清單、重複 SKU、1–99 件、1,000 搶 1、100 輪反序鎖、停售後既有預留 `commit`/`release`）可於 B2～B3 實測；**需待 `ordering` 結帳 API 交付**才能端到端驗證：加購物車不預留、50 種 SKU 上限、`409 OUT_OF_STOCK` HTTP 回應不洩漏剩餘量、關閉限流之 1,000 併發 HTTP 搶購、以及已停售／下架 SKU 禁止建立新預留（`409 ITEM_UNAVAILABLE`）。 |
-| INV-QA-06、07 | 待實測（部分需待 `ordering`／`payment`） | `inventory` 側之 `reacquire` 狀態轉換與 `CheckoutOrderLookup` 替身孤兒掃描（含雙門檻分開測與 101 筆翻頁）可於 B3／B6 實測；**需待 `ordering` 逾時排程、正式 `CheckoutOrderLookup` 實作與 `payment` 退款補償交付**才能端到端驗證：15 分鐘逾時與付款併發仲裁、寬限期缺貨自動退款、以及開啟 `orphan-scan.enabled=true` 之情境 B。 |
-| INV-QA-20 | 未到階段（P0b／P1／P2） | **需待後台 React SPA（依 [ui-spec.md](ui-spec.md)）、P0b 壓測環境與 P1／P2 模組交付**：後台 `INV-UI-A01`～`A04` 選商品→商品詳情取 SKU→批次查庫存、網址商品核對、調帳結果未確認與沿用原鍵、k6 熱點與 200 RPS 壓測、安全庫存低庫存提醒、多倉、賣家自助調帳、以及流水帳時間分區與 `DETACH PARTITION` 歸檔。 |
+| INV-QA-01、02、05、09～15、17、18 | 通過 | 本模組單倉帳本、後台 4 支 API、狀態機與取消回補亂序、3s 鎖逾時與 10s 整筆上限、V2→V3 升級與歷史負數回填、雙 Trigger、Delta 調帳冪等／邊界／10M 上限、回補超限與 `replay`、RBAC 與審計白名單、模組邊界與 RFC 9457 錯誤優先序。詳見[驗收紀錄](../qa/inventory-705d790/README.md)。 |
+| INV-QA-19（模組內指標與日誌／Trace） | 通過 | 全部庫存指標初始歸零、交易提交後遞增、重送不計、低基數標籤、逾期快取／NaN 降級、獨立 DB 帳實不符指標與 `correlationId`/`traceparent` 關聯。詳見[驗收紀錄](../qa/inventory-705d790/README.md)。 |
+| INV-QA-19（LGTM PromQL／Grafana 告警／Loki／Tempo） | 通過 | 不開 `/actuator/prometheus`，改查 LGTM PromQL 取得全部 9 組庫存指標；7 條 Grafana 告警規則全數實測觸發與恢復（含 `overdue-held` 真實等待 5 分鐘、`reconcile-mismatch` 於獨立用完即丟庫實測、`reconcile-stale` 於隔離環境暫調門檻驗證並記載正式門檻 26 小時）；Loki 日誌低基數無外洩且以 `trace_id` 實查 Tempo 命中。詳見[驗收紀錄](../qa/inventory-705d790/README.md#三inv-qa-19-第-2-階段實測證據lgtm-promqlgrafana-告警lokitempo)。 |
+| INV-QA-03、04、08、16 | 通過（當期模組範圍） | 模組介面層（`reserve` 全部缺貨清單、重複 SKU、1–99 件、1,000 搶 1、100 輪反序鎖、停售後既有預留 `commit`/`release`）已通過；**未到階段（待 `ordering`）**：加購物車不預留、50 種 SKU 上限、`409 OUT_OF_STOCK` HTTP 回應不洩漏剩餘量、關閉限流之 1,000 併發 HTTP 搶購、以及已停售／下架 SKU 禁止建立新預留（`409 ITEM_UNAVAILABLE`）。 |
+| INV-QA-06 | 通過（當期模組範圍） | `inventory` 側之 `reacquire` 狀態轉換與併發仲裁已通過；**未到階段（待 `ordering`／`payment`）**：15 分鐘逾時排程與付款併發仲裁、寬限期缺貨自動退款端到端。 |
+| INV-QA-07 | 通過（情境 A）；**情境 B 未到階段** | `CheckoutOrderLookup` 替身孤兒掃描（雙門檻分開測與 ±1 ms、6 狀態、失敗不誤放、101 筆跳頁、多實例併發）與啟動防護開關已通過；**情境 B 未到階段（待 `ordering` 實作正式 `CheckoutOrderLookup` 端到端反查）**。 |
+| INV-QA-20 | 未到階段（P0b／P1／P2） | **未到階段（待後台 React SPA、P0b 壓測環境與 P1／P2 模組交付）**：後台 `INV-UI-A01`～`A04`、k6 熱點與 200 RPS 壓測、安全庫存低庫存提醒、多倉、賣家自助調帳、以及流水帳時間分區與 `DETACH PARTITION` 歸檔。 |
 
 ## 需求對照
 
