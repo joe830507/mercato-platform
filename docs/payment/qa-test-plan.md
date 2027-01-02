@@ -1,13 +1,13 @@
 # 付款與金流（Payment）驗收測試計畫
 
 > **目前狀態：規劃中／尚未實測。**
-> 本計畫基準為遠端 `main` 的 `d331d38`（含 PRD v1.1、設計文件 `docs/design/payment.md`、ADR-0017、ADR-0005 及 PR #106 三題定案補充；後端 OpenAPI `docs/api/payment-openapi.yaml`、共用事件 JSON Schema 與程式碼 PAY1～PAY9 尚未交付）。需求對應與待驗範圍見[需求追蹤矩陣](qa-rtm.md)。設計文件中於拋棄式 PostgreSQL 18.7 容器執行之 SQL 實測僅供架構驗證參考，不能代替後端 PAY1～PAY9 交付版與跨模組整合之正式驗收實測。
+> 本計畫基準為遠端 `main` 的 `d331d38`（含 PRD v1.1、設計文件 `docs/design/payment.md`、ADR-0017、ADR-0005 及 PR #106 三題定案補充），並已對齊 PR #107（commit `82b0f71`）定稿之 `docs/api/payment-openapi.yaml` 與 `docs/design/payment.md` 更新（後端共用事件 JSON Schema 與程式碼 PAY2～PAY9 尚未交付）。需求對應與待驗範圍見[需求追蹤矩陣](qa-rtm.md)。設計文件中於拋棄式 PostgreSQL 18.7 容器執行之 SQL 實測僅供架構驗證參考，不能代替後端交付版與跨模組整合之正式驗收實測。
 
 ## 執行與紀錄
 
 | 階段 | 環境與資料 | 執行與門檻 |
 | --- | --- | --- |
-| 文件核對 | 對照 [PRD §一～四、七](prd-srs.md)（v1.1）、[設計 §一～十九](../design/payment.md)、[ADR-0017](../adr/ADR-0017-payment-single-confirmation-and-mock-psp-isolation.md)、[ADR-0005](../adr/ADR-0005-payment-expiry-cancel-arbitration-and-inventory-fsm.md)、[ADR-0016](../adr/ADR-0016-checkout-lease-and-single-payment-decision.md)、[ADR-0004](../adr/ADR-0004-transactional-outbox-and-event-publisher-abstraction.md)、[ADR-0008](../adr/ADR-0008-identity-and-authorization-boundary.md)、[ADR-0001](../adr/ADR-0001-naming-schema-per-module-and-boundary-enforcement.md)、[ADR-0012](../adr/ADR-0012-jooq-data-access.md)、[mercato.md §六～十一](../mercato.md)、[P0a 測試計畫](../p0a-test-plan.md) | 核對 10 條 FR（`PAY-FR-001`～`010`）、5 條 NFR（`PAY-NFR-001`～`005`）及三項定案規則，確認每個案例可回查來源；待 PAY1（`docs/api/payment-openapi.yaml` 與共用 JSON Schema）定稿後複核欄位與錯誤範例。 |
+| 文件核對 | 對照 [PRD §一～四、七](prd-srs.md)（v1.1）、[設計 §一～十九](../design/payment.md)（含 PR #107 `82b0f71` 更新）、`docs/api/payment-openapi.yaml`（PR #107 `82b0f71`）、[ADR-0017](../adr/ADR-0017-payment-single-confirmation-and-mock-psp-isolation.md)、[ADR-0005](../adr/ADR-0005-payment-expiry-cancel-arbitration-and-inventory-fsm.md)、[ADR-0016](../adr/ADR-0016-checkout-lease-and-single-payment-decision.md)、[ADR-0004](../adr/ADR-0004-transactional-outbox-and-event-publisher-abstraction.md)、[ADR-0008](../adr/ADR-0008-identity-and-authorization-boundary.md)、[ADR-0001](../adr/ADR-0001-naming-schema-per-module-and-boundary-enforcement.md)、[ADR-0012](../adr/ADR-0012-jooq-data-access.md)、[mercato.md §六～十一](../mercato.md)、[P0a 測試計畫](../p0a-test-plan.md) | 核對 10 條 FR（`PAY-FR-001`～`010`）、5 條 NFR（`PAY-NFR-001`～`005`）、三項定案規則與 OpenAPI 契約（路徑、欄位、錯誤碼與篩選邊界），確認每個案例可回查來源；待 PAY1／OR1 共用事件 JSON Schema 定稿後複核事件欄位。 |
 | P0a 模組與 DB 整合（PAY1～PAY8） | 隔離的 PostgreSQL 18.7（Testcontainers）、正式 Flyway（`V1`＋`V2__create_payment_tables.sql`、IAM 權限 migration、Mock PSP 獨立 `classpath:mock-psp/migration/`）、候選版 `payment`／`iam`／`ordering`（OR3 `findCheckoutForPayment`）模組、Outbox／Inbox 與多實例 Relay、兩條以上獨立 DB 連線、可注入 `Clock`、`@ActiveProfiles("test")`＋`mercato.payment.provider=mock`（`MockPspControl`）、不同權限與狀態測試帳號（買家、停權買家、`OPS_ADMIN`、`SUPER_ADMIN`、單一權限點員工）。 | 執行 PAY-QA-01～17 及 PAY-QA-18（模組內指標與日誌／Trace）之當期範圍；單靠 unit mock 無法驗收唯一約束、`guard_payment`/`guard_refund`/`prevent_mutation` Trigger、租約 `lease_token`、`SKIP LOCKED`、`REPEATABLE READ` 對帳快照、`lock_timeout`/`statement_timeout`/`transaction_timeout`、獨立交易 `REQUIRES_NEW` Mock PSP 與同交易 Outbox。硬性預期逐項符合，失敗附缺陷與重驗證據。 |
 | P0a 跨模組端到端（待 `ordering` OR5／OR6、`inventory` B6、`cart` CT4） | 接入正式 `ordering` 付款裁決（OR5：`settled_payment_id`、30 分鐘寬限期與 `reacquire`、發送 `request_refund`）與取消／退款完成（OR6：`CANCELLING → CANCELLED`）、以及三份共用事件 JSON Schema（`payment-succeeded`、`payment-request-refund`、`payment-refund-completed`）雙邊驗證。 | 補驗 PAY-QA-03、04、07、08、10 中須跨模組端到端串接之子條件（雙重付款 `settled_payment_id` 自動全額退款、情境 5／6／7／8／9／10／11／12／13／A／B／C 與 R1／R2 完整閉環、OR5→OR6 升級停機順序）。 |
 | P0a 整體驗收與 P0b 壓測／告警（PAY9／OR9） | CI 連續 20 輪自動化回歸（16 項失敗情境＋R1／R2）、PostgreSQL＋Grafana LGTM 全套觀測堆疊（含 Dennis 建置之付款 12 條試跑告警規則）。 | 補驗 PAY-QA-18 的 CI 20 連過、以及 12 條 LGTM 試跑告警觸發與恢復（以過期測試資料搭配真實等待驗證）。 |
@@ -83,9 +83,9 @@ stateDiagram-v2
   1. **同鍵 20 連線併發 × 20 輪**：**每輪換用獨立新買家建立結帳**（避免單一買家 1 分鐘 10 次結帳限流誤觸 `429`），由當輪買家持同一 `Idempotency-Key` 同時送出 20 筆付款請求；另於**雙應用實例**重複驗證同鍵併發。
   2. **同鍵異內容、跨買家同鍵與過期重送**：(a) 同買家同結帳以相同 `Idempotency-Key` 換不同 `paymentMethodToken` 重送；(b) 買家乙使用與買家甲相同的 `Idempotency-Key` 對本人結帳付款；(c) 原本為 `202`（`UNKNOWN`）之付款確認成功後以同鍵重送；(d) 過 `payment_deadline_at` 後以原本的 `Idempotency-Key` 重送。
   3. **名額上限與隔離**：將扣款同時名額設為預設 50（或隔離測試值如 5），占滿名額後送出第 N+1 個買家付款請求；待名額釋放後以**同一把 `Idempotency-Key`** 重試；同時驗證查單（5）、退款（5）、對帳（1）背景名額與買家名額互不阻塞。
-  4. **無外層交易、連線池隔離與 10 秒讀主體逾時**：(a) 測試程式在 `@Transactional` 內呼叫 `PaymentGateway`；(b) 將 DB 連線池設為 `2`，讓 20 個付款請求卡在金流商等待，同時由另一位買家查詢付款清單；(c) 模擬金流商立刻回傳 HTTP 標頭但主體永不結束（測試 `sendAsync` 10 秒整次上限，防 Java 25 `HttpRequest.timeout` 陷阱）；(d) 模擬 TX1 提交當下斷線與 TX2（記錄結果）失敗。
-- **預期**　(1) 20 輪每輪皆恰好 1 筆付款列、Mock PSP 恰好 **1 次扣款**、1 個付款成功事件；400 個回應為 20 個 `200` 與 380 個 `202`，同輪 `paymentId` 相同，零 `429`；雙實例亦僅 1 次扣款。(2) 同鍵不同內容回 `409 IDEMPOTENCY_KEY_CONFLICT`；跨買家同鍵互不影響；確認後重送由 `202` 變 `200`；過期後重送回原結果且不再扣款。(3) 超出名額立刻回 `503 SERVICE_UNAVAILABLE`（附 `Retry-After`），**資料庫無新增付款列**，名額釋放後用同鍵重試成功；背景名額不拖累買家。(4) 交易內呼叫 `PaymentGateway` 立即由 `GuardedPaymentGateway` 拋例外；連線池=2 時 20 筆卡住完全不影響其他查詢；主體停滯滿 10 秒即取消轉 `Indeterminate` 回 `202`；TX1 提交斷線回 `500` 且不呼叫扣款，TX2 失敗回 `202`（交由查單補上），兩者同鍵重試皆不多扣。
-- **可查證據**　20 輪併發與 Mock `calls` 統計、連線池=2 並行查詢紀錄、10 秒慢主體中止日誌、503 無建列與同鍵重試紀錄。
+  4. **無外層交易、連線池隔離、10 秒讀主體逾時與 `503` 扣款後故障重試**：(a) 測試程式在 `@Transactional` 內呼叫 `PaymentGateway`；(b) 將 DB 連線池設為 `2`，讓 20 個付款請求卡在金流商等待，同時由另一位買家查詢付款清單；(c) 模擬金流商立刻回傳 HTTP 標頭但主體永不結束（測試 `sendAsync` 10 秒整次上限，防 Java 25 `HttpRequest.timeout` 陷阱）；(d) 模擬 TX1 提交當下斷線；(e) **模擬資料庫在金流商扣款成功後、記錄結果（TX2）前故障回 `503 SERVICE_UNAVAILABLE`**，隨後由買家以**同一把 `Idempotency-Key`** 重試（並驗證另於查單接續後再次重送）。
+- **預期**　(1) 20 輪每輪皆恰好 1 筆付款列、Mock PSP 恰好 **1 次扣款**、1 個付款成功事件；400 個回應為 20 個 `200` 與 380 個 `202`，同輪 `paymentId` 相同，零 `429`；雙實例亦僅 1 次扣款。(2) 同鍵不同內容回 `409 IDEMPOTENCY_KEY_CONFLICT`；跨買家同鍵互不影響；確認後重送由 `202` 變 `200`；過期後重送回原結果且不再扣款。(3) **明確區分 `503` 語意**：只有「金流未啟用」與「扣款名額用完（附 `Retry-After`）」才保證資料庫無新增付款列且未扣款，名額釋放後用同鍵重試成功；背景名額不拖累買家。(4) 交易內呼叫 `PaymentGateway` 立即由 `GuardedPaymentGateway` 拋例外；連線池=2 時 20 筆卡住完全不影響其他查詢；主體停滯滿 10 秒即取消轉 `Indeterminate` 回 `202`；TX1 提交斷線回 `500` 且不呼叫扣款；**資料庫於扣款成功後、記錄結果前故障（回 `503` 或降級 `202`）不代表沒有扣款**，買家以同一把 `Idempotency-Key` 重試時絕不再次呼叫 `charge`（Mock PSP 扣款次數維持 1），先回既有付款狀態（`202`）並由查單／確認流程冪等接續轉 `200 SUCCEEDED`。
+- **可查證據**　20 輪併發與 Mock `calls` 統計、連線池=2 並行查詢紀錄、10 秒慢主體中止日誌、名額用完 `503` 無建列證明、扣款後 DB 故障回 `503` 同鍵重試不重扣紀錄。
 
 <a id="pay-qa-03"></a>
 
@@ -122,10 +122,15 @@ stateDiagram-v2
   2. **±300 秒防重放視窗**：以注入 `Clock` 測時間戳為 `now - 300s`、`now + 300s`、`now - 301s`、`now + 301s`。
   3. **全部 `401` 拒絕與錯誤一致性**：分別測缺少 `X-Mercato-Timestamp`、缺少 `X-Mercato-Signature`、重複標頭、非數字時間戳、非 `v1=<64小寫hex>` 簽章、錯誤簽章、逾視窗時間戳。
   4. **雙密鑰無停機輪替**：設定 2 把密鑰（舊＋新），分別以舊密鑰、新密鑰與第三把無效密鑰簽章送出通知。
-  5. **金流商未啟用、64 KB 上限與壞 JSON**：(a) 未知或未啟用之 `{provider}`；(b) 傳送 65,536 位元組（通過）與 65,537 位元組（超限）主體，並另送一個偽造小 `Content-Length` 但實際超 64 KB 的串流主體；(c) 簽章正確但主體非合法 JSON 或缺少 `eventId` 等必要欄位。
+  5. **金流商未啟用、64 KB 上限、四種通知類型必填欄位與金額／幣別成對規則**：(a) 未知或未啟用之 `{provider}`；(b) 傳送 65,536 位元組（通過）與 65,537 位元組（超限）主體，並另送一個偽造小 `Content-Length` 但實際超 64 KB 的串流主體；(c) 簽章正確但主體非合法 JSON，或缺少 `eventId`／`type`；(d) 逐一驗證四種支援通知類型缺少任一必填欄位：
+     - `payment.succeeded`：必填 `paymentId`、`transactionId`、`amountMinor`、`currency`、`processedAt`；
+     - `payment.failed`：必填 `paymentId`、`failureCode`（選填 `transactionId`、`amountMinor`、`currency`、`processedAt`）；
+     - `refund.succeeded`：必填 `refundId`、`transactionId`（退款交易編號）、`amountMinor`、`currency`、`processedAt`；
+     - `refund.failed`：必填 `refundId`、`failureCode`（選填 `transactionId`、`amountMinor`、`currency`、`processedAt`）；
+     (e) 對 `payment.failed` 與 `refund.failed` 測試**只帶 `amountMinor` 缺 `currency`**、**只帶 `currency` 缺 `amountMinor`**、兩者同時省略（合法）、與兩者同時出現（合法並核對金額）；(f) 送出不支援的 `type`（僅帶 `eventId` 與 `type`）。
   6. **安全過濾鏈回歸（`EndpointAuthorizationMatrixIntegrationTest`）**：對 `/api/v1/webhooks/payments/mock` 送出 `POST`、`GET`、`HEAD`、`OPTIONS` 及子路徑 `/api/v1/webhooks/payments/mock/extra`；另對 `POST` 同時夾帶無效 `Authorization: Bearer bad-token`。
-- **預期**　(1) 標準向量通過；改 1 位元組或重排 JSON 皆回 `401`。(2) ±300 秒精準通過，±301 秒回 `401`。(3) 全部驗簽失敗一律回完全相同的 `401 UNAUTHENTICATED`（不洩漏哪項失敗），不寫入 `payment_webhook_events`，遞增 `mercato_payment_webhook_rejected_total{provider,reason}`，日誌不含主體、簽章與密鑰。(4) 舊新兩把密鑰皆通過（兩把皆算完才判斷），無效密鑰回 `401`。(5) 未知／未啟用 provider 回 `404 NOT_FOUND`（指標標籤記為 `unknown`）；超 64 KB 不論 `Content-Length` 皆回 `413 PAYLOAD_TOO_LARGE`；簽章正確但壞 JSON 回 `400 INVALID_REQUEST` 不落庫並告警。(6) 只有 `POST /api/v1/webhooks/payments/{provider}` 放行且 `requiredRealm` 為空；其餘方法與子路徑維持買家規則；帶無效 Bearer Token 仍回 `401`。
-- **可查證據**　§5.5 向量驗證紀錄、±300s/±301s 邊界表、64 KB 串流截斷紀錄、過濾鏈矩陣報表。
+- **預期**　(1) 標準向量通過；改 1 位元組或重排 JSON 皆回 `401`。(2) ±300 秒精準通過，±301 秒回 `401`。(3) 全部驗簽失敗一律回完全相同的 `401 UNAUTHENTICATED`（不洩漏哪項失敗），不寫入 `payment_webhook_events`，遞增 `mercato_payment_webhook_rejected_total{provider,reason}`，日誌不含主體、簽章與密鑰。(4) 舊新兩把密鑰皆通過（兩把皆算完才判斷），無效密鑰回 `401`。(5) 未知／未啟用 provider 回 `404 NOT_FOUND`（指標標籤記為 `unknown`）；超 64 KB 不論 `Content-Length` 皆回 `413 PAYLOAD_TOO_LARGE`；壞 JSON、缺四種通知類型任一必填欄位、或 `amountMinor`／`currency` 僅帶其一皆回 `400 INVALID_REQUEST`、**絕不寫入 `payment_webhook_events`（不佔用 `provider_event_id` 去重表）**並告警；四種合法通知與不支援類型（具 `eventId` 與 `type`）皆回 `200 OK` 且**無回應主體**。(6) 只有 `POST /api/v1/webhooks/payments/{provider}` 放行且 `requiredRealm` 為空；其餘方法與子路徑維持買家規則；帶無效 Bearer Token 仍回 `401`。
+- **可查證據**　§5.5 向量驗證紀錄、±300s/±301s 邊界表、64 KB 串流截斷紀錄、四種通知必填欄位與金額／幣別成對 400 不落庫矩陣、過濾鏈矩陣報表。
 
 <a id="pay-qa-06"></a>
 
@@ -197,8 +202,8 @@ stateDiagram-v2
   4. **防雙退核心競態（20 輪）與雙動作併發（50 輪）**：
      - (a) **查詢後、鎖列前插入重試並逾時回到 `MANUAL_REVIEW`**（20 輪）：員工甲執行人工結案，在 `queryRefund` 回 `NotFound` 之後、鎖定退款列之前，由員工乙觸發 Retry 且該次重試逾時後退回 `MANUAL_REVIEW`（`last_attempt_at` 已更新），再放行員工甲鎖列；
      - (b) 人工結案與後台重試同時點擊（50 輪）。
-- **預期**　(1) Retry 原子轉 `PROCESSING`（`auto_retry = false`、清空受理時間、同交易寫 IAM 審計）回 `202`；執行緒先查再送**只跑一次**，成功轉 `SUCCEEDED` 並發 `refund_completed`，失敗直接回 `MANUAL_REVIEW`（不自動重試），當機接手只查詢不再送；非 `MANUAL_REVIEW` 一律回 `409 INVALID_STATUS_TRANSITION`。(2) `OPS_ADMIN` 一律回 `403 FORBIDDEN`；非法憑證或原因回 `400 INVALID_REQUEST` 不截斷；非 `MANUAL_REVIEW` 回 `409`。(3) (a) 順便照正常流程轉 `SUCCEEDED` 發事件並回 `409 REFUND_HANDLED_BY_PROVIDER`（`providerStatus: "SUCCEEDED"`）；(b) 回 `409`（`PROCESSING`）；(c) 未滿 10 分鐘回 `409`（`RECENTLY_SENT`）；(d)(e)(f)(g) 皆允許結案，轉 `SUCCEEDED`（`settlement_method = "MANUAL"`）並同交易寫出 `refund_completed` 與 IAM 審計（`metadata.providerCheck` 分別記 `NOT_FOUND`/`FAILED`/`AMOUNT_MISMATCH`/`UNAVAILABLE`），回 `200 OK`。(4) (a) 20 輪**全部被拒**回 `409 REFUND_HANDLED_BY_PROVIDER`（`RECENTLY_SENT`）、無事件、寫 `DENIED` 審計，徹底防範線上線下各退一次；(b) 50 輪每輪恰好一方成功，兩種勝負皆出現過。
-- **可查證據**　Retry 202 與單次執行紀錄、6 種查詢結果與 10 分鐘 ±1ms 邊界表、20 輪 `last_attempt_at` 防雙退全拒證明、50 輪併發統計、IAM 審計 JSON。
+- **預期**　(1) Retry 原子轉 `PROCESSING`（`auto_retry = false`、清空受理時間、同交易寫 IAM 審計）回 `202`（回應為受理後之 `AdminRefund`）；執行緒先查再送**只跑一次**，成功轉 `SUCCEEDED` 並發 `refund_completed`，失敗直接回 `MANUAL_REVIEW`（不自動重試），當機接手只查詢不再送；非 `MANUAL_REVIEW` 一律回 `409 INVALID_STATUS_TRANSITION`（`details: { currentStatus, action: "RETRY" }`）。(2) `OPS_ADMIN` 一律回 `403 FORBIDDEN`；非法憑證或原因回 `400 INVALID_REQUEST` 不截斷；非 `MANUAL_REVIEW` 回 `409`（`action: "MANUAL_SETTLE"`）。(3) (a) 順便照正常流程轉 `SUCCEEDED` 發事件並回 `409 REFUND_HANDLED_BY_PROVIDER`（`providerStatus: "SUCCEEDED"`）；(b) 回 `409`（`PROCESSING`）；(c) 未滿 10 分鐘回 `409`（`RECENTLY_SENT`）；(d)(e)(f)(g) 皆允許結案，轉 `SUCCEEDED`（`settlement_method = "MANUAL"`）並同交易寫出 `refund_completed` 與 IAM 審計（`metadata.providerCheck` 分別記 `NOT_FOUND`/`FAILED`/`AMOUNT_MISMATCH`/`UNAVAILABLE`），回 `200 OK`；**結案 `200` 回應（`ManualSettleResult`）必包含 `providerCheck` 欄位**，但事後呼叫 `GET /api/v1/admin/refunds` 或 `GET /api/v1/admin/refunds/{refundId}` 查詢該筆退款（`AdminRefund`）時**不得包含 `providerCheck` 欄位**。(4) (a) 20 輪**全部被拒**回 `409 REFUND_HANDLED_BY_PROVIDER`（`RECENTLY_SENT`）、無事件、寫 `DENIED` 審計，徹底防範線上線下各退一次；(b) 50 輪每輪恰好一方成功，兩種勝負皆出現過。
+- **可查證據**　Retry 202 與單次執行紀錄、6 種查詢結果與 10 分鐘 ±1ms 邊界表、結案 `200` 含 `providerCheck` vs 查詢無 `providerCheck` 對照快照、20 輪 `last_attempt_at` 防雙退全拒證明、50 輪併發統計、IAM 審計 JSON。
 
 <a id="pay-qa-11"></a>
 
@@ -224,10 +229,10 @@ stateDiagram-v2
      - (c) **人工線下結案退款**：測試金流商無紀錄、金流商有失敗紀錄、與金流商有成功紀錄三種情形；
      - (d) **付款金流商失敗**：對照本地 `FAILED`（一致）、`PENDING`/`UNKNOWN`/`SUCCEEDED`（`STATUS_MISMATCH`），以及同時金額不符時（`AMOUNT_MISMATCH` 優先，一筆紀錄僅產出 1 筆差異）；
      - (e) **金流商同編號第二筆成功或不同交易編號成功**（多出筆判 `MISSING_LOCAL`）。
-  3. **差異人工處置與預設待辦**：查詢 `GET /api/v1/admin/reconciliations/discrepancies`（預設只看各日期最新報告、未處置；另測指定舊 `reportId`）；呼叫 `POST .../discrepancies/{discrepancyId}/resolve`（`payment:reconciliation:resolve`），測 `resolutionNote` 邊界（trim 4／5／500／501 Unicode 字元、控制字元）、20 人同時處置同一筆差異、以及同日重跑第 2 版報告後未解決差異是否需重新處置。
+  3. **差異人工處置與 `reportId`／`resolved` 預設行為**：查詢 `GET /api/v1/admin/reconciliations/discrepancies` 驗證三種組合：(a) **未帶 `reportId` 且未帶 `resolved`**（只看各日期最新報告、預設 `resolved = false` 未處置）；(b) **有帶 `reportId`（含舊版本報告）且未帶 `resolved`**（應回傳該報告**全部**差異，同時包含已解決與未解決）；(c) 搭配 `resolved = true`/`false` 顯式篩選。呼叫 `POST .../discrepancies/{discrepancyId}/resolve`（`payment:reconciliation:resolve`），測 `resolutionNote` 邊界（trim 4／5／500／501 Unicode 字元、控制字元）、20 人同時處置同一筆差異、以及同日重跑第 2 版報告後未解決差異是否需重新處置。
   4. **零自動改帳驗證**：於對帳產出四類差異前後，完整比對 `mercato_payment.payments`、`refunds`、`mercato_ordering.orders` 與 Mock PSP `calls`。
-- **預期**　(1) 四類差異全數精準分類，報告筆數／總額／一致數僅計成功紀錄；有差異即寫 `ERROR` 日誌並遞增 `mercato_payment_reconciliation_discrepancies_total{type}`；一致日零差異零告警。(2) (a) **退款失敗隔日成功不論交易編號相同或不同、初次或重跑，兩天皆為零差異**；(b) 成功後失敗必報 `STATUS_MISMATCH`；(c) 人工線下結案不算 `MISSING_PSP`、金流商失敗為一致、金流商成功為 `STATUS_MISMATCH`；(d)(e) 與[設計 §7.3](../design/payment.md#73-比對規則) 逐列完全吻合。(3) 非法備註回 `400`；合法處置新增不可變 `reconciliation_resolutions` 列並同交易寫審計（絕不更新 `reconciliation_discrepancies`）；20 人同時處置僅 1 人 `200`、19 人 `409 INVALID_STATUS_TRANSITION`；重跑後仍存在之差異於第 2 版重現待處置。(4) 付款、退款、訂單狀態與 Mock PSP 呼叫次數**完全零變動**，絕不自動改帳或補扣補退。
-- **可查證據**　四類差異報告 JSON、隔日成功零差異（同／異編號＋重跑）對照表、20 人併發處置統計、對帳前後零改帳快照。
+- **預期**　(1) 四類差異全數精準分類，報告筆數／總額／一致數僅計成功紀錄；有差異即寫 `ERROR` 日誌並遞增 `mercato_payment_reconciliation_discrepancies_total{type}`；一致日零差異零告警。(2) (a) **退款失敗隔日成功不論交易編號相同或不同、初次或重跑，兩天皆為零差異**；(b) 成功後失敗必報 `STATUS_MISMATCH`；(c) 人工線下結案不算 `MISSING_PSP`、金流商失敗為一致、金流商成功為 `STATUS_MISMATCH`；(d)(e) 與[設計 §7.3](../design/payment.md#73-比對規則) 逐列完全吻合。(3) 差異清單預設行為精準符合：沒帶 `reportId` 只看各日最新報告且預設未處置；**指定 `reportId` 且沒帶 `resolved` 回傳全部（含已解決與未解決）**。非法備註回 `400`；合法處置新增不可變 `reconciliation_resolutions` 列並同交易寫審計（絕不更新 `reconciliation_discrepancies`），回 `200` 與更新後之 `Discrepancy`；20 人同時處置僅 1 人 `200`、19 人 `409 INVALID_STATUS_TRANSITION`（`details: { currentStatus: "RESOLVED", action: "RESOLVE" }`）；重跑後仍存在之差異於第 2 版重現待處置。(4) 付款、退款、訂單狀態與 Mock PSP 呼叫次數**完全零變動**，絕不自動改帳或補扣補退。
+- **可查證據**　四類差異報告 JSON、隔日成功零差異（同／異編號＋重跑）對照表、`reportId` 與 `resolved` 預設行為比對表、20 人併發處置統計、對帳前後零改帳快照。
 
 <a id="pay-qa-13"></a>
 
@@ -246,10 +251,14 @@ stateDiagram-v2
 
 - **前提與步驟**　建立多筆涵蓋不同狀態、標記與退款進度的獨立資料：
   1. **買家端查詢與視野隔離**：(a) 對本人尚無付款紀錄的結帳呼叫 `GET /api/v1/checkouts/{checkoutId}/payments`；(b) 對本人有 25 筆付款嘗試的結帳查詢清單；(c) 呼叫 `GET /api/v1/payments/{paymentId}` 檢視處於 `UNKNOWN`（含 `review_reason`）、`MANUAL_REVIEW` 退款與 `SUCCEEDED` 退款的付款。
-  2. **後台端查詢、篩選與游標分頁**：呼叫 `GET /api/v1/admin/payments`、`/{paymentId}`、`refunds`、`/{refundId}`、`reconciliations/runs/{runId}`、`reports`、`/{reportId}`、`discrepancies`，逐一測試 `size`（預設 20、1、100、0、101）、連續翻頁不重不漏、竄改游標或更換篩選條件沿用舊游標，以及全部篩選參數（`status`、`needsReview`、`checkoutId`、`createdFrom`、`createdTo`、`reportId`、`targetDate`、`type`、`resolved`）。
+  2. **後台端查詢、篩選邊界與游標分頁**：呼叫 `GET /api/v1/admin/payments`、`/{paymentId}`、`refunds`、`/{refundId}`、`reconciliations/runs/{runId}`、`reports`、`/{reportId}`、`discrepancies`，逐一測試：
+     - 游標分頁：`size`（預設 20、1、100、0、101）、連續翻頁不重不漏、竄改游標或更換篩選條件沿用舊游標；
+     - **`needsReview` 篩選**：分別測 `true`、`false` 與不帶。付款確認 `needsReview=true` 回 `reviewReason` 有值者；**退款確認 `needsReview=true` 同時包含狀態為 `MANUAL_REVIEW` 與有異常標記（`reviewReason` 有值，如 `SUCCEEDED` 後出現 `PROVIDER_SUCCESS_AFTER_MANUAL`／`FAILED_AFTER_SUCCESS`）兩種**，`false` 為相反條件；
+     - **時間與日期區間邊界**：(a) 付款與退款清單之 `createdFrom`／`createdTo`：測試資料時間剛好等於 `createdFrom`（應**包含** `>=`）、剛好等於 `createdTo`（應**不含** `<`），以及 `createdFrom > createdTo`；(b) 對帳報告清單之 `targetDateFrom`／`targetDateTo`：測試報告日期剛好等於 `targetDateFrom` 與剛好等於 `targetDateTo`（**兩端皆含** `>=`、`<=`），以及 `targetDateFrom > targetDateTo`；
+     - **差異清單與退款詳情欄位**：驗證 `reportId` 有無時 `resolved` 之預設行為（對齊 PAY-QA-12），並確認 `GET /api/v1/admin/refunds` 與 `GET /api/v1/admin/refunds/{refundId}` 回應（`AdminRefund`）**不含 `providerCheck` 欄位**；另測其餘篩選（`status`、`checkoutId`、`targetDate`、`type`）。
   3. **PCI-DSS 全鏈路零敏感資料掃描**：使用具唯一辨識特徵的假付款代碼（如 `tok_probe_pci_9876`）、假 Webhook Secret、像卡號之被拒輸入與含例外堆疊之失敗路徑跑完完整流程，事後全文搜尋：`mercato_payment` 全部 7 張表、Outbox 事件、`mercato_iam.audit_logs`、應用程式日誌（含錯誤堆疊與 `toString`）、設定物件 `toString` 與全部 API 回應。
-- **預期**　(1) 無付款本人結帳回 `200` 空清單；多筆依建立時間由新到舊最多回 20 筆；買家端**絕不出現** `MANUAL_REVIEW`（只顯示 `PROCESSING`／`COMPLETED`）、`review_reason`、`attemptCount`、`nextAttemptAt`、`providerTransactionId`、`externalReferenceNo`、`manualReason`、`settledBy`、`buyerId`。(2) 後台完整呈現對應欄位；所有查詢回應皆帶 `Cache-Control: no-store`；非法 `size`／竄改或錯綁游標回 `400 INVALID_REQUEST`。(3) 全鏈路掃描完整卡號、CVV、有效期限、`tok_probe_pci_9876`、Webhook 原文／簽章、API Key／Webhook Secret **全數零命中**；`card_brand` 與 `card_last4` 僅出現於 DB 與 API 回應，絕不出現在 Outbox 事件、IAM 審計與日誌。
-- **可查證據**　買家 vs 後台回應欄位對照表、分頁與篩選測試表、全鏈路 PCI-DSS 零命中掃描報告。
+- **預期**　(1) 無付款本人結帳回 `200` 空清單；多筆依建立時間由新到舊最多回 20 筆；買家端**絕不出現** `MANUAL_REVIEW`（只顯示 `PROCESSING`／`COMPLETED`）、`review_reason`、`attemptCount`、`nextAttemptAt`、`providerTransactionId`、`externalReferenceNo`、`manualReason`、`settledBy`、`buyerId`。(2) 後台完整呈現對應欄位且 `AdminRefund` **不含 `providerCheck`**；`needsReview` 對退款精準涵蓋 `MANUAL_REVIEW` 與 `reviewReason` 有值兩類；`createdFrom` 含／`createdTo` 不含、`targetDateFrom`／`targetDateTo` 兩端皆含，起始晚於結束一律回 `400 INVALID_REQUEST`；所有查詢回應皆帶 `Cache-Control: no-store`；非法 `size`／竄改或錯綁游標回 `400 INVALID_REQUEST`。(3) 全鏈路掃描完整卡號、CVV、有效期限、`tok_probe_pci_9876`、Webhook 原文／簽章、API Key／Webhook Secret **全數零命中**；`card_brand` 與 `card_last4` 僅出現於 DB 與 API 回應，絕不出現在 Outbox 事件、IAM 審計與日誌。
+- **可查證據**　買家 vs 後台回應欄位對照表（含 `AdminRefund` 無 `providerCheck`）、`needsReview` 與時間／日期區間邊界測試表、分頁與篩選測試表、全鏈路 PCI-DSS 零命中掃描報告。
 
 <a id="pay-qa-15"></a>
 
@@ -277,7 +286,7 @@ stateDiagram-v2
   2. **路徑參數非法值邊界**：針對 `{checkoutId}`、`{paymentId}`、`{refundId}`、`{runId}`、`{reportId}`、`{discrepancyId}`、`{provider}`，僅測試**能到達端點之非法值**（含點號如 `pay.bad`、URL 編碼空白如 `pay%20bad`、65 字元字串；**不以空字串或未編碼斜線 `/` 測路徑參數**）。
   3. **DB 逾時（3s／5s／10s）與連線中斷還原**：以獨立 DB 連線持鎖不放，分別對確認付款、Webhook、退款消費者（確認於 `InboxGuard` 前以 `set_config(..., true)` 設定）、退款回報與對帳寫報告測試 `lock_timeout = 3s`、`statement_timeout = 5s`、`transaction_timeout = 10s`（驗證整筆逾時中斷連線時仍還原原本錯誤碼）。
   4. **鎖順序無死鎖驗證**：20 條連線對同一批付款、退款與對帳隨機執行 1,200 次混合操作，重複 3 輪。
-- **預期**　(1) 全部錯誤為 `application/problem+json`，含 `code`、`correlationId`、`Cache-Control: no-store`，`500` 不洩漏內部細節；優先序嚴格遵守 **`401 → 403 → 400 → 404 → 409`**，`503`/`500` 不排順序；缺必填標頭／壞 JSON 同時缺權限點時**不斷言 `400` 與 `403` 先後**，只確認未異動任何資料。(2) 可達之路徑非法值皆正確由端點處理回 `400 INVALID_REQUEST`（未知 `{provider}` 依設計回 `404 NOT_FOUND`，待 PAY1 OpenAPI 複核）。(3) 等鎖逾 3 秒（`55P03`）回 `503 SERVICE_UNAVAILABLE` 且零變更（扣款已送出而交易二失敗例外回 `202`）；整筆 10 秒逾時正確還原錯誤。(4) 3 輪共 3,600 次混合操作零 PostgreSQL 死鎖（`40P01` = 0）與零等鎖逾時。
+- **預期**　(1) 全部錯誤為 `application/problem+json`，含 `code`、`correlationId`、`Cache-Control: no-store`，`500` 不洩漏內部細節；優先序嚴格遵守 **`401 → 403 → 400 → 404 → 409`**，`503`/`500` 不排順序；缺必填標頭／壞 JSON 同時缺權限點時**不斷言 `400` 與 `403` 先後**，只確認未異動任何資料。(2) 依 `docs/api/payment-openapi.yaml`（`82b0f71`）規格，上述 7 個路徑參數之可達非法格式值均由端點回 **`404 NOT_FOUND`**。(3) 等鎖逾 3 秒（`55P03`）回 `503 SERVICE_UNAVAILABLE` 且零變更（扣款已送出而交易二失敗例外回 `202` 或 `503`，均由同鍵重試冪等接續不多扣）；整筆 10 秒逾時正確還原錯誤。(4) 3 輪共 3,600 次混合操作零 PostgreSQL 死鎖（`40P01` = 0）與零等鎖逾時。
 - **可查證據**　全部 15 種錯誤碼與複合錯誤 RFC 9457 對照表、路徑非法值回應表、3s/5s/10s 逾時紀錄、3 輪壓測死鎖計數（0）。
 
 <a id="pay-qa-17"></a>
