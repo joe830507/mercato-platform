@@ -1710,7 +1710,7 @@ OpenAPI 由後端下一步產出到 `docs/api/payment-openapi.yaml`，以下是�
 | 告警 | 試跑條件 |
 | ----- | ----- |
 | 可能重複收款或退款 | 標記 `TRANSACTION_CONFLICT`、`SUCCESS_AFTER_FAILED`、`PROVIDER_SUCCESS_AFTER_MANUAL`、`FAILED_AFTER_SUCCESS` 5 分鐘內增加 ≥ 1。**最優先** |
-| 金額不符 | `AMOUNT_MISMATCH` 或 `body_conflict` 5 分鐘內增加 ≥ 1。**最優先** |
+| 金額不符或通知無法處理 | `AMOUNT_MISMATCH`，或 `mercato_payment_webhooks_total` 的 `result` 為 `body_conflict`、`not_found`、`malformed`，5 分鐘內增加 ≥ 1。**最優先** |
 | 付款事件或指令失敗 | 兩個 topic 的 `FAILED` 5 分鐘內增加 ≥ 1。**最優先** |
 | 退款轉人工 | 5 分鐘內增加 ≥ 1 |
 | 查單到期 | `QUERY_WINDOW_EXCEEDED` 5 分鐘內增加 ≥ 1 |
