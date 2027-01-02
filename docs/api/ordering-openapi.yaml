@@ -245,12 +245,17 @@ paths:
       tags: [Orders]
       operationId: confirmReceipt
       summary: 確認收貨
-      description: DELIVERED 轉 COMPLETED。已 COMPLETED 回 200。其他狀態回 409。
+      description: |
+        DELIVERED 轉 COMPLETED。已 COMPLETED 回 200。其他狀態回 409。
+
+        400 `INVALID_REQUEST` 的 `details.errors` 欄位與代碼清單（不回顯輸入值）：
+        - `orderId` / `INVALID_FORMAT`：不符合 `^[A-Za-z0-9_-]{1,64}$`。
       security: [{buyerBearer: []}]
       x-required-permissions: ['order:own:confirm_receipt']
-      x-implementation-status: planned
+      x-implementation-status: existing
       responses:
         '200': {$ref: '#/components/responses/OrderState'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
         '401': {$ref: '#/components/responses/Unauthenticated'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFound'}
@@ -268,9 +273,17 @@ paths:
       description: |
         姓名與手機由後端遮罩，不回地址。依 createdAt、orderId 由新到舊。orderNo 只做完全比對。
         游標綁定篩選條件。
+
+        400 `INVALID_REQUEST` 的 `details.errors` 欄位與代碼清單（不回顯輸入值）：
+        - `status` / `INVALID_VALUE`：非訂單狀態。
+        - `orderNo` / `INVALID_FORMAT`：超過 64 字元或含控制字元。
+        - `createdFrom`、`createdTo` / `INVALID_FORMAT`：非帶時區偏移的日期時間。
+        - `createdFrom` / `INVALID_RANGE`：晚於 createdTo。
+        - `size` / `INVALID_VALUE`：非 1 至 100 的整數。
+        - `cursor` / `INVALID_CURSOR`：格式、檢查碼或篩選條件不符。
       security: [{staffBearer: []}]
       x-required-permissions: ['order:read']
-      x-implementation-status: planned
+      x-implementation-status: existing
       parameters:
         - $ref: '#/components/parameters/StatusFilter'
         - $ref: '#/components/parameters/OrderNoFilter'
@@ -321,10 +334,14 @@ paths:
       tags: [AdminOrders]
       operationId: getOrder
       summary: 後台訂單詳情
-      description: 含完整收件資訊與操作者、原因。
+      description: |
+        含完整收件資訊與操作者、原因。
+
+        400 `INVALID_REQUEST` 的 `details.errors` 欄位與代碼清單（不回顯輸入值）：
+        - `orderId` / `INVALID_FORMAT`：不符合 `^[A-Za-z0-9_-]{1,64}$`。
       security: [{staffBearer: []}]
       x-required-permissions: ['order:read']
-      x-implementation-status: planned
+      x-implementation-status: existing
       responses:
         '200':
           description: 訂單詳情
@@ -389,6 +406,7 @@ paths:
                   actorId: staff_demo_0001
                   reason: 商品瑕疵，取消出貨
                   occurredAt: '2026-12-26T15:00:00Z'
+        '400': {$ref: '#/components/responses/InvalidRequest'}
         '401': {$ref: '#/components/responses/Unauthenticated'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFound'}
@@ -403,12 +421,17 @@ paths:
       tags: [AdminOrders]
       operationId: acceptOrder
       summary: 接單
-      description: PAID 轉 PREPARING。已 PREPARING 回 200。其他狀態回 409。
+      description: |
+        PAID 轉 PREPARING。已 PREPARING 回 200。其他狀態回 409。
+
+        400 `INVALID_REQUEST` 的 `details.errors` 欄位與代碼清單（不回顯輸入值）：
+        - `orderId` / `INVALID_FORMAT`：不符合 `^[A-Za-z0-9_-]{1,64}$`。
       security: [{staffBearer: []}]
       x-required-permissions: ['order:ship']
-      x-implementation-status: planned
+      x-implementation-status: existing
       responses:
         '200': {$ref: '#/components/responses/OrderState'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
         '401': {$ref: '#/components/responses/Unauthenticated'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFound'}
@@ -426,9 +449,16 @@ paths:
       summary: 出貨
       description: |
         PREPARING 轉 SHIPPED。SHIPPED 時物流商與單號都相同回 200，否則 409。P0 不能修改單號。
+
+        400 `INVALID_REQUEST` 的 `details.errors` 欄位與代碼清單（不回顯輸入值）：
+        - `orderId` / `INVALID_FORMAT`：不符合 `^[A-Za-z0-9_-]{1,64}$`。
+        - `carrier`、`trackingNumber` / `REQUIRED`：缺值、非字串或全空白。
+        - `carrier`、`trackingNumber` / `INVALID_FORMAT`：含控制字元或去除前後空白後超過 50 字元。
+        - `trackingNumber` / `INVALID_FORMAT`：含英數字與連字號以外的字元。
+        無法解析 JSON 時省略 errors。
       security: [{staffBearer: []}]
       x-required-permissions: ['order:ship']
-      x-implementation-status: planned
+      x-implementation-status: existing
       requestBody:
         required: true
         content:
@@ -453,12 +483,17 @@ paths:
       tags: [AdminOrders]
       operationId: deliverOrder
       summary: 標記送達
-      description: SHIPPED 轉 DELIVERED。已 DELIVERED 回 200。其他狀態回 409。
+      description: |
+        SHIPPED 轉 DELIVERED。已 DELIVERED 回 200。其他狀態回 409。
+
+        400 `INVALID_REQUEST` 的 `details.errors` 欄位與代碼清單（不回顯輸入值）：
+        - `orderId` / `INVALID_FORMAT`：不符合 `^[A-Za-z0-9_-]{1,64}$`。
       security: [{staffBearer: []}]
       x-required-permissions: ['order:ship']
-      x-implementation-status: planned
+      x-implementation-status: existing
       responses:
         '200': {$ref: '#/components/responses/OrderState'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
         '401': {$ref: '#/components/responses/Unauthenticated'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFound'}

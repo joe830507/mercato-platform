@@ -44,6 +44,8 @@ class OrderRepository {
 
     /** Locked order row used by {@link OrderStateMachine} for CAS transitions. */
     record LockedOrder(
+            String orderNo,
+            Instant createdAt,
             String orderId,
             String checkoutId,
             String buyerId,
@@ -120,6 +122,8 @@ class OrderRepository {
             condition = condition.and(ORDERS.BUYER_ID.eq(buyerIdFilter));
         }
         SelectForUpdateStep<? extends Record> query = dsl.select(
+                        ORDERS.ORDER_NO,
+                        ORDERS.CREATED_AT,
                         ORDERS.ORDER_ID,
                         ORDERS.CHECKOUT_ID,
                         ORDERS.BUYER_ID,
@@ -141,6 +145,8 @@ class OrderRepository {
 
         var lockedQuery = skipLocked ? query.forUpdate().skipLocked() : query.forUpdate();
         return lockedQuery.fetchOptional(r -> new LockedOrder(
+                r.get(ORDERS.ORDER_NO),
+                r.get(ORDERS.CREATED_AT),
                 r.get(ORDERS.ORDER_ID),
                 r.get(ORDERS.CHECKOUT_ID),
                 r.get(ORDERS.BUYER_ID),
@@ -281,6 +287,26 @@ class OrderRepository {
                 .fetch(r -> new PaymentDueCandidate(
                         r.get(ORDERS.ORDER_ID),
                         r.get(ORDERS.PAYMENT_DEADLINE_AT)));
+    }
+
+    record CompletionCandidate(String orderId, Instant deliveredAt) {
+    }
+
+    List<CompletionCandidate> findCompletionCandidates(Instant cutoff, CompletionCandidate after, int limit) {
+        Condition cursor = after == null
+                ? DSL.noCondition()
+                : DSL.row(ORDERS.DELIVERED_AT, ORDERS.ORDER_ID)
+                        .gt(after.deliveredAt(), after.orderId());
+        return dsl.select(ORDERS.ORDER_ID, ORDERS.DELIVERED_AT)
+                .from(ORDERS)
+                .where(ORDERS.STATUS.eq(OrderStatus.DELIVERED.name()))
+                .and(ORDERS.DELIVERED_AT.le(cutoff))
+                .and(cursor)
+                .orderBy(ORDERS.DELIVERED_AT.asc(), ORDERS.ORDER_ID.asc())
+                .limit(limit)
+                .fetch(r -> new CompletionCandidate(
+                        r.get(ORDERS.ORDER_ID),
+                        r.get(ORDERS.DELIVERED_AT)));
     }
 
     /**

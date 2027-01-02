@@ -23,6 +23,7 @@ import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.function.BiConsumer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
@@ -113,6 +114,14 @@ class OrderStateMachine {
      * Executes a single order state transition per docs/design/ordering.md Section 3.2 & 3.3.
      */
     OrderTransitionResult transition(OrderTransitionRequest request) {
+        return transition(request, (order, result) -> { }).result();
+    }
+
+    record Attempt(LockedOrder order, OrderTransitionResult result) {
+    }
+
+    /** Runs onSuccess under the row lock, before commit, only for a new transition. */
+    Attempt transition(OrderTransitionRequest request, BiConsumer<LockedOrder, OrderTransitionResult> onSuccess) {
         Objects.requireNonNull(request, "request must not be null");
         if (request.actorType().isApiActor() && TransactionSynchronizationManager.isActualTransactionActive()) {
             throw new IllegalStateException(
@@ -124,27 +133,29 @@ class OrderStateMachine {
                 ? LockOperation.PAYMENT
                 : LockOperation.TRANSITION;
 
-        OrderTransitionResult result;
+        Attempt attempt;
         try {
-            result = Objects.requireNonNull(
-                    mainTransaction.execute(tx -> executeInMainTransaction(request, tx)),
+            attempt = Objects.requireNonNull(
+                    mainTransaction.execute(tx -> executeInMainTransaction(request, tx, onSuccess)),
                     "transition returned null");
         } catch (RuntimeException ex) {
             metrics.countLockTimeout(lockOperation, ex);
             throw ex;
         }
 
+        OrderTransitionResult result = attempt.result();
         // Only BUYER and STAFF rejections are persisted, and strictly AFTER the main transaction has
         // rolled back and released its row lock on orders (Section 3.3).
         if (result.outcome() == Outcome.REJECTED && request.actorType().isApiActor()) {
             recordRejectionInIndependentTransaction(request, result.currentStatus());
         }
-        return result;
+        return attempt;
     }
 
-    private OrderTransitionResult executeInMainTransaction(
+    private Attempt executeInMainTransaction(
             OrderTransitionRequest request,
-            org.springframework.transaction.TransactionStatus tx
+            org.springframework.transaction.TransactionStatus tx,
+            BiConsumer<LockedOrder, OrderTransitionResult> onSuccess
     ) {
         repository.limitWaits();
 
@@ -154,12 +165,29 @@ class OrderStateMachine {
 
         Optional<LockedOrder> maybeOrder = repository.lockOrder(request.orderId(), buyerFilter, isScan);
         if (maybeOrder.isEmpty()) {
-            return isScan
+            if (request.actorType().isApiActor()) {
+                tx.setRollbackOnly();
+            }
+            return new Attempt(null, isScan
                     ? OrderTransitionResult.skipped(request.orderId(), null)
-                    : OrderTransitionResult.notFound(request.orderId());
+                    : OrderTransitionResult.notFound(request.orderId()));
         }
 
         LockedOrder order = maybeOrder.get();
+        OrderTransitionResult result = applyLocked(request, tx, order, isScan);
+        if (result.outcome() == Outcome.TRANSITIONED) {
+            onSuccess.accept(order, result);
+            metrics.transitioned(request.trigger());
+        }
+        return new Attempt(order, result);
+    }
+
+    private OrderTransitionResult applyLocked(
+            OrderTransitionRequest request,
+            org.springframework.transaction.TransactionStatus tx,
+            LockedOrder order,
+            boolean isScan
+    ) {
         OrderStatus current = order.status();
 
         if (request.actorType().isApiActor()
@@ -244,7 +272,6 @@ class OrderStateMachine {
                 now);
 
         emitOutboxCommands(order, current, target, newVersion, request, settledPaymentId, now);
-        metrics.transitioned(request.trigger());
 
         return OrderTransitionResult.transitioned(order.orderId(), current, target, newVersion, now);
     }

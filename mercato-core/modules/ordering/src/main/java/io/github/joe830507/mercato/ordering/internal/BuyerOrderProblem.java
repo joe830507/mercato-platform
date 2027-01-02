@@ -5,7 +5,7 @@ import java.util.Map;
 import org.springframework.http.HttpStatus;
 
 /**
- * HTTP problem raised by buyer order read endpoints.
+ * HTTP problem raised by order endpoints.
  * Reasons must never echo caller-supplied input values.
  */
 final class BuyerOrderProblem extends RuntimeException {
@@ -37,6 +37,11 @@ final class BuyerOrderProblem extends RuntimeException {
         );
     }
 
+    static BuyerOrderProblem conflict(OrderStatus status, OrderTrigger action) {
+        return new BuyerOrderProblem(HttpStatus.CONFLICT, "INVALID_STATUS_TRANSITION",
+                "Order cannot perform this action", Map.of("currentStatus", status, "action", action), null);
+    }
+
     static BuyerOrderProblem notFound() {
         return new BuyerOrderProblem(
                 HttpStatus.NOT_FOUND,
@@ -51,7 +56,7 @@ final class BuyerOrderProblem extends RuntimeException {
         return new BuyerOrderProblem(
                 HttpStatus.SERVICE_UNAVAILABLE,
                 "SERVICE_UNAVAILABLE",
-                "Order query is temporarily unavailable; please try again",
+                "Order operation is temporarily unavailable; please try again",
                 Map.of(),
                 cause
         );

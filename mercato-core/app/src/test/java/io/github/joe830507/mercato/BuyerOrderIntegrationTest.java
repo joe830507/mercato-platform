@@ -356,6 +356,10 @@ class BuyerOrderIntegrationTest {
             assertThat(crossOrderNo.statusCode()).isEqualTo(200);
             assertThat(json.readTree(crossOrderNo.body()).get("items").size()).isZero();
 
+            String admin = staff();
+            ok(get(ADMIN + "?orderNo=" + order1.orderNo(), admin));
+            ok(get(ADMIN + "/" + order1.orderId(), admin));
+
             // Zero recipient PII in ordering logs
             List<String> loggedMessages = logAppender.list.stream()
                     .map(ILoggingEvent::getFormattedMessage)
@@ -413,20 +417,21 @@ class BuyerOrderIntegrationTest {
         assertThat(badCursor.at("/details/errors/0/reason").asString()).doesNotContain("tampered-val");
     }
 
-    @Test
-    void returns503WithNoStoreAndNoSqlLeakWhenQueryExceedsStatementTimeout() throws Exception {
-        Buyer buyer = activeBuyer();
+    @ParameterizedTest
+    @ValueSource(strings = {ORDERS, ADMIN, ADMIN + "/ord_timeout"})
+    void returns503WithNoStoreAndNoSqlLeakWhenQueryExceedsStatementTimeout(String path) throws Exception {
+        String token = path.startsWith(ADMIN) ? staff() : activeBuyer().token();
         try (Connection lockConn = dataSource.getConnection()) {
             lockConn.setAutoCommit(false);
             try (Statement stmt = lockConn.createStatement()) {
                 stmt.execute("LOCK TABLE mercato_ordering.orders IN ACCESS EXCLUSIVE MODE");
 
                 Instant start = Instant.now();
-                HttpResponse<String> response = get(ORDERS, buyer.token());
+                HttpResponse<String> response = get(path, token);
                 Duration elapsed = Duration.between(start, Instant.now());
 
                 assertProblem(response, 503, "SERVICE_UNAVAILABLE");
-                assertThat(elapsed).isBetween(Duration.ofSeconds(4), Duration.ofSeconds(15));
+                assertThat(elapsed).isBetween(Duration.ofSeconds(4), Duration.ofSeconds(9));
                 assertThat(response.body())
                         .doesNotContainIgnoringCase("SELECT")
                         .doesNotContainIgnoringCase("mercato_ordering")
@@ -436,5 +441,176 @@ class BuyerOrderIntegrationTest {
                 lockConn.rollback();
             }
         }
+    }
+
+    private static final String ADMIN = "/api/v1/admin/orders";
+
+    private String staff() {
+        String id = UUID.randomUUID().toString();
+        new AccountRows(jdbc).create(id, "STAFF", "ACTIVE", "OPS_ADMIN");
+        return TestTokens.staff(id, "OPS_ADMIN");
+    }
+
+    private HttpResponse<String> post(String path, String token, String body) throws Exception {
+        var request = HttpRequest.newBuilder(URI.create("http://localhost:" + port + path))
+                .header("Authorization", "Bearer " + token)
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(body)).build();
+        return HTTP.send(request, HttpResponse.BodyHandlers.ofString());
+    }
+
+    private JsonNode ok(HttpResponse<String> response) {
+        assertThat(response.statusCode()).as(response.body()).isEqualTo(200);
+        assertThat(response.headers().firstValue("Cache-Control").orElse("")).contains("no-store");
+        return json.readTree(response.body());
+    }
+
+    @Test
+    void adminReadsMaskedPagesAndFullCancellationWithHalfOpenBounds() {
+        String token = staff();
+        var buyer = activeBuyer();
+        var start = Instant.parse("2025-05-01T01:00:00.123456Z");
+        var order = seedOrder(buyer.id(), start, "CANCELLING", "王小明", "0912345678", "私人地址", true);
+        seedOrder(buyer.id(), start.plusSeconds(1), "PAID", "John Smith", "0912345678", "私人地址", false);
+        var filter = ADMIN + "?createdFrom=" + start + "&createdTo=" + start.plusSeconds(1);
+        var list = ok(get(filter, token));
+        assertThat(list.get("items").size()).isOne();
+        assertThat(list.toString()).contains("王○明", "0912-***-678", buyer.id(), order.orderNo())
+                .doesNotContain("address", "私人地址", "王小明", "0912345678");
+        assertThat(ok(get(filter + "&status=PAID", token)).get("items").size()).isZero();
+        assertThat(ok(get(ADMIN + "?orderNo=" + order.orderNo(), token)).get("items").size()).isOne();
+        var page = ADMIN + "?size=1&createdFrom=" + start + "&createdTo=" + start.plusSeconds(2);
+        var cursor = ok(get(page, token)).get("nextCursor").asString();
+        assertThat(ok(get(page + "&cursor=" + cursor, token)).toString()).contains(order.orderNo());
+        assertProblem(get(filter + "&cursor=" + cursor, token), 400, "INVALID_REQUEST");
+        assertProblem(get(ADMIN + "?createdFrom=" + start + "&createdTo=" + start.minusSeconds(1), token),
+                400, "INVALID_REQUEST");
+        assertProblem(get(ADMIN + "?createdTo=invalid", token), 400, "INVALID_REQUEST");
+        var detail = ok(get(ADMIN + "/" + order.orderId(), token));
+        assertThat(detail.toString()).contains("王小明", "0912345678", "私人地址", buyer.id());
+        assertThat(detail.at("/history/2/actorId").asString()).isEqualTo("staff_secret_01");
+        assertThat(detail.at("/cancellation/reason").asString()).isEqualTo("Secret internal staff reason");
+        assertProblem(get(ADMIN, buyer.token()), 403, "FORBIDDEN");
+        assertProblem(get(ADMIN, null), 401, "UNAUTHENTICATED");
+        assertProblem(get(ADMIN + "/ord.bad", token), 400, "INVALID_REQUEST");
+    }
+
+    @Test
+    void fulfillsAndConfirmsExactlyOnceWithAuditAndOwnership() throws Exception {
+        String token = staff();
+        var buyer = activeBuyer();
+        var order = seedOrder(buyer.id(), Instant.parse("2025-02-01T01:00:00Z"), "PAID",
+                "秘密名字", "0912345678", "秘密地址", false);
+        String path = ADMIN + "/" + order.orderId();
+        String confirm = ORDERS + "/" + order.orderId() + "/confirm-receipt";
+        assertProblem(post(path + "/accept", buyer.token(), ""), 403, "FORBIDDEN");
+        assertProblem(post(confirm, token, ""), 403, "FORBIDDEN");
+        assertProblem(post(confirm, buyer.token(), ""), 409, "INVALID_STATUS_TRANSITION");
+        assertProblem(post(ADMIN + "/missing/accept", token, ""), 404, "NOT_FOUND");
+        assertThat(jdbc.queryForObject("""
+                SELECT count(*) FROM mercato_iam.audit_logs WHERE resource_id = 'missing'
+                AND action = 'ORDER_ACCEPT' AND outcome = 'DENIED' AND metadata->>'code' = 'NOT_FOUND'
+                """, Integer.class)).isOne();
+        for (int i = 0; i < 2; i++) {
+            assertThat(ok(post(path + "/accept", token, "")).get("status").asString()).isEqualTo("PREPARING");
+        }
+        String shipment = """
+                {"carrier":" TCAT ","trackingNumber":" TRK-01 "}
+                """;
+        for (String bad : List.of("{", "{}", shipment.replace("TCAT", " "), shipment.replace("TCAT", "a".repeat(51)),
+                shipment.replace("TRK-01", "a".repeat(51)), shipment.replace("TRK-01", "A B"),
+                shipment.replace("TRK-01", "A*"), shipment.replace("TCAT", "A\\nB"))) {
+            assertProblem(post(path + "/ship", token, bad), 400, "INVALID_REQUEST");
+        }
+        for (int i = 0; i < 2; i++) {
+            var state = ok(post(path + "/ship", token, shipment));
+            assertThat(state.get("status").asString()).isEqualTo("SHIPPED");
+            assertThat(state.toString()).doesNotContain("recipient", "秘密名字", "0912345678", "秘密地址");
+        }
+        var conflict = assertProblem(post(path + "/ship", token, shipment.replace("TCAT", "OTHER")),
+                409, "INVALID_STATUS_TRANSITION");
+        assertThat(conflict.at("/details/action").asString()).isEqualTo("SHIP");
+        assertThat(conflict.at("/details/currentStatus").asString()).isEqualTo("SHIPPED");
+        assertProblem(post(path + "/ship", token, shipment.replace("01", "02")), 409, "INVALID_STATUS_TRANSITION");
+        for (int i = 0; i < 2; i++) {
+            assertThat(ok(post(path + "/deliver", token, "")).get("status").asString()).isEqualTo("DELIVERED");
+        }
+        assertProblem(post(confirm, activeBuyer().token(), "{}"), 404, "NOT_FOUND");
+        for (int i = 0; i < 2; i++) {
+            assertThat(ok(post(confirm, buyer.token(), "")).get("status").asString()).isEqualTo("COMPLETED");
+        }
+        var detail = ok(get(path, token));
+        assertThat(detail.get("history").size()).isEqualTo(6);
+        assertThat(detail.at("/history/5/actorId").asString()).isEqualTo(buyer.id());
+        assertThat(detail.at("/shipment/trackingNumber").asString()).isEqualTo("TRK-01");
+        var audit = jdbc.queryForList("""
+                SELECT row_to_json(a)::text FROM mercato_iam.audit_logs a
+                WHERE resource_id = ? AND action LIKE 'ORDER_%'
+                """, String.class, order.orderId());
+        assertThat(audit).hasSize(5);
+        assertThat(audit.toString()).contains("ORDER_ACCEPT", "ORDER_SHIP", "ORDER_DELIVER", "DENIED",
+                "INVALID_STATUS_TRANSITION", order.orderNo(), "TRK-01").doesNotContain("秘密名字", "0912345678", "秘密地址");
+    }
+
+    @Test
+    void adminDetailKeepsSnapshotAcrossConcurrentAccept() throws Exception {
+        var token = staff();
+        var order = seedOrder(activeBuyer().id(), Instant.parse("2025-02-01T01:00:00Z"), "PAID",
+                "Test", "0912345678", "Address", false);
+        var path = ADMIN + "/" + order.orderId();
+        try (Connection lock = dataSource.getConnection(); Statement stmt = lock.createStatement()) {
+            lock.setAutoCommit(false);
+            stmt.execute("LOCK TABLE mercato_ordering.order_items IN ACCESS EXCLUSIVE MODE");
+            var read = java.util.concurrent.CompletableFuture.supplyAsync(() -> get(path, token));
+            try {
+                org.awaitility.Awaitility.await().atMost(Duration.ofSeconds(3)).until(() ->
+                        jdbc.queryForObject("""
+                                SELECT EXISTS (SELECT 1 FROM pg_locks
+                                WHERE relation = 'mercato_ordering.order_items'::regclass AND NOT granted)
+                                """, Boolean.class));
+                ok(post(path + "/accept", token, ""));
+            } finally {
+                lock.rollback();
+            }
+            var snapshot = ok(read.get(5, java.util.concurrent.TimeUnit.SECONDS));
+            assertThat(snapshot.get("status").asString()).isEqualTo("PAID");
+            assertThat(snapshot.get("history").size()).isEqualTo(2);
+            assertThat(ok(get(path, token)).at("/history/2/toStatus").asString()).isEqualTo("PREPARING");
+        }
+    }
+
+    private String singlePermission(String realm, String role, String permission) {
+        var timestamp = Timestamp.from(Instant.parse("2025-01-01T00:00:00Z"));
+        jdbc.update("""
+                INSERT INTO mercato_iam.roles (role_id, role_code, realm_type, scope_type, display_name, is_system,
+                    allows_reserved, version, created_at, updated_at)
+                VALUES (gen_random_uuid(), ?, ?, 'PLATFORM', 'Ordering', false, false, 1, ?, ?)
+                """, role, realm, timestamp, timestamp);
+        jdbc.update("""
+                INSERT INTO mercato_iam.role_permissions (role_id, permission_code, allows_reserved, is_reserved, created_at)
+                SELECT role_id, ?, false, false, ? FROM mercato_iam.roles WHERE role_code=?
+                """, permission, timestamp, role);
+        String id = UUID.randomUUID().toString();
+        new AccountRows(jdbc).create(id, realm, "ACTIVE", role);
+        return realm.equals("STAFF") ? TestTokens.staff(id) : TestTokens.buyer(id);
+    }
+
+    @Test
+    void checksReadShipAndConfirmPermissionsIndependently() throws Exception {
+        var reader = singlePermission("STAFF", "ORDER_READER", "order:read");
+        var shipper = singlePermission("STAFF", "ORDER_SHIPPER", "order:ship");
+        var buyer = singlePermission("BUYER", "BUYER_READER", "order:own:read");
+        ok(get(ADMIN, reader));
+        assertProblem(get(ADMIN, shipper), 403, "FORBIDDEN");
+        assertProblem(get(ADMIN + "/missing", shipper), 403, "FORBIDDEN");
+        for (String action : List.of("accept", "ship", "deliver")) {
+            String path = ADMIN + "/missing_permission/" + action;
+            String body = """
+                    {"carrier":"test","trackingNumber":"OK"}
+                    """;
+            assertProblem(post(path, reader, body), 403, "FORBIDDEN");
+            assertProblem(post(path, shipper, body), 404, "NOT_FOUND");
+        }
+        assertProblem(post(ORDERS + "/missing/confirm-receipt", buyer, ""), 403, "FORBIDDEN");
     }
 }

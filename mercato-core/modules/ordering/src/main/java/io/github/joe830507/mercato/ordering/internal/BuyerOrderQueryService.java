@@ -151,7 +151,7 @@ class BuyerOrderQueryService {
         );
     }
 
-    private OrderItemView toItemView(OrderItemRow row) {
+    OrderItemView toItemView(OrderItemRow row) {
         return new OrderItemView(
                 row.skuId(),
                 row.productId(),
