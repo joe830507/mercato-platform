@@ -1384,14 +1384,14 @@ public interface WebhookAdapter {
 
 | 介面 | Stripe | 注意 |
 | ----- | ----- | ----- |
-| `charge` | 建立並確認 PaymentIntent：`confirm=true`、`error_on_requires_action=true`，`metadata` 放 `paymentId`，冪等鍵為 `paymentId` | 卡片被拒轉 `Failed`；需要 3D 驗證的卡也會直接失敗，見 [Q1](#182-待決定事項) |
+| `charge` | 建立並確認 PaymentIntent：`confirm=true`、`error_on_requires_action=true`，`metadata` 放 `paymentId`，冪等鍵為 `paymentId` | 卡片被拒轉 `Failed`；需要 3D 驗證的卡當作被拒，轉 `Failed`，原因是 `AUTHENTICATION_REQUIRED`，見[已定事項](#183-已定事項) |
 | `queryPayment` | 有編號就直接讀取；沒有編號就以 `created` 範圍[列出 PaymentIntent](https://docs.stripe.com/api/payment_intents/list)，比對 `metadata` | 不用 Search：[剛建立的資料不保證查得到](https://docs.stripe.com/search)。也不可用重送建立來查詢 |
 | `refund` | 建立 Refund，`metadata` 放 `refundId`，冪等鍵為 `refundId` | 狀態 `pending`、`requires_action` 轉 `Processing`；`failed`、`canceled` 轉 `Failed` |
 | `queryRefund` | 有編號直接讀取，否則依 PaymentIntent 列出再比對 `metadata` | – |
 | `fetchSettlementRecords` | 列出 Balance Transaction，以來源的 Charge 或 Refund 的金額與建立時間為準 | 範圍前後多抓一小時再過濾，避免入帳時間與建立時間差幾秒 |
 | `WebhookAdapter` | `Stripe-Signature` 的 `t` 與 `v1`，待簽內容同樣是時間戳、`.`、原始主體，容許 5 分鐘 | 訂閱 `charge.succeeded`（自帶卡別與時間）、`payment_intent.payment_failed`、`refund.*`。雜湊排除會變動的欄位 |
 
-**核心不必改**：確認服務、退款執行、對帳、去重、審計都只用上面的型別。P1 新增的是轉接器、設定與前端的卡片元件。例外是 3D 驗證：它需要新的付款狀態與前端跳轉，若決定支援就要改核心。
+**核心不必改**：確認服務、退款執行、對帳、去重、審計都只用上面的型別。P1 新增的是轉接器、設定與前端的卡片元件，另外在發起付款補上[失敗上限](#十五後續階段)。3D 驗證 P1 不支援；以後要支援時，需要新的付款狀態與前端跳轉，會改到核心。
 
 兩個 Stripe 的行為要先知道：
 
@@ -1536,7 +1536,7 @@ OpenAPI 由後端下一步產出到 `docs/api/payment-openapi.yaml`，以下是�
 | `INSUFFICIENT_FUNDS` | 餘額或額度不足 |
 | `CARD_EXPIRED` | 卡片過期 |
 | `INVALID_PAYMENT_METHOD` | 付款代碼無效或已用過 |
-| `AUTHENTICATION_REQUIRED` | 需要額外驗證，P0、P1 預設不支援 |
+| `AUTHENTICATION_REQUIRED` | 這張卡需要 3D 驗證，P1 不支援，當作被拒。請買家換一張卡 |
 | `PROVIDER_REJECTED` | 金流商明確拒絕，其他原因 |
 | `NOT_PROCESSED` | 沒有處理到，沒有扣款 |
 | `DEADLINE_PASSED` | 送出前已超過期限，沒有扣款 |
@@ -1718,11 +1718,17 @@ OpenAPI 由後端下一步產出到 `docs/api/payment-openapi.yaml`，以下是�
 **P1**
 
 * 新增 Stripe 轉接器與前端卡片元件。切換後舊的 `mock` 付款不再查單與退款，正式資料不可與 Mock 混用同一個資料庫。
+* **上線前要完成**：同一次結帳的付款失敗上限，例如 10 次，防止盜刷測卡。確切次數與錯誤碼在 P1 設計時決定。
 * 後台畫面使用 [11.1](#111-端點) 的端點；對帳匯出另外設計。
 * 付款失敗若要通知買家，再加事件類型，`ordering` 會略過不認得的類型。
 
-**P2**
+**正式上線前**
 
+* 依會計與稅務規定，訂出付款、退款與對帳紀錄的保存期限。
+
+**P2 或之後**
+
+* 3D 驗證：新增付款狀態與前端跳轉。
 * 部分退款：`uq_refunds_payment` 改為每張訂單一次，外鍵不再包含金額，改以累計退款金額檢查上限。
 * 多賣家：付款仍以結帳為單位，撥款與分帳另建資料表，不改付款狀態機。
 * 拆服務：`findCheckoutForPayment` 變成遠端呼叫，要加逾時並在失敗時回 `503`；事件改走 Kafka，契約不變。
@@ -1852,13 +1858,7 @@ OpenAPI 由後端下一步產出到 `docs/api/payment-openapi.yaml`，以下是�
 
 ### 18.2 待決定事項
 
-都不影響 P0 開工，P1 接 Stripe 之前要有答案。
-
-| # | 問題 | 建議 | 由誰決定 |
-| :-----: | ----- | ----- | ----- |
-| Q1 | P1 要不要支援 3D 驗證 | 第一版不支援，需要驗證的卡視為被拒，請買家換卡。要支援就得新增付款狀態與前端跳轉，會改到核心 | 產品 |
-| Q2 | 同一次結帳可以嘗試付款幾次 | P0 不限制。P1 前加上限，例如 10 次失敗後不可再試，避免被用來大量測試盜刷卡號 | 產品 |
-| Q3 | 付款、退款與對帳紀錄保存多久 | P0 不刪除。正式上線前由 owner 依會計與稅務規定訂出期限 | owner |
+沒有。原本的三題已由 owner 於 2027-01-02 決定，結果見 [18.3](#183-已定事項)。
 
 ### 18.3 已定事項
 
@@ -1866,6 +1866,10 @@ OpenAPI 由後端下一步產出到 `docs/api/payment-openapi.yaml`，以下是�
 * 付款失敗 P0 不發事件；付款事件只有成功與退款完成兩種。
 * 自動重試間隔、查單間隔、手動對帳最早 90 天，都可依試跑結果調整設定或程式，不需要再拍板。
 * P0 沒有修改付款狀態的後台功能，異常付款由人工在金流商後台處理並記錄處置。
+* 以下三項由 owner 於 2027-01-02 決定：
+  * **P1 先不支援 3D 驗證**。需要驗證的卡當作被拒，付款轉 `FAILED`，請買家換一張卡。支援 3D 驗證留待後續擴充。
+  * **P0 不限制付款失敗次數**，由 15 分鐘的付款期限控管。P1 上線前補上失敗上限，例如 10 次，防止盜刷測卡。
+  * **付款、退款與對帳紀錄第一版不刪除**。正式上線前依會計與稅務規定訂出保存期限。這些表有 trigger 擋刪除，到時要一併以 migration 調整。
 
 ## 十九、交接重點
 
