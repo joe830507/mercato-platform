@@ -1075,6 +1075,21 @@ sequenceDiagram
 * **金流商回「已受理、處理中」**：不算失敗、不消耗次數，每 10 分鐘查一次，從第一次受理算起最長 24 小時，超過轉 `MANUAL_REVIEW`（`PENDING_TIMEOUT`）。
 * 每 5 秒掃一次，同時最多 5 筆。金額不符直接轉 `MANUAL_REVIEW`（`AMOUNT_MISMATCH`），不重試。
 
+**退款失敗代碼（`refunds.last_failure_code`）**
+
+| `last_failure_code` | 來源 | 意思 |
+| ----- | ----- | ----- |
+| `PROVIDER_REJECTED` | 金流商 | 金流商明確拒絕退款，或其他無法對應的拒絕原因 |
+| `INSUFFICIENT_FUNDS` | 金流商 | 商戶於金流商帳戶餘額不足，無法退款 |
+| `CARD_EXPIRED` | 金流商 | 原付款卡片已過期或失效，金流商無法原路退回 |
+| `INVALID_REQUEST` | 金流商 | 金流商回報退款請求無效（例如原交易不存在、不可退款或已退過） |
+| `PROVIDER_INDETERMINATE` | 系統 | 呼叫金流商逾時、斷線、5xx 或回應不明，無法確定結果 |
+| `NOT_PROCESSED` | 系統 | 連續當機或重試機會耗盡後，向金流商查詢仍查無此筆退款 |
+| `PENDING_TIMEOUT` | 系統 | 金流商受理後持續處理中超過最長等待時間（預設 24 小時） |
+| `AMOUNT_MISMATCH` | 系統 | 金流商回報的退款金額或幣別與我方紀錄不符 |
+
+轉接器負責把金流商的明確失敗代碼對應到前四項，對不到的用 `PROVIDER_REJECTED`，原始代碼只進日誌。
+
 **為什麼每次都先查**：金流商的冪等鍵通常只保留一段時間，過了就會當成新的退款。例如 [Stripe 在至少 24 小時後刪除](https://docs.stripe.com/api/idempotent_requests)。自動重試都在 9 小時內，但後台重試可能在幾天後。先查的結果不受保留時間影響；冪等鍵則補上「查詢當下請求還在路上」的空隙。兩層都要有。
 
 ### 6.3 後台重試

@@ -155,7 +155,7 @@ public class OutboxRelay {
 
         // Present at 0 from the start, so that increase() sees the first failure of a topic.
         List.of(EventTopics.CATALOG_EVENTS_V1, EventTopics.ORDER_EVENTS_V1, EventTopics.PAYMENT_EVENTS_V1,
-                        EventTopics.BEHAVIOR_EVENTS_V1)
+                        EventTopics.PAYMENT_COMMANDS_V1, EventTopics.BEHAVIOR_EVENTS_V1)
                 .forEach(topic -> failedCounter(meterRegistry, topic));
 
         String eventsTable = properties.getSchema() + ".outbox_events";

@@ -1168,6 +1168,21 @@ components:
         * DEADLINE_PASSED 送出前已超過期限，沒有扣款
       examples: [CARD_DECLINED, INSUFFICIENT_FUNDS, CARD_EXPIRED, INVALID_PAYMENT_METHOD,
         AUTHENTICATION_REQUIRED, PROVIDER_REJECTED, NOT_PROCESSED, DEADLINE_PASSED]
+    RefundFailureCode:
+      type: string
+      description: |
+        退款最近一次失敗代碼。用戶端須容忍未知值。
+
+        * PROVIDER_REJECTED 金流商明確拒絕退款，或其他無法對應的拒絕原因
+        * INSUFFICIENT_FUNDS 商戶於金流商帳戶餘額不足，無法退款
+        * CARD_EXPIRED 原付款卡片已過期或失效，金流商無法原路退回
+        * INVALID_REQUEST 金流商回報退款請求無效（例如原交易不存在、不可退款或已退過）
+        * PROVIDER_INDETERMINATE 呼叫金流商逾時、斷線、5xx 或回應不明，無法確定結果
+        * NOT_PROCESSED 連續當機或重試機會耗盡後，向金流商查詢仍查無此筆退款
+        * PENDING_TIMEOUT 金流商受理後持續處理中超過最長等待時間（預設 24 小時）
+        * AMOUNT_MISMATCH 金流商回報的退款金額或幣別與我方紀錄不符
+      examples: [PROVIDER_REJECTED, INSUFFICIENT_FUNDS, CARD_EXPIRED, INVALID_REQUEST,
+        PROVIDER_INDETERMINATE, NOT_PROCESSED, PENDING_TIMEOUT, AMOUNT_MISMATCH]
     PaymentRequest:
       type: object
       description: 多餘的欄位回 400，避免卡號或 CVC 被當成其他欄位送來。
@@ -1318,9 +1333,10 @@ components:
         nextAttemptAt: {type: [string, 'null'], format: date-time, description: 下次執行或租約到期時間。}
         providerAcceptedAt: {type: [string, 'null'], format: date-time, description: 金流商受理且處理中的起始時間。}
         failureCode:
-          type: [string, 'null']
-          description: |
-            最近一次失敗代碼，例如 PENDING_TIMEOUT、AMOUNT_MISMATCH。用戶端須容忍未知值。
+          description: 最近一次失敗代碼，詳見 RefundFailureCode。用戶端須容忍未知值。
+          oneOf:
+            - $ref: '#/components/schemas/RefundFailureCode'
+            - type: 'null'
         reviewReason:
           type: [string, 'null']
           description: |

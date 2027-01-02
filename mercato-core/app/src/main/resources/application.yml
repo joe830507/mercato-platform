@@ -79,6 +79,8 @@ mercato:
   payment:
     # Payment provider: none (default) or mock (local/test profiles only). Any other value or profile fails startup.
     provider: ${MERCATO_PAYMENT_PROVIDER:none}
+    # How often the refund backlog gauges query the database
+    metrics-sample-interval: 30s
     charge:
       max-concurrent: 50
     gateway:
@@ -87,6 +89,7 @@ mercato:
     query:
       window: 24h
     refund:
+      scan-interval: 5s
       retry-delays:
         - 1m
         - 5m
