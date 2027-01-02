@@ -136,6 +136,48 @@ The same holds for lines written before the application context has built the Op
 and after it has closed it. Passwords, tokens, cookies, e-mail addresses and database row values
 are masked by pattern matching before export, which cannot recognize every secret: do not log them.
 
+## Inventory alerts
+
+In Grafana, open **Alerting → Alert rules → Mercato Inventory**. The local
+contact point sends firing and resolved notifications to
+`inventory@example.invalid` in Mailpit. Use **Explore → Prometheus** to
+inspect the OTLP metrics with `job="mercato-core"` and the JVM's `instance` label.
+
+| Alert | Condition |
+| --- | --- |
+| Large adjustment | At least one adjustment tagged `size="large"` in 5 minutes. The default magnitude is 1,000 units. |
+| Adjustment frequency | More than 20 adjustments in 5 minutes across all directions and sizes. |
+| Overdue HELD | The oldest reservation is more than 300 seconds past its payment deadline for 5 minutes. |
+| Command rejected | At least one `rejected` or `not_found` result in 5 minutes. |
+| Command failed | At least one outbox transition to `FAILED` in 5 minutes for `mercato.inventory.commands.v1`. |
+| Reconciliation | A nonzero mismatch count alerts immediately. No successful check in over 26 hours alerts after 5 minutes. |
+
+The rules evaluate once a minute. Counter queries use the observed changes in
+cumulative OTLP samples per JVM before summing them. As with the Catalog rules,
+the window boundary follows the available samples. Shared database gauges use
+the maximum fresh value. The overdue rule filters NaN and other invalid values
+like the Catalog backlog rule. An evaluation with no valid samples clears its
+pending condition. The last-success gauge starts at zero in each JVM, and a
+successful check normally runs about a minute after startup. If every replica
+restarts, the live gauges lose their previous reconciliation results. A
+reported zero lasting five minutes triggers the last-success alert. Missing
+telemetry by itself does not trigger an Inventory alert.
+
+- **Command failed**. Find the failed outbox event by topic and inspect its
+  last error, retry count, correlation ID and trace. If compensation exhausted
+  its attempts, check the checkout, reservation and stock movements before
+  coordinating recovery with the owning team.
+- **Reconciliation**. For a missing success, check scheduler and database
+  errors. For mismatches, capture the reconciliation findings and follow the
+  owner-approved recovery steps in the inventory design. [Reconciliation procedure](../../docs/design/inventory.md#十一帳實核對)
+- **Overdue HELD**. Compare the oldest overdue age and reservation count, check
+  checkout state, then inspect inventory command backlog, failures and relay
+  logs using the checkout's correlation ID. Verify that the affected
+  reservations progress and that the oldest overdue age returns below the
+  alert threshold.
+
+`mercato_inventory_orphan_scan_total` is pending B6.
+
 ## Health Verification
 
 ```bash

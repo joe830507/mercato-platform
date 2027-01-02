@@ -88,6 +88,7 @@ services:
     volumes:
       - ./grafana/iam.yaml:/otel-lgtm/grafana/conf/provisioning/alerting/iam.yaml:ro
       - ./grafana/catalog.yaml:/otel-lgtm/grafana/conf/provisioning/alerting/catalog.yaml:ro
+      - ./grafana/inventory.yaml:/otel-lgtm/grafana/conf/provisioning/alerting/inventory.yaml:ro
     ports:
       - "127.0.0.1:${GRAFANA_PORT:-3000}:3000"
       - "127.0.0.1:${OTLP_GRPC_PORT:-4317}:4317"
