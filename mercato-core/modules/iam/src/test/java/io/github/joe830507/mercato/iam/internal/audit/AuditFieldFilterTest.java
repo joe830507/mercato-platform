@@ -73,6 +73,24 @@ class AuditFieldFilterTest {
     }
 
     @Test
+    void orderStatesExcludePersonalDataAndKeepShippingFieldsOnlyForOrders() {
+        Map<String, Object> shipping = Map.of("carrier", "POST", "trackingNumber", "TRACK-1");
+        Map<String, Object> state = new LinkedHashMap<>(shipping);
+        state.put("status", "SHIPPED");
+        state.put("version", 3);
+        state.put("recipientName", "Someone");
+        state.put("shippingAddress", "Somewhere");
+        state.put("orderNo", "ORD-1");
+        state.put("roleCode", "BUYER");
+
+        assertThat(filter.filterState("order", state, blocked)).isEqualTo(Map.of(
+                "status", "SHIPPED", "version", 3, "carrier", "POST", "trackingNumber", "TRACK-1"));
+        assertThat(filter.filterState("account", shipping, blocked)).isEmpty();
+        assertThat(filter.filterState("product", shipping, blocked)).isEmpty();
+        assertThat(blocked).isEmpty();
+    }
+
+    @Test
     void catalogFieldsAreNotAllowedInOtherStates() {
         Map<String, Object> state = Map.of("status", "ACTIVE", "name", "Someone", "title", "x", "sellerId", "x");
 

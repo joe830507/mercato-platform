@@ -672,9 +672,9 @@ class RoleAdministrationIntegrationTest {
             assertThat(body.get("hasMore").asBoolean()).isEqualTo(page < 2);
             cursor = "&cursor=" + body.get("nextCursor").asString("");
         }
-        assertThat(all).hasSize(25).doesNotHaveDuplicates();
+        assertThat(all).hasSize(26).doesNotHaveDuplicates();
         assertThat(all).extracting(permission -> permission.get("permissionCode").asString())
-                .containsOnlyOnce("inventory:stock:read");
+                .containsOnlyOnce("inventory:stock:read", "order:own:confirm_receipt");
         assertThat(all.getFirst().propertyNames())
                 .containsExactlyInAnyOrder("permissionCode", "description", "reserved");
         assertThat(all.stream().filter(permission -> permission.get("reserved").asBoolean())

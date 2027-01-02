@@ -482,7 +482,7 @@ class IamSchemaMigrationTest {
 
     @Test
     void seedsPermissionsWithExactlyFiveReserved() {
-        assertThat(count("mercato_iam.permissions")).isEqualTo(25);
+        assertThat(count("mercato_iam.permissions")).isEqualTo(26);
         assertThat(jdbc.queryForList(
                 "SELECT permission_code FROM mercato_iam.permissions WHERE is_reserved", String.class))
                 .containsExactlyInAnyOrder("iam:role:manage", "iam:account:create", "iam:account:disable",
@@ -505,7 +505,7 @@ class IamSchemaMigrationTest {
                 "iam:self:read", "iam:self:revoke_sessions");
         assertThat(permissionsOf("BUYER")).containsExactlyInAnyOrder(
                 "iam:self:read", "iam:self:revoke_sessions", "cart:own:manage", "checkout:own:create",
-                "order:own:read", "order:own:cancel");
+                "order:own:read", "order:own:cancel", "order:own:confirm_receipt");
     }
 
     @Test
@@ -520,6 +520,20 @@ class IamSchemaMigrationTest {
                 JOIN mercato_iam.roles r ON r.role_id = rp.role_id
                 WHERE rp.permission_code = 'inventory:stock:read'
                 """, String.class)).containsExactlyInAnyOrder("SUPER_ADMIN", "OPS_ADMIN");
+    }
+
+    @Test
+    void repeatingConfirmReceiptMigrationKeepsOnlyTheBuyerGrant() {
+        ScriptUtils.executeSqlScript(connection,
+                new ClassPathResource("db/migration/iam/V5__add_order_confirm_receipt_permission.sql"));
+
+        assertThat(count("mercato_iam.permissions WHERE permission_code = 'order:own:confirm_receipt' AND NOT is_reserved"))
+                .isEqualTo(1);
+        assertThat(jdbc.queryForList("""
+                SELECT r.role_code FROM mercato_iam.role_permissions rp
+                JOIN mercato_iam.roles r ON r.role_id = rp.role_id
+                WHERE rp.permission_code = 'order:own:confirm_receipt'
+                """, String.class)).containsExactly("BUYER");
     }
 
     // Upgrade from V2
@@ -550,7 +564,7 @@ class IamSchemaMigrationTest {
 
         // Once the rows are resolved, the same migration runs without a Flyway repair.
         database.update("DELETE FROM mercato_iam.users_profile");
-        assertThat(flyway(url, "latest").migrate().migrationsExecuted).isEqualTo(2);
+        assertThat(flyway(url, "latest").migrate().migrationsExecuted).isEqualTo(3);
     }
 
     @Test
