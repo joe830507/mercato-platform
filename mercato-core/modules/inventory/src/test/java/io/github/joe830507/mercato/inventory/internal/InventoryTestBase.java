@@ -69,7 +69,7 @@ abstract class InventoryTestBase {
     final InventoryMetrics inventoryMetrics = new InventoryMetrics(metrics, 1000);
 
     final InventoryService inventory = new InventoryService(
-            repository(), TRANSACTIONS, Clock.fixed(NOW, ZoneOffset.UTC), inventoryMetrics, 99);
+            repository(), TRANSACTIONS, Clock.fixed(NOW, ZoneOffset.UTC), inventoryMetrics, new InventoryLimits(50, 99));
 
     /** jOOQ must join the Spring transaction, as it does in the application. */
     static InventoryRepository repository() {

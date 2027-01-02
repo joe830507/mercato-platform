@@ -21,6 +21,14 @@
         </dependency>
         <dependency>
             <groupId>io.github.joe830507.mercato</groupId>
+            <artifactId>mercato-catalog</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>io.lettuce</groupId>
+            <artifactId>lettuce-core</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>io.github.joe830507.mercato</groupId>
             <artifactId>mercato-inventory</artifactId>
         </dependency>
         <dependency>

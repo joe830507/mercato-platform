@@ -28,7 +28,7 @@ import java.util.Optional;
 import java.util.Set;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
@@ -42,6 +42,7 @@ import org.springframework.transaction.support.TransactionTemplate;
  * goes through {@link #inLockOrder}, so overlapping checkouts queue instead of deadlocking.
  */
 @Service
+@EnableConfigurationProperties(InventoryLimits.class)
 class InventoryService implements InventoryModuleApi {
 
     private static final Logger log = LoggerFactory.getLogger(InventoryService.class);
@@ -50,19 +51,19 @@ class InventoryService implements InventoryModuleApi {
     private final TransactionTemplate transaction;
     private final Clock clock;
     private final InventoryMetrics metrics;
-    private final int maxQuantityPerLine;
+    private final InventoryLimits limits;
 
     InventoryService(
             InventoryRepository repository,
             PlatformTransactionManager transactionManager,
             Clock clock,
             InventoryMetrics metrics,
-            @Value("${mercato.inventory.max-quantity-per-line:99}") int maxQuantityPerLine
+            InventoryLimits limits
     ) {
         this.repository = repository;
         this.clock = clock;
         this.metrics = metrics;
-        this.maxQuantityPerLine = maxQuantityPerLine;
+        this.limits = limits;
         this.transaction = new TransactionTemplate(transactionManager);
         // A savepoint inside a caller's transaction, a new transaction otherwise. A refused command
         // can then undo its own partial work without marking the caller's transaction rollback-only.
@@ -372,12 +373,15 @@ class InventoryService implements InventoryModuleApi {
         if (lines == null || lines.isEmpty()) {
             throw new IllegalArgumentException("lines must not be empty");
         }
+        if (lines.size() > limits.maxDistinctSkus()) {
+            throw new IllegalArgumentException("too many distinct SKUs");
+        }
         if (lines.stream().map(ReservationLine::skuId).distinct().count() != lines.size()) {
             throw new IllegalArgumentException("lines must not repeat a skuId");
         }
         // Checked here and not in ReservationLine, which also reads lines stored under an older limit.
-        if (lines.stream().anyMatch(line -> line.quantity() > maxQuantityPerLine)) {
-            throw new IllegalArgumentException("quantity must not exceed " + maxQuantityPerLine);
+        if (lines.stream().anyMatch(line -> line.quantity() > limits.maxQtyPerSku())) {
+            throw new IllegalArgumentException("quantity must not exceed " + limits.maxQtyPerSku());
         }
     }
 }

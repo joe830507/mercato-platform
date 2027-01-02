@@ -83,7 +83,7 @@ class InventoryMonitoringTest {
         repository = new InventoryRepository(
                 jdbc, DSL.using(new TransactionAwareDataSourceProxy(dataSource), SQLDialect.POSTGRES));
         inventory = new InventoryService(repository, new JdbcTransactionManager(dataSource), clock,
-                new InventoryMetrics(metrics, 1_000), 99);
+                new InventoryMetrics(metrics, 1_000), new InventoryLimits(50, 99));
     }
 
     @AfterEach

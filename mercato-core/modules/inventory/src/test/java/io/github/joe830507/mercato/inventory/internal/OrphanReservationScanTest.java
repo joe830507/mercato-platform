@@ -112,7 +112,7 @@ class OrphanReservationScanTest {
         repository = new InventoryRepository(
                 jdbc, DSL.using(new TransactionAwareDataSourceProxy(dataSource), SQLDialect.POSTGRES));
         inventory = new InventoryService(
-                repository, new JdbcTransactionManager(dataSource), clock, inventoryMetrics, 99);
+                repository, new JdbcTransactionManager(dataSource), clock, inventoryMetrics, new InventoryLimits(50, 99));
         inventory.adjustStock(
                 new StockAdjustment("adj_1", "sel_self_operated", SKU, STOCK, "test stock", "acc_staff", "test"));
         logs.start();

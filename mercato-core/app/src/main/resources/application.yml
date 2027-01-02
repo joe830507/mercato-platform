@@ -43,16 +43,13 @@ spring:
 mercato:
   flyway:
     enabled: true
-  # Shared by cart, checkout and inventory (docs/design/ordering.md, section 11). Inventory still reads its own
-  # max-quantity-per-line until checkout is built, so keep max-qty-per-sku at or below it
+  # Shared by cart, checkout and inventory (docs/design/ordering.md, section 11).
   purchase-limits:
     # Most SKUs in one cart, 1 to 100
     max-distinct-skus: 50
     # Most pieces of one SKU, 1 to 999
     max-qty-per-sku: 99
   inventory:
-    # Most pieces of one SKU that a checkout may reserve
-    max-quantity-per-line: 99
     # An adjustment of at least this many pieces counts as size="large"
     large-adjustment-threshold: 1000
     # How often the gauges of overdue HELD reservations query the database
@@ -68,6 +65,12 @@ mercato:
       enabled: false
       interval: 5m
   ordering:
+    checkout:
+      lease: 30s
+      resume-window: 2m
+      max-waiters: 50
+      rate-limit-enabled: true
+      keys-per-minute: 10
     # How often the gauge of overdue PENDING_PAYMENT orders queries the database
     metrics-sample-interval: 30s
     expiry-scan:
