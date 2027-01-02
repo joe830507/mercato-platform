@@ -162,7 +162,7 @@ paths:
                 displayName: 測試營運員
                 realm: mercato-staff
                 roles: [OPS_ADMIN]
-                permissions: ['catalog:category:write', 'catalog:product:publish', 'catalog:product:read', 'catalog:product:write', 'iam:self:read', 'iam:self:revoke_sessions', 'inventory:stock:adjust', 'order:cancel', 'order:read', 'order:ship', 'outbox:event:read']
+                permissions: ['catalog:category:write', 'catalog:product:publish', 'catalog:product:read', 'catalog:product:write', 'iam:self:read', 'iam:self:revoke_sessions', 'inventory:stock:adjust', 'inventory:stock:read', 'order:cancel', 'order:read', 'order:ship', 'outbox:event:read']
         '403': {$ref: '#/components/responses/Forbidden'}
         '401': {$ref: '#/components/responses/Unauthenticated'}
         '500': {$ref: '#/components/responses/InternalError'}
@@ -686,7 +686,7 @@ paths:
                     realmType: STAFF
                     scopeType: PLATFORM
                     system: false
-                    permissionCodes: ['catalog:category:write', 'catalog:product:publish', 'catalog:product:read', 'catalog:product:write', 'iam:self:read', 'iam:self:revoke_sessions', 'inventory:stock:adjust', 'order:cancel', 'order:read', 'order:ship', 'outbox:event:read']
+                    permissionCodes: ['catalog:category:write', 'catalog:product:publish', 'catalog:product:read', 'catalog:product:write', 'iam:self:read', 'iam:self:revoke_sessions', 'inventory:stock:adjust', 'inventory:stock:read', 'order:cancel', 'order:read', 'order:ship', 'outbox:event:read']
                     version: 1
                 nextCursor: null
                 hasMore: false
@@ -1243,6 +1243,7 @@ components:
         | `catalog:product:write` | ✓ | ✓ | | |
         | `catalog:product:publish` | ✓ | ✓ | | |
         | `catalog:category:write` | ✓ | ✓ | | |
+        | `inventory:stock:read` | ✓ | ✓ | | |
         | `inventory:stock:adjust` | ✓ | ✓ | | |
         | `order:read` | ✓ | ✓ | | |
         | `order:ship` | ✓ | ✓ | | |

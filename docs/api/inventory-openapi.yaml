@@ -5,7 +5,7 @@ info:
   summary: 模組三後台庫存、異動流水帳與人工調帳（P0）
   description: |
     依據[庫存設計](../design/inventory.md)第六至八、十七節與 [PRD & SRS](../inventory/prd-srs.md)。
-    四支端點皆為 planned。公開可售查詢見 [Catalog & Search API](catalog-search-openapi.yaml)。
+    四支端點皆已實作（`x-implementation-status: existing`）。公開可售查詢見 [Catalog & Search API](catalog-search-openapi.yaml)。
     僅接受通過 MFA 的 mercato-staff 員工 Token。P0 由 OPS_ADMIN、SUPER_ADMIN
     在 PLATFORM 範圍取得各操作的 x-required-permissions，依權限點授權。
     所有回應（含錯誤）均禁止快取。庫存查詢不加鎖，數量僅供顯示。
@@ -35,7 +35,7 @@ paths:
         無庫存列（含未知 SKU）仍回傳該項，數量皆為 0，updatedAt 為 null。
       security: [{staffBearer: []}]
       x-required-permissions: ['inventory:stock:read']
-      x-implementation-status: planned
+      x-implementation-status: existing
       parameters:
         - name: skuIds
           in: query
@@ -81,7 +81,7 @@ paths:
         無庫存列時向 catalog 確認。SKU 存在則數量皆為 0、updatedAt 為 null，否則回 404。
       security: [{staffBearer: []}]
       x-required-permissions: ['inventory:stock:read']
-      x-implementation-status: planned
+      x-implementation-status: existing
       responses:
         '200':
           description: 查詢成功
@@ -117,7 +117,7 @@ paths:
         流水只可新增，不提供修改或刪除。
       security: [{staffBearer: []}]
       x-required-permissions: ['inventory:stock:read']
-      x-implementation-status: planned
+      x-implementation-status: existing
       parameters:
         - name: size
           in: query
@@ -181,7 +181,7 @@ paths:
         成功後另查最新庫存。前端對絕對值達 1,000 的調帳應再次確認。
       security: [{staffBearer: []}]
       x-required-permissions: ['inventory:stock:adjust']
-      x-implementation-status: planned
+      x-implementation-status: existing
       parameters:
         - name: Idempotency-Key
           in: header
