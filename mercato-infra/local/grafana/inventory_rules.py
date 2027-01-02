@@ -45,7 +45,7 @@ def rules():
     # pending period gives the startup check time to populate the gauge.
     last = shared_gauge(LAST_SUCCESS)
     yield ("reconcile-stale", "No successful stock reconciliation in over 26h",
-           f"(((time() - {last}) > 93600) or ({last} == 0)) >= bool 0", "5m", "critical")
+           f"(({last} == 0) + 1) or ((time() - {last}) > bool 93600)", "5m", "critical")
 
 
 def render():

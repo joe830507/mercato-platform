@@ -281,7 +281,7 @@ groups:
               instant: true
               range: false
               expr: |
-                (((time() - max(((last_over_time(mercato_inventory_reconcile_last_success_epoch_seconds{job="mercato-core",instance!=""}[1m]) >= 0) < +Inf))) > 93600) or (max(((last_over_time(mercato_inventory_reconcile_last_success_epoch_seconds{job="mercato-core",instance!=""}[1m]) >= 0) < +Inf)) == 0)) >= bool 0
+                ((max(((last_over_time(mercato_inventory_reconcile_last_success_epoch_seconds{job="mercato-core",instance!=""}[1m]) >= 0) < +Inf)) == 0) + 1) or ((time() - max(((last_over_time(mercato_inventory_reconcile_last_success_epoch_seconds{job="mercato-core",instance!=""}[1m]) >= 0) < +Inf))) > bool 93600)
           - refId: B
             datasourceUid: __expr__
             model:

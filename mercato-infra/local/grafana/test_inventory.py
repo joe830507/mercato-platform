@@ -7,7 +7,9 @@ from inventory_rules import ADJUSTMENTS, FAILED, LAST_SUCCESS, MISMATCHED, OLDES
 from inventory_rules import OUTPUT, REJECTED, TOPIC, render, rules
 
 alert_rules = {}
+expressions = {}
 for uid, summary, expr, duration, severity in rules():
+    expressions[uid] = expr
     alert_rules[uid] = {
         "alert": "inventory-" + uid, "expr": f"({expr}) > 0", "for": duration,
         "labels": {"severity": severity}, "annotations": {"summary": summary},
@@ -30,7 +32,9 @@ def case(name, uid, inputs, firing=(), inactive=()):
         for times, expected in [(firing, True), (inactive, False)]
         for time in times
     ]
-    cases.append({"name": name, "interval": "15s", "input_series": inputs, "alert_rule_test": tests})
+    result = {"name": name, "interval": "15s", "input_series": inputs, "alert_rule_test": tests}
+    cases.append(result)
+    return result
 
 
 def adjustment(values, instance="a", direction="in", size="normal"):
@@ -86,8 +90,13 @@ case("missing samples interrupt the overdue pending period", "overdue-held",
 case("mismatch and subsequent clear", "reconcile-mismatch",
      [series(MISMATCHED, "1+0x3 0"), series(MISMATCHED, "0+0x4", "b")],
      firing=["0m"], inactive=["1m"])
-case("transient zero at startup", "reconcile-stale",
-     [series(LAST_SUCCESS, "0+0x3 60+0x24")], inactive=["0m", "4m", "5m", "6m"])
+startup = case("transient zero at startup", "reconcile-stale",
+               [series(LAST_SUCCESS, "0+0x3 60+0x24")], inactive=["0m", "4m", "5m", "6m"])
+startup["promql_expr_test"] = [{
+    "expr": expressions["reconcile-stale"],
+    "eval_time": "6m",
+    "exp_samples": [{"labels": "{}", "value": 0}],
+}]
 case("zero persists for five minutes then first success", "reconcile-stale",
      [series(LAST_SUCCESS, "0+0x23 360")], firing=["5m"], inactive=["4m", "6m"])
 case("restarting replica cannot hide another replica's success", "reconcile-stale",
