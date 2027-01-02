@@ -266,11 +266,11 @@ paths:
         - $ref: '#/components/parameters/OrderNoFilter'
         - name: createdFrom
           in: query
-          description: 建立時間下限（含）。
+          description: 建立時間下限（含）。晚於 createdTo 回 400。
           schema: {type: string, format: date-time}
         - name: createdTo
           in: query
-          description: 建立時間上限（含）。
+          description: 建立時間上限（不含）。
           schema: {type: string, format: date-time}
         - $ref: '#/components/parameters/Size'
         - $ref: '#/components/parameters/Cursor'
@@ -355,7 +355,7 @@ paths:
                 history:
                   - fromStatus: null
                     toStatus: PENDING_PAYMENT
-                    trigger: null
+                    trigger: CHECKOUT
                     actorType: BUYER
                     actorId: 3f6c1b9e-5d0a-4c7e-9b32-8a1f0e6d2c47
                     reason: null
@@ -958,8 +958,8 @@ components:
                       - type: 'null'
                   toStatus: {$ref: '#/components/schemas/OrderStatus'}
                   trigger:
-                    type: [string, 'null']
-                    description: 設計 3.2 的 trigger_code。建單那一筆的代碼設計未定，用戶端須容忍未知值與 null。
+                    type: string
+                    description: 設計 3.2 的 trigger_code，建單那一筆是 CHECKOUT。用戶端須容忍未知值。
                   actorType: {type: string, enum: [BUYER, STAFF, SYSTEM, PAYMENT]}
                   actorId: {type: [string, 'null'], description: SYSTEM 與 PAYMENT 為 null。}
                   reason: {type: [string, 'null']}

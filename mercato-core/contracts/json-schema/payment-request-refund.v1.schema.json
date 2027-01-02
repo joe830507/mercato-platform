@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://mercato.dev/schemas/payment-request-refund.v1.schema.json",
   "title": "mercato.payment.request_refund v1",
-  "description": "退款指令（ordering.md 7.3、payment.md 6.1 與 12.1）。topic mercato.payment.commands.v1，只有 payment 訂閱。金額是該筆付款的全額。idempotencyKey 是 {paymentId}:refund。不含取消原因文字與收件資訊。aggregateType、aggregateId、aggregateVersion 設計未指定，這裡不限定值。信封見 mercato.md 第七節。partitionKey 與 checkoutId 必須相同（Schema 無法表達）。多出的欄位忽略。",
+  "description": "退款指令（ordering.md 7.3、payment.md 6.1 與 12.1）。topic mercato.payment.commands.v1，只有 payment 訂閱。金額是該筆付款的全額。idempotencyKey 是 {paymentId}:refund。不含取消原因文字與收件資訊。aggregateType 是 payment、aggregateId 是 paymentId（Schema 無法表達兩欄相同）、aggregateVersion 是 1；一筆付款最多一個退款指令。信封見 mercato.md 第七節。partitionKey 與 checkoutId 必須相同（Schema 無法表達）。多出的欄位忽略。",
   "type": "object",
   "required": [
     "specversion",
@@ -44,8 +44,7 @@
       "pattern": "Z$"
     },
     "aggregateType": {
-      "type": "string",
-      "minLength": 1
+      "const": "payment"
     },
     "aggregateId": {
       "type": "string",
@@ -53,8 +52,7 @@
       "maxLength": 64
     },
     "aggregateVersion": {
-      "type": "integer",
-      "minimum": 1
+      "const": 1
     },
     "partitionKey": {
       "type": "string",
@@ -150,8 +148,8 @@
       "schemaVersion": 1,
       "source": "mercato/ordering",
       "occurredAt": "2026-12-26T13:45:12.345Z",
-      "aggregateType": "order",
-      "aggregateId": "ord_019403f08a1b70008123",
+      "aggregateType": "payment",
+      "aggregateId": "pay_019403f08a1b70009001",
       "aggregateVersion": 1,
       "partitionKey": "chk_019403f08a1b70007001",
       "checkoutId": "chk_019403f08a1b70007001",
