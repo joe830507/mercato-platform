@@ -15,7 +15,7 @@
 | ADR-0004 | Transactional Outbox、Idempotent Inbox 與 EventPublisher 抽象 | Accepted | P0a / P2（v1.5，PR #5、PR #15、PR #17 已合併） | [ADR-0004-transactional-outbox-and-event-publisher-abstraction.md](ADR-0004-transactional-outbox-and-event-publisher-abstraction.md) |
 | ADR-0005 | 支付、逾時與取消競態仲裁及庫存單向收斂狀態機 | Accepted | P0a（v1.3） | [ADR-0005-payment-expiry-cancel-arbitration-and-inventory-fsm.md](ADR-0005-payment-expiry-cancel-arbitration-and-inventory-fsm.md) |
 | ADR-0006 | PostgreSQL 與 OpenSearch 百萬 SKU 搜尋壓測對比 | Planned | P0b | 待 P0b 壓測數據產出後補齊 |
-| ADR-0007 | Mock PSP 故障注入與 Stripe 測試模式雙金流適配設計 | Planned | P0a / P1 | 待 P0a/P1 金流適配完成後補齊 |
+| ADR-0007 | Mock PSP 故障注入與 Stripe 測試模式雙金流適配設計 | Planned | P0a / P1 | Mock PSP 隔離與共用介面已由 ADR-0017 定案；Stripe 適配細節與數據待 P1 補齊 |
 | ADR-0008 | 身分與授權邊界：雙 Realm、資料驅動 RBAC 與範圍模型 | Accepted | P0 / P2 | [ADR-0008-identity-and-authorization-boundary.md](ADR-0008-identity-and-authorization-boundary.md) |
 | ADR-0009 | 每次請求查資料庫的即時撤權與 Keycloak 最終同步 | Accepted | P0 | [ADR-0009-immediate-revocation-and-keycloak-sync.md](ADR-0009-immediate-revocation-and-keycloak-sync.md) |
 | ADR-0010 | 登入類事件以定期拉取進入審計 | Accepted | P0 | [ADR-0010-login-event-auditing.md](ADR-0010-login-event-auditing.md) |
@@ -25,6 +25,7 @@
 | ADR-0014 | 庫存流水帳不可修改，並兼作調帳的冪等紀錄 | Accepted | P0 / P2 | [ADR-0014-append-only-stock-ledger-as-adjustment-idempotency-record.md](ADR-0014-append-only-stock-ledger-as-adjustment-idempotency-record.md) |
 | ADR-0015 | 購物車不鎖價不預留、下單扣減走事件、加入不做冪等 | Accepted | P0 / P2 | [ADR-0015-cart-without-holds-event-deduction-and-non-idempotent-add.md](ADR-0015-cart-without-holds-event-deduction-and-non-idempotent-add.md) |
 | ADR-0016 | 結帳冪等與租約分表、付款單向依賴、每筆付款只裁決一次 | Accepted | P0 / P2 | [ADR-0016-checkout-lease-and-single-payment-decision.md](ADR-0016-checkout-lease-and-single-payment-decision.md) |
+| ADR-0017 | 付款結果單一確認入口、退款先查再送、對帳只記錄與 Mock PSP 隔離 | Accepted | P0 / P1 | [ADR-0017-payment-single-confirmation-and-mock-psp-isolation.md](ADR-0017-payment-single-confirmation-and-mock-psp-isolation.md) |
 
 ## 撰寫與維護規範
 

@@ -566,9 +566,9 @@ stateDiagram-v2
 | `CANCELLING`、`CANCELLED` | 200 | 200 | 409 | 409 | 409 | 409 |
 | `EXPIRED` | 409 | 409 | 409 | 409 | 409 | 409 |
 
-* **後台不能取消待付款的訂單**：PRD 只開放買家，且 15 分鐘後會自動釋放。是否開放見 [Q1](#172-待決定事項)。
+* **後台不能取消待付款的訂單**：PRD 只開放買家，且 15 分鐘後會自動釋放。P0 維持不開放，見 [17.3](#173-已定事項)。
 * **重複取消不更換原因**，保留第一次的原因。
-* **出貨重送**只有物流商與單號都相同才算重複。填錯單號後不能改，是 P0 的已知限制。
+* **出貨重送**只有物流商與單號都相同才算重複。填錯單號後不能改，是 P0 的已知限制；P1 新增更正功能並寫審計。
 
 ### 3.3 轉換的寫法
 
@@ -773,6 +773,7 @@ sequenceDiagram
 | 7 | 及時，`EXPIRED`，缺貨 | 退款 `OUT_OF_STOCK` | 不變 | `request_refund` |
 | 8 | 及時，`EXPIRED`，重新保留被拒或查無預留 | 退款 `STOCK_NOT_RECOVERABLE`，寫 `ERROR` | 不變 | `request_refund` |
 
+* **第 2 列實際上只有待付款直接取消的 `CANCELLED` 會走到**。`CANCELLING` 一定已有有效付款，同一筆付款先落在第 0 列，另一筆付款先落在第 1 列（`DUPLICATE_PAYMENT`）。第 2 列仍寫上 `CANCELLING`，作為防護。
 * `PAID` 之後的狀態一定已有有效付款，所以落在第 1 列。沒有有效付款卻已付款，代表資料錯誤，轉 `FAILED`。
 * **被拒絕的付款不占用 `settled_payment_id`**。例如第一筆因缺貨退款，之後補貨，第二筆仍在寬限期內就能成立。
 * **為什麼要有 `payment_decisions`**：Inbox 只能擋同一個 `eventId`。Webhook 與主動查單若各發一個事件，第一個可能因缺貨要求退款，第二個到達時剛好補貨，就會變成「已退款又已付款」。以 `payment_id` 為主鍵後，第二個事件只會看到既有裁決。
@@ -1001,7 +1002,7 @@ public enum PaymentEligibility { PAYABLE, DEADLINE_PASSED, ALREADY_PAID, CLOSED 
 * 獨立 topic 讓購物車扣減失敗時不會擋住退款，做法與庫存指令相同。topic 名稱加入 `EventTopics.PAYMENT_COMMANDS_V1`。
 * 不含取消原因的文字，也不含收件資訊。
 
-### 7.4 付款事件（請模組六確認）
+### 7.4 付款事件（已確認）
 
 `ordering` 以 consumer group `ordering` 訂閱 `mercato.payment.events.v1`，`partitionKey` 為 `checkoutId`。
 
@@ -1010,11 +1011,11 @@ public enum PaymentEligibility { PAYABLE, DEADLINE_PASSED, ALREADY_PAID, CLOSED 
 | `mercato.payment.succeeded` | `paymentId`、`checkoutId`、`amountMinor`、`currency`、`firstConfirmedAt` |
 | `mercato.payment.refund_completed` | `refundId`、`paymentId`、`checkoutId`、`amountMinor`、`currency`、`completedAt` |
 
-* 都是 `schemaVersion` 1，欄位必填，編號最長 64，時間為 UTC。多出的欄位忽略，例如 PRD 列的 `providerTransactionId`。
+* 都是 `schemaVersion` 1，欄位必填，編號最長 64，時間為 UTC。多出的欄位忽略。
 * `firstConfirmedAt` 是 `payment` 首次確認時寫入的值，同一筆付款的每個事件都要相同。
-* 其他類型（例如付款失敗）略過，算處理成功。認得的類型但版本不支援，轉 `FAILED`。
+* 其他類型略過，算處理成功。付款失敗 P0 不發事件。認得的類型但版本不支援，轉 `FAILED`。
 
-事件名稱是本設計的提案，模組六設計時若要更名，在 OR5 開工前一起改。
+兩個事件的名稱與欄位已由[付款設計 12.1](payment.md#121-確認-orderingmd-7374)確認，不再變更。
 
 ### 7.5 庫存與商品
 
@@ -1290,7 +1291,7 @@ OpenAPI 由後端下一步產出到 `docs/api/ordering-openapi.yaml`，以下是
 
 | 順序 | PR | 內容 | 前置 |
 | :-----: | ----- | ----- | ----- |
-| OR1 | OpenAPI 與事件契約 | `docs/api/ordering-openapi.yaml`、四份 JSON Schema | 本文件；付款事件名稱與模組六確認 |
+| OR1 | OpenAPI 與事件契約 | `docs/api/ordering-openapi.yaml`、四份 JSON Schema | 本文件；付款事件已由模組六確認，與 PAY1 共用 |
 | OR2 | `iam` 權限與審計白名單 | [10.1](#101-權限點) 的全部檔案 | 無，可與 OR1 同時 |
 | OR3 | 資料表、狀態機與逾時掃描 | V2、jOOQ 產生碼、狀態機、歷程、拒絕紀錄、逾時掃描、`ordering.api` 查詢 | 無，可與 OR1 同時 |
 | OR4 | 結帳與買家查詢 | 冪等、租約、補償、限流、`order.created`、清單與詳情、共用上限 | OR1、OR3、**庫存 B3**、**購物車 CT4** |
@@ -1305,7 +1306,7 @@ OpenAPI 由後端下一步產出到 `docs/api/ordering-openapi.yaml`，以下是
 * **CT4 先於 OR4**：OR4 一開始建單就會寫訂單事件，沒有訂閱者會重試後轉 `FAILED`。
 * **OR3 先於 OR4**：結帳開放時就要能自動釋放逾時的庫存。
 * **模組六要分兩步**：先上線退款指令消費者，再合併 OR5，最後才開始發付款成功事件。順序顛倒時，第一筆需要退款的付款會沒有人處理；付款事件也會因為沒有訂閱者而失敗。
-* **OR6 不晚於 P0 對外開放**：OR5 之後、OR6 之前，已付款的訂單還不能取消。
+* **OR6 不晚於 P0 對外開放**：OR5 之後、OR6 之前，已付款的訂單還不能取消。部署 OR6 時先停掉舊版再啟動新版，否則舊版會略過退款完成事件，訂單停在 `CANCELLING`，見[付款設計 12.2](payment.md#122-or6-之前收到退款完成事件會不會遺漏)。
 * **孤兒掃描何時可以開啟**（`mercato.inventory.orphan-scan.enabled`）：OR8 已部署並通過情境 B、OR3 的逾時掃描運作正常，而且庫存 B5 的積壓指標已有資料。三者都成立前維持關閉。
 
 每個 PR 都能獨立合併：OR3 沒有對外端點；OR5 在模組六發事件之前不會被觸發。OR4 合併到模組六上線之間，訂單只會逾時或（OR6 之後）取消。
@@ -1350,10 +1351,10 @@ OpenAPI 由後端下一步產出到 `docs/api/ordering-openapi.yaml`，以下是
 | 11 退款失敗 | 訂單維持 `CANCELLING`，只有退款完成才推進 | OR6＋模組六 |
 | 12 對帳 | 模組六；`payment_decisions` 提供我方裁決 | 模組六 |
 | 13 付款兩次 | 裁決表第 1 列 | OR5 |
-| A 付款後秒取消 | 庫存單向收斂；裁決第 2 列 | OR6 |
+| A 付款後秒取消 | 庫存單向收斂。取消中收到付款事件時走裁決第 0 或第 1 列，待付款直接取消後才付款走第 2 列 | OR6 |
 | B 背景停擺 | 反查的六種結果與例外 | OR8 |
 | C 恢復途中當機 | 單一交易，重送同一事件 | OR5 |
-| R1 換卡成功 | 付款失敗事件略過，不影響訂單 | OR5＋模組六 |
+| R1 換卡成功 | 付款失敗不發事件，不影響訂單 | OR5＋模組六 |
 | R2 不延長期限 | 期限不可變更；`findCheckoutForPayment` 回 `DEADLINE_PASSED` | OR3、OR5 |
 
 **不變量**
@@ -1406,19 +1407,17 @@ OpenAPI 由後端下一步產出到 `docs/api/ordering-openapi.yaml`，以下是
 
 ### 17.2 待決定事項
 
-都不影響 OR1 至 OR6 開工。
-
-| # | 問題 | 建議 | 由誰決定 |
-| :-----: | ----- | ----- | ----- |
-| Q1 | 後台能不能取消待付款的訂單 | P0 不開放，維持 PRD。15 分鐘後會自動釋放；要開放只需在轉換表加一格 | 產品 |
-| Q2 | 填錯物流單號後無法修改 | P0 接受。P1 新增「更正單號」操作，保留更正前的值並寫審計 | 產品 |
-| Q3 | 收件資訊保存多久、何時刪除 | P0 不刪除。上線前由 owner 訂出期限，P1 與帳號註銷一起實作。刪除時 `checkout_requests.content_hash` 也要一併處理，因為它是由姓名、手機、地址算出來的 | owner |
-| Q4 | 後台查看完整收件資訊要不要留紀錄 | P0 依 PRD 只審計寫入。P1 若有客服角色再加入查看紀錄 | owner |
+沒有。原本的四題已於 2027-01-02 決定，結果見 [17.3](#173-已定事項)。
 
 ### 17.3 已定事項
 
 * 同鍵不同內容回 `409`，結帳與調帳使用同一個代碼（owner 已決定）。
-* P0 只收台灣手機；取消原因一律必填；不支援修改物流單號。
+* P0 只收台灣手機；取消原因一律必填。
+* 以下四項於 2027-01-02 決定，前兩項由產品與 owner，後兩項由 owner：
+  * **P0 後台不能取消待付款的訂單**，15 分鐘後會自動釋放。
+  * **P0 不支援修改物流單號**。P1 新增「更正單號」操作，保留更正前的值並寫審計。
+  * **P0 不刪除收件資訊**。正式上線前由 owner 訂出保存期限；刪除時一併處理 `checkout_requests.content_hash`，因為它是由姓名、手機、地址算出來的。
+  * **P0 不留查看完整收件資訊的紀錄**。P1 有客服角色時再加入。
 * 訂單事件 P0 只有 `mercato.order.created`；退款走獨立指令 topic。
 
 ## 十八、交接重點
@@ -1447,7 +1446,7 @@ OpenAPI 由後端下一步產出到 `docs/api/ordering-openapi.yaml`，以下是
 **模組六（付款）必須提供**
 1. 先上線 `mercato.payment.request_refund` 的消費者，再開始發付款成功事件。
 2. 以 `paymentId` 保證最多一筆全額退款，重送指令不重複退款。
-3. [7.4](#74-付款事件請模組六確認) 兩個事件，與付款或退款狀態同一交易寫出，`partitionKey` 為 `checkoutId`。
+3. [7.4](#74-付款事件已確認) 兩個事件，與付款或退款狀態同一交易寫出，`partitionKey` 為 `checkoutId`。
 4. `firstConfirmedAt` 只寫一次，同一筆付款重複通知時不變。
 5. 發起付款前呼叫 `findCheckoutForPayment`，只在 `PAYABLE` 時扣款，金額以它為準。不要依賴 `ordering` 的其他內容。
 6. 人工結案也要發退款完成事件，否則訂單會一直停在 `CANCELLING`。

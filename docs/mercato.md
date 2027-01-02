@@ -222,7 +222,7 @@ mercato-core/
   * 買家已取消的訂單：不論時間，一律退款。
 * **一次結帳只有一筆有效付款**：由 `settled_payment_id` 鎖定第一筆讓訂單轉已付款的付款，其他成功付款自動退款。因過晚、缺貨或已取消而退款的付款不占用它。同一筆付款只裁決一次，重複通知不改變結果。
 * **孤兒預留清理**（第 9 項）：由 `inventory` 掃描，透過 `inventory.api` 定義、`ordering` 實作的介面查訂單，`inventory` 不反向依賴 `ordering`。只處理仍為 `HELD` 的預留，釋放前必須先查訂單狀態。已付款則補送 Commit；取消中或已取消則執行冪等的 CancelRestock；查詢失敗則跳過。
-* **退款**：有獨立狀態。首次呼叫後最多自動重試 5 次（可設定），仍失敗則轉人工處理 `MANUAL_REVIEW` 並告警。訂單維持取消中，直到退款完成。
+* **退款**：有獨立狀態。首次呼叫後最多自動重試 5 次（可設定），仍失敗則轉人工處理 `MANUAL_REVIEW` 並告警。每次重試前先向金流商查詢，已退款就不再送出。訂單維持取消中，直到退款完成。
 
 ### API 錯誤語意
 
@@ -259,15 +259,21 @@ mercato-core/
 | 被限流 | `429 RATE_LIMITED`（請稍後再試） |
 | 商品無法購買（下架、草稿或不存在） | `409 ITEM_UNAVAILABLE`，列出全部無法購買的商品 |
 | 價格已變 | `409 PRICE_CHANGED`，列出全部變價商品與最新價格 |
-| 同一個 `Idempotency-Key` 搭配不同內容：結帳時品項、數量、預期價格或收件資訊不同；人工調帳時重用已成功的鍵，但 `skuId`、`delta` 或去除前後空白的 `reason` 不同 | `409 IDEMPOTENCY_KEY_CONFLICT` |
+| 同一個 `Idempotency-Key` 搭配不同內容：結帳時品項、數量、預期價格或收件資訊不同；人工調帳時重用已成功的鍵，但 `skuId`、`delta` 或去除前後空白的 `reason` 不同；發起付款時付款方式不同 | `409 IDEMPOTENCY_KEY_CONFLICT` |
 | 人工調帳扣減後可售量會小於 0 | `409 INSUFFICIENT_STOCK`，`details.availableQty` 為拒絕當下的可售量，不含本次扣減 |
 | 人工調帳後可售量與預留量合計會超過 10,000,000 | `409 STOCK_LIMIT_EXCEEDED`，`details.totalQty` 為拒絕當下的總量，不含本次增量，`details.limit` 為 10,000,000 |
 | 結帳時庫存不足 | `409 OUT_OF_STOCK`，列出這次結帳的全部缺貨商品 |
 | 結帳時同一個 `Idempotency-Key` 還在處理中 | `409 CHECKOUT_IN_PROGRESS`，稍後用同一個 key 重試 |
+| 發起付款時已超過付款期限 | `409 PAYMENT_DEADLINE_PASSED` |
+| 發起付款時結帳已付款 | `409 CHECKOUT_ALREADY_PAID` |
+| 發起付款時訂單已取消或取消中 | `409 CHECKOUT_CANCELLED` |
+| 人工線下結案時，金流商已退款、處理中，或剛送出不到 10 分鐘 | `409 REFUND_HANDLED_BY_PROVIDER`，`details.providerStatus` 說明是哪一種 |
+| 同一天的對帳正在執行 | `409 RECONCILIATION_IN_PROGRESS` |
+| 金流商通知的主體超過 64 KB | `413 PAYLOAD_TOO_LARGE` |
 | 未預期的錯誤 | `500 INTERNAL_ERROR`，不透露內部細節 |
-| 沒有金鑰可驗證 token、授權查詢的資料庫故障，或開帳時 Keycloak 無法使用。搜尋時查詢庫存失敗，或購物車查詢商品、庫存失敗，整個請求回 `503 SERVICE_UNAVAILABLE`，不可當成缺貨或下架；購物車這時一定沒有寫入 | `503 SERVICE_UNAVAILABLE` |
+| 沒有金鑰可驗證 token、授權查詢的資料庫故障，或開帳時 Keycloak 無法使用。搜尋時查詢庫存失敗，或購物車查詢商品、庫存失敗，整個請求回 `503 SERVICE_UNAVAILABLE`，不可當成缺貨或下架；購物車這時一定沒有寫入。金流未啟用，或同時付款的請求已達上限，這時一定沒有新增付款 | `503 SERVICE_UNAVAILABLE` |
 
-結帳 API 必須帶 `Idempotency-Key`，以及每項商品的 `expectedPriceMinor`。
+結帳 API 必須帶 `Idempotency-Key`，以及每項商品的 `expectedPriceMinor`。發起付款也必須帶 `Idempotency-Key`；刷卡被拒不是 HTTP 錯誤，已有結果回 `200`、結果未明回 `202`，看回應的 `status`（見[付款設計 11.2](design/payment.md#112-發起付款)）。
 
 ## 七、標準 `Outbox` 事件信封規格（跨語言統一契約）
 
@@ -355,6 +361,7 @@ mercato-core/
 
 * P0 的訂單事件只有 `mercato.order.created`，每張訂單一筆，與建單同一交易寫出。其他狀態事件等有消費者再加。
 * 需要退款時，`ordering` 以 `mercato.payment.request_refund` 通知 `payment`，走獨立的 `mercato.payment.commands.v1`，購物車扣減失敗時不會擋住退款。欄位見[訂單設計 7.3](design/ordering.md#73-退款指令)。
+* `payment` 發出兩種事件：`mercato.payment.succeeded` 與 `mercato.payment.refund_completed`，各與狀態變更同一交易，走 `mercato.payment.events.v1`。付款失敗 P0 不發事件。欄位見[訂單設計 7.4](design/ordering.md#74-付款事件已確認)。
 
 ## 八、PostgreSQL `outbox_events` 與 `processed_events` DDL
 
@@ -497,10 +504,10 @@ CREATE TABLE mercato_outbox.processed_events (
 **第 4 項：登入與權限**
 
 * 買家與員工使用 Keycloak 的兩個獨立 realm。沒登入或 token 無效回 `401`；用另一個 realm 的有效 token 或角色不足回 `403`。
-* 不需登入的路徑只有 `GET /api/v1/products/**`、`GET /api/v1/search/**`、`GET /api/v1/inventory/availability` 與 `/actuator/health/**`；API 文件只在本機公開。未設定規則的路徑預設拒絕。
+* 不需登入的路徑只有 `/api/v1/products/**`、`/api/v1/search/**`、`/api/v1/inventory/availability` 與 `/actuator/health/**` 的 `GET`、`HEAD`，以及模組六上線後的 `POST /api/v1/webhooks/payments/{provider}`（不用 Token，改驗金流商簽章）；API 文件只在本機公開。未設定規則的路徑預設拒絕。
 * 要檢查 token 的簽發者與 `audience`。Access token 有效 270 秒，容許 30 秒的時鐘誤差（合計最長 5 分鐘）。停用帳號或收回角色改為**即時生效**（透過每次受保護 API 請求查核 `mercato_iam` 狀態與權限；註：此行為於 `docs/design/iam.md` 第八節**過渡步驟 4** 將授權來源切換為 `database` 後正式生效，過渡期前仍最慢於 Access Token 到期時生效）。沒有金鑰可驗證時回 `503`，不可放行。
 * 買家只能存取自己的資料；存取別人的資源回 `404`，不透露是否存在。本項先用測試用路徑驗證，第 7 項再用訂單查詢 API 驗證。
-* 員工角色演進為 `SUPER_ADMIN`（原 `ADMIN`；最高管理與 IAM 權限，含 5 項保留權限、檢視審計日誌與重送事件）與 `OPS_ADMIN`（原 `OPERATOR`；日常營運，不可重送事件、不可檢視審計日誌）。後端授權一律採**資料驅動權限點（Permission）檢查**，不在業務邏輯中寫死角色名稱；`OPS_ADMIN` 的其他營運權限在第 11 項驗收。
+* 員工角色演進為 `SUPER_ADMIN`（原 `ADMIN`；最高管理與 IAM 權限，含 5 項保留權限（模組六再加入 `payment:refund:manual_settle`）、檢視審計日誌與重送事件）與 `OPS_ADMIN`（原 `OPERATOR`；日常營運，不可重送事件、不可檢視審計日誌）。後端授權一律採**資料驅動權限點（Permission）檢查**，不在業務邏輯中寫死角色名稱；`OPS_ADMIN` 的其他營運權限在第 11 項驗收。
 * 後台寫入成功就一定有審計紀錄，寫入回滾則不留「成功」紀錄。內容包含操作者、時間、動作、對象、異動前後與 `correlationId`。
 * 已登入者被拒絕的後台操作（`403`、`404`、`409`）用獨立交易寫審計；`401` 只寫日誌與指標。審計寫入失敗時仍維持拒絕並告警。
 * 審計紀錄只能新增，以資料庫 trigger 擋下 `UPDATE`、`DELETE`、`TRUNCATE`；不防範資料庫管理者。
