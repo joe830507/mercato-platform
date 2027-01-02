@@ -50,8 +50,8 @@ paths:
         202 表示結果未明，畫面顯示確認中、每 3 秒查詢付款，不要提示重新付款。
         處理中的付款不擋第二筆。
 
-        收到 500、503、逾時或斷線，用**同一把鍵**與相同內容重試，不會多扣；
-        使用者重新按付款才換新鍵。回 503 時一定沒有新增付款。
+        503、500 或斷線都不能當作沒有扣款，一律用同一把鍵重試，不可換新鍵。
+        逾時也一樣。
         付款代碼只在本次請求的記憶體內使用，不落庫、不寫日誌。
       security: [{buyerBearer: []}]
       x-required-permissions: ['payment:own:create']
@@ -195,6 +195,8 @@ paths:
 
         **金額與幣別**：與我方紀錄比對，不符回 200、不轉成功，標記並告警。
         亂序、已是終態、不支援的類型、查無付款或退款同樣回 200。
+        支援 payment.succeeded、payment.failed、refund.succeeded、refund.failed，
+        必填欄位見請求 schema，缺少回 400、不落庫。
         退款失敗的通知不改退款狀態。主體原文與簽章不保存、不記日誌。
       security: []
       x-implementation-status: planned
@@ -217,17 +219,28 @@ paths:
         content:
           application/json:
             schema: {$ref: '#/components/schemas/WebhookNotification'}
-            example:
-              eventId: evt_demo_0001
-              type: payment.succeeded
-              paymentId: pay_demo_0001
-              transactionId: mpt_demo_0001
-              amountMinor: 128000
-              currency: TWD
-              processedAt: '2027-01-02T02:00:00Z'
+            examples:
+              paymentSucceeded:
+                value:
+                  eventId: evt_demo_0001
+                  type: payment.succeeded
+                  paymentId: pay_demo_0001
+                  transactionId: mpt_demo_0001
+                  amountMinor: 128000
+                  currency: TWD
+                  processedAt: '2027-01-02T02:00:00Z'
+              refundSucceeded:
+                value:
+                  eventId: evt_demo_0002
+                  type: refund.succeeded
+                  refundId: rfd_demo_0001
+                  transactionId: mrf_demo_0001
+                  amountMinor: 128000
+                  currency: TWD
+                  processedAt: '2027-01-02T03:00:00Z'
       responses:
         '200':
-          description: 已收妥（含重複、亂序、不支援、查無對象、金額不符與衝突）。回應內容不列入契約。
+          description: 已收妥（含重複、亂序、不支援、查無對象、金額不符與衝突）。無回應主體。
           headers:
             Cache-Control: {$ref: '#/components/headers/NoStore'}
             X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
@@ -421,7 +434,7 @@ paths:
         結案前先查金流商。已退款（系統照正常流程轉 `SUCCEEDED`）、處理中、剛送出不到 10 分鐘，
         或查詢期間又送出一次，回 409 `REFUND_HANDLED_BY_PROVIDER`。查無、已失敗、查詢失敗或
         金額不符才可結案。憑證單號與原因永久保存，請勿填寫卡號與個人資料。
-        不需要 `Idempotency-Key`。
+        不需要 `Idempotency-Key`。成功回應另附這次查詢金流商的結果 `providerCheck`。
       security: [{staffBearer: []}]
       x-required-permissions: ['payment:refund:manual_settle']
       x-implementation-status: planned
@@ -433,13 +446,13 @@ paths:
             example: {externalReferenceNo: BANK-DEMO-0001, reason: 金流商持續失敗，已改用匯款退還}
       responses:
         '200':
-          description: 結案成功，回應是結案後的退款
+          description: 結案成功，回應是結案後的退款加上 providerCheck
           headers:
             Cache-Control: {$ref: '#/components/headers/NoStore'}
             X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
           content:
             application/json:
-              schema: {$ref: '#/components/schemas/AdminRefund'}
+              schema: {$ref: '#/components/schemas/ManualSettleResult'}
         '400': {$ref: '#/components/responses/InvalidRequest'}
         '401': {$ref: '#/components/responses/Unauthenticated'}
         '403': {$ref: '#/components/responses/Forbidden'}
@@ -525,7 +538,7 @@ paths:
       tags: [Admin Reconciliation]
       operationId: listReconciliationReports
       summary: 對帳報告清單
-      description: 依日期範圍篩選（含首尾），由新到舊，含舊版本。
+      description: 依日期範圍篩選（首尾都含），起始晚於結束回 400。由新到舊，含舊版本。
       security: [{staffBearer: []}]
       x-required-permissions: ['payment:reconciliation:read']
       x-implementation-status: planned
@@ -600,7 +613,8 @@ paths:
       operationId: listReconciliationDiscrepancies
       summary: 對帳差異清單
       description: |
-        預設只看每個日期最新一版報告的未處置差異。舊版本可用 `reportId` 指定查看。
+        沒帶 `reportId`：只看每個日期最新一版報告，`resolved` 預設為 false。
+        帶 `reportId`：看指定的報告（含舊版本），沒帶 `resolved` 回全部。
       security: [{staffBearer: []}]
       x-required-permissions: ['payment:reconciliation:read']
       x-implementation-status: planned
@@ -616,7 +630,8 @@ paths:
           schema: {$ref: '#/components/schemas/DiscrepancyType'}
         - name: resolved
           in: query
-          schema: {type: boolean, default: false}
+          description: 沒帶時的行為取決於有沒有帶 reportId。
+          schema: {type: boolean}
         - $ref: '#/components/parameters/Size'
         - $ref: '#/components/parameters/Cursor'
       responses:
@@ -727,7 +742,9 @@ components:
     NeedsReview:
       name: needsReview
       in: query
-      description: 篩選需要人工查看的紀錄。
+      description: |
+        是否需要人工查看。付款：`reviewReason` 有值為 true。退款：狀態是 `MANUAL_REVIEW`
+        或 `reviewReason` 有值為 true（含成功後出現異常的退款）。false 是相反條件，不帶不篩選。
       schema: {type: boolean}
     CheckoutIdFilter:
       name: checkoutId
@@ -736,12 +753,12 @@ components:
     CreatedFrom:
       name: createdFrom
       in: query
-      description: 建立時間下限。
+      description: 建立時間下限（含）。晚於 createdTo 回 400。
       schema: {type: string, format: date-time}
     CreatedTo:
       name: createdTo
       in: query
-      description: 建立時間上限。
+      description: 建立時間上限（不含）。
       schema: {type: string, format: date-time}
     Size:
       name: size
@@ -1056,7 +1073,8 @@ components:
     ChargeUnavailable:
       description: |
         SERVICE_UNAVAILABLE 金流未啟用、扣款名額用完（附 Retry-After）或資料庫故障。
-        一定沒有新增付款，可用同一把鍵重試。
+        只有前兩種保證沒有新增付款；資料庫故障可能發生在扣款後、記錄結果前。
+        503、500 或斷線都不能當作沒有扣款，一律用同一把鍵重試，不可換新鍵。
       headers:
         Cache-Control: {$ref: '#/components/headers/NoStore'}
         X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
@@ -1268,6 +1286,7 @@ components:
         - autoRetry
         - lastAttemptAt
         - nextAttemptAt
+        - providerAcceptedAt
         - failureCode
         - reviewReason
         - settlementMethod
@@ -1297,6 +1316,7 @@ components:
         autoRetry: {type: boolean}
         lastAttemptAt: {type: [string, 'null'], format: date-time}
         nextAttemptAt: {type: [string, 'null'], format: date-time, description: 下次執行或租約到期時間。}
+        providerAcceptedAt: {type: [string, 'null'], format: date-time, description: 金流商受理且處理中的起始時間。}
         failureCode:
           type: [string, 'null']
           description: |
@@ -1318,6 +1338,18 @@ components:
             - type: 'null'
         createdAt: {type: string, format: date-time}
         completedAt: {type: [string, 'null'], format: date-time}
+    ManualSettleResult:
+      allOf:
+        - $ref: '#/components/schemas/AdminRefund'
+        - type: object
+          required: [providerCheck]
+          properties:
+            providerCheck:
+              type: string
+              enum: [NOT_FOUND, FAILED, AMOUNT_MISMATCH, UNAVAILABLE]
+              description: |
+                結案前查詢金流商的結果，UNAVAILABLE 代表查詢失敗。只在結案回應出現，
+                不存進退款，查詢退款時沒有。
     ManualSettleRequest:
       type: object
       required: [externalReferenceNo, reason]
@@ -1337,23 +1369,93 @@ components:
         resolutionNote:
           type: string
           minLength: 5
-          description: 5 至 500 個 Unicode 字元，不含控制字元。
+          description: 去除前後空白後 5 至 500 個 Unicode 字元，不含控制字元。
     WebhookNotification:
-      type: object
       description: |
-        金流商的通知，簽章涵蓋整個原始主體。P0 為 Mock PSP 的格式，只列設計範例中的欄位；
-        允許其他欄位。簽章正確但不是合法 JSON 或缺少必要欄位回 400。
-      required: [eventId, type]
+        金流商的通知，簽章涵蓋整個原始主體。P0 為 Mock PSP 的格式，允許其他欄位。
+        簽章正確但不是合法 JSON，或缺少該類型的必填欄位，回 400、不落庫。
+
+        | type | 必填（eventId、type 之外） |
+        | ----- | ----- |
+        | payment.succeeded | paymentId、transactionId、amountMinor、currency、processedAt |
+        | payment.failed | paymentId、failureCode |
+        | refund.succeeded | refundId、transactionId、amountMinor、currency、processedAt |
+        | refund.failed | refundId、failureCode |
+
+        失敗類型的 transactionId、amountMinor、currency、processedAt 選填，有帶金額就核對。
+        amountMinor 與 currency 必須同時出現或同時省略。
+        其他類型只要有 eventId 與 type 就回 200，不處理。
+      oneOf:
+        - $ref: '#/components/schemas/PaymentSucceededNotification'
+        - $ref: '#/components/schemas/PaymentFailedNotification'
+        - $ref: '#/components/schemas/RefundSucceededNotification'
+        - $ref: '#/components/schemas/RefundFailedNotification'
+        - $ref: '#/components/schemas/UnsupportedNotification'
+    WebhookEventId:
+      type: string
+      minLength: 1
+      maxLength: 255
+    PaymentSucceededNotification:
+      type: object
+      required: [eventId, type, paymentId, transactionId, amountMinor, currency, processedAt]
       properties:
-        eventId: {type: string, minLength: 1, maxLength: 255}
-        type:
-          type: string
-          description: 例如 payment.succeeded。不支援的類型回 200，不處理。
-        paymentId: {$ref: '#/components/schemas/ResourceId'}
-        transactionId: {type: string, maxLength: 255}
+        eventId: {$ref: '#/components/schemas/WebhookEventId'}
+        type: {type: string, const: payment.succeeded}
+        paymentId: {$ref: '#/components/schemas/ResourceId', description: 我方付款編號。}
+        transactionId: {type: string, minLength: 1, maxLength: 255, description: 金流商交易編號。}
         amountMinor: {$ref: '#/components/schemas/AmountMinor'}
         currency: {$ref: '#/components/schemas/Currency'}
-        processedAt: {type: string, format: date-time}
+        processedAt: {type: string, format: date-time, description: 金流商的處理時間。}
+    PaymentFailedNotification:
+      type: object
+      required: [eventId, type, paymentId, failureCode]
+      dependentRequired:
+        amountMinor: [currency]
+        currency: [amountMinor]
+      properties:
+        eventId: {$ref: '#/components/schemas/WebhookEventId'}
+        type: {type: string, const: payment.failed}
+        paymentId: {$ref: '#/components/schemas/ResourceId', description: 我方付款編號。}
+        transactionId: {type: string, minLength: 1, maxLength: 255, description: 金流商交易編號。}
+        amountMinor: {$ref: '#/components/schemas/AmountMinor'}
+        currency: {$ref: '#/components/schemas/Currency'}
+        processedAt: {type: string, format: date-time, description: 金流商的處理時間。}
+        failureCode: {type: string, minLength: 1, description: 失敗代碼，開放字串。}
+    RefundSucceededNotification:
+      type: object
+      required: [eventId, type, refundId, transactionId, amountMinor, currency, processedAt]
+      properties:
+        eventId: {$ref: '#/components/schemas/WebhookEventId'}
+        type: {type: string, const: refund.succeeded}
+        refundId: {$ref: '#/components/schemas/ResourceId', description: 我方退款編號。}
+        transactionId: {type: string, minLength: 1, maxLength: 255, description: 退款交易編號。}
+        amountMinor: {$ref: '#/components/schemas/AmountMinor'}
+        currency: {$ref: '#/components/schemas/Currency'}
+        processedAt: {type: string, format: date-time, description: 金流商的處理時間。}
+    RefundFailedNotification:
+      type: object
+      required: [eventId, type, refundId, failureCode]
+      dependentRequired:
+        amountMinor: [currency]
+        currency: [amountMinor]
+      properties:
+        eventId: {$ref: '#/components/schemas/WebhookEventId'}
+        type: {type: string, const: refund.failed}
+        refundId: {$ref: '#/components/schemas/ResourceId', description: 我方退款編號。}
+        transactionId: {type: string, minLength: 1, maxLength: 255, description: 退款交易編號。}
+        amountMinor: {$ref: '#/components/schemas/AmountMinor'}
+        currency: {$ref: '#/components/schemas/Currency'}
+        processedAt: {type: string, format: date-time, description: 金流商的處理時間。}
+        failureCode: {type: string, minLength: 1, description: 失敗代碼，開放字串。}
+    UnsupportedNotification:
+      type: object
+      description: 不支援的類型，回 200、不處理。
+      required: [eventId, type]
+      properties:
+        eventId: {$ref: '#/components/schemas/WebhookEventId'}
+        type:
+          type: string
+          not: {enum: [payment.succeeded, payment.failed, refund.succeeded, refund.failed]}
     ReconciliationRun:
       type: object
       required: [runId, targetDate, runType, status, reportId, failureCode, startedAt, finishedAt]
