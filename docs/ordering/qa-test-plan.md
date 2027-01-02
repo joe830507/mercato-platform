@@ -101,7 +101,7 @@ stateDiagram-v2
 ### ORD-QA-04 結帳冪等鍵、併發重送等待、熱點搶購與限流 Redis Fail-Open（對應情境 1、2）
 
 - **前提與步驟**　透過真實連接埠與併發屏障（barrier），各項使用獨立買家與獨立 SKU：
-  1. **同鍵併發 20 連線 × 20 輪（情境 2）**：同買家同 `Idempotency-Key` 同時送出 20 筆結帳（涵蓋品項順序不同、JSON 空白不同、手機寫法不同如 `0912-345-678` 與 `+886 912 345 678`）。
+  1. **同鍵併發 20 連線 × 20 輪（情境 2）**：**每輪換用獨立新買家**（避免同一買家 1 分鐘內第 11 把鍵觸發 `429`），由當輪買家以同一 `Idempotency-Key` 同時送出 20 筆結帳（涵蓋品項順序不同、JSON 空白不同、手機寫法不同如 `0912-345-678` 與 `+886 912 345 678`）。
   2. **同鍵不同內容與跨買家同鍵**：同買家於 `PROCESSING` 與 `COMPLETED` 兩狀態下分別以同鍵送出不同品項／數量／預期價／收件人；另由買家乙使用與買家甲相同的 `Idempotency-Key` 結帳。
   3. **處理中等待不占連線池**：將 DB 連線池設為 `2`，讓第 1 個請求暫停於處理中，同時由同買家送出 20 個同鍵重送請求等待；期間由另一位買家丙發起結帳。再測單一等待超過 5 秒（真實時間，不受 `Clock` 影響）以及超過單實例 50 個等待者上限。
   4. **限流與 Redis Fail-Open**：同買家 60 秒內以 10 把不同 `Idempotency-Key` 結帳後送第 11 把（並重送第 11 把與重送已完成之第 1 把）；另分別模擬 Redis 拒絕連線、無回應與延遲 200 ms（超過 100 ms 上限）時發起結帳。
@@ -114,7 +114,8 @@ stateDiagram-v2
 ### ORD-QA-05 結帳 6 大中斷點、30 秒租約接手（2 分鐘門檻）、舊執行者隔離與補償（對應 K8、ADR-0016）
 
 - **前提與步驟**　針對[設計 §4.3](../design/ordering.md#43-每個中斷點的結果) 全部 6 個中斷點與[§4.4](../design/ordering.md#44-接手與補償) 接手／補償路徑，**每個子情境皆使用獨立買家、獨立 `Idempotency-Key` 與獨立 SKU**，並以可注入 `Clock` 精準控制 30 秒租約與 2 分鐘門檻：
-  1. **6 個中斷點逐一驗證**：
+  1. **租約未到期保護與 6 個中斷點逐一驗證**：
+     - (0) **租約到期前（30 秒內）不可接手**：原請求停在處理中且租約尚未到期（`Clock` 推進 < 30s），同鍵重送請求嘗試處理，驗證不發生接手且等待逾 5 秒回 `409 CHECKOUT_IN_PROGRESS`。
      - (1) 綁定鍵後中斷（無工作階段）→ `Clock` 推進 > 30s 後同鍵重送。
      - (2) 建立 `OPEN` 工作階段後、預留前中斷 → 分別於建立後 < 2m（含期間改價）與 ≥ 2m 同鍵重送。
      - (3) 預留成功（`HELD`）後、建單前中斷 → 分別於 < 2m（`reserve` 回 `ALREADY_RESERVED`）與 ≥ 2m（作廢釋放換新 `checkout_id`）同鍵重送；另有買家不再重送組，驗證孤兒掃描兜底。
@@ -123,7 +124,7 @@ stateDiagram-v2
      - (6) 補償途中中斷 → 驗證「標記 `VOIDED` ＋ `inventory.release`（savepoint）」同交易原子性（全成功或全未做）。
   2. **舊執行者失去租約隔離（`lease_token` 防護）**：以 barrier 將原執行者 A 分別暫停於「預留前」、「預留後」、「建單前」與「補償前」4 個位置；推進 `Clock` > 30s 後由重送請求 B 換新 `lease_token` 接手並完成建單（或建單前）；再放行舊執行者 A 繼續執行建單或補償釋放。另測「舊執行者正在建單持鎖時」B 嘗試接手。
   3. **建單超期與 `reserve` 異常**：工作階段建立後推進 `Clock` 至 `payment_deadline_at` 才執行建單；另注入 `reserve` 拋例外／逾時、`CHECKOUT_CLOSED`（仍持租約 vs 已失租約）與 `LINES_MISMATCH`。
-- **預期**　(1) 6 個中斷點結果與[設計 §4.3](../design/ordering.md#43-每個中斷點的結果) 逐格一致：未滿 2 分鐘接手沿用原 `checkout_id`、快照價格與期限（遞增 `takeovers{action="resumed"}`）；滿 2 分鐘作廢舊工作階段並同交易釋放、改用新 `checkout_id` 重新檢查（遞增 `takeovers{action="restarted"}`）。(2) 舊執行者 A 在 4 個位置恢復後皆因 `lease_token` 不符被拒，**絕不可建立第二張訂單，亦絕不可釋放接手者 B 的庫存**，轉為等待並取得與 B 相同的最終回應；舊執行者正在建單時 B 等鎖後直接取得已保存 `201`。(3) 到達 `payment_deadline_at` 時建單被擋下（無訂單）；`reserve` 例外／逾時走作廢釋放、立即放掉租約並回 `503`（可立即以同鍵重試）；`LINES_MISMATCH` 作廢、記 `ERROR` 回 `500`。全程嚴格成立「有訂單就一定有庫存」。
+- **預期**　(1) 租約未到期（< 30s）時同鍵重送不接手、等待逾時回 `409 CHECKOUT_IN_PROGRESS`；6 個中斷點結果與[設計 §4.3](../design/ordering.md#43-每個中斷點的結果) 逐格一致：未滿 2 分鐘接手沿用原 `checkout_id`、快照價格與期限（遞增 `takeovers{action="resumed"}`）；滿 2 分鐘作廢舊工作階段並同交易釋放、改用新 `checkout_id` 重新檢查（遞增 `takeovers{action="restarted"}`）。(2) 舊執行者 A 在 4 個位置恢復後皆因 `lease_token` 不符被拒，**絕不可建立第二張訂單，亦絕不可釋放接手者 B 的庫存**，轉為等待並取得與 B 相同的最終回應；舊執行者正在建單時 B 等鎖後直接取得已保存 `201`。(3) 到達 `payment_deadline_at` 時建單被擋下（無訂單）；`reserve` 例外／逾時走作廢釋放、立即放掉租約並回 `503`（可立即以同鍵重試）；`CHECKOUT_CLOSED` 分支下，**租約仍是自己的**時作廢舊工作階段後換新 `checkout_id` 且**只重試一次**，**已失去租約**時改為等待並取得接手者的結果；`LINES_MISMATCH` 作廢、記 `ERROR` 回 `500`。全程嚴格成立「有訂單就一定有庫存」。
 - **可查證據**　6 中斷點 × 30s/2m 矩陣、4 位置舊執行者攔截紀錄、提交斷線回 201 紀錄、補償與接手指標快照。
 
 <a id="ord-qa-06"></a>
@@ -131,10 +132,10 @@ stateDiagram-v2
 ### ORD-QA-06 15 分鐘固定付款期限、失敗換卡不延時、`findCheckoutForPayment` 與逾時掃描（對應情境 5、R1、R2）
 
 - **前提與步驟**　使用可注入 `Clock` 與獨立訂單：
-  1. **`ordering.api.findCheckoutForPayment(checkoutId)` 契約**：分別於「無訂單」、「`PENDING_PAYMENT` 未過期」、「`PENDING_PAYMENT` 已過期（`now > payment_deadline_at`）」、「`EXPIRED`」、「`PAID`/`PREPARING`/`SHIPPED`/`DELIVERED`/`COMPLETED`」、「`CANCELLING`/`CANCELLED`」狀態呼叫，檢核回傳欄位與 `PaymentEligibility`。
+  1. **`ordering.api.findCheckoutForPayment(checkoutId)` 契約**：分別於「無訂單」、「`PENDING_PAYMENT` 未過期」、「`PENDING_PAYMENT` 剛好等於期限（`now == payment_deadline_at`）」、「`PENDING_PAYMENT` 已過期（`now > payment_deadline_at`）」、「`EXPIRED`」、「`PAID`/`PREPARING`/`SHIPPED`/`DELIVERED`/`COMPLETED`」、「`CANCELLING`/`CANCELLED`」狀態呼叫，檢核回傳欄位與 `PaymentEligibility`。
   2. **付款失敗與重試不延時（R1、R2，跨模組部分待模組六補驗）**：對 `PENDING_PAYMENT` 訂單投遞付款失敗事件（`mercato.payment.events.v1` 其他類型）；推進 `Clock` 至期限前再投遞成功事件；另準備一筆已 `PAID` 訂單收到遲到失敗事件；以及超過 `payment_deadline_at` 後檢核 `findCheckoutForPayment` 狀態。
   3. **逾時掃描排程**：準備 105 筆 `PENDING_PAYMENT` 訂單，使用 `Clock` 測 `payment_deadline_at - 1ms`（未到期）與 `payment_deadline_at`（剛好到期）；鎖定其中 1 筆訂單列驗證 `SKIP LOCKED`；注入第 1 批中單筆失敗驗證以 `(payment_deadline_at, order_id)` 翻頁後第 101～105 筆仍正常處理；最後啟動雙實例同時掃描同一批到期訂單。
-- **預期**　(1) `findCheckoutForPayment` 依序回 `Optional.empty()`、`PAYABLE`、`DEADLINE_PASSED`、`DEADLINE_PASSED`、`ALREADY_PAID`、`CLOSED`，且不含收件資訊與品項。(2) 付款失敗事件安全略過（不寫 `FAILED`），訂單維持 `PENDING_PAYMENT`、庫存維持 `HELD`、`payment_deadline_at` 永不變更；遲到失敗事件不倒退已 `PAID` 訂單；過期後 `findCheckoutForPayment` 回 `DEADLINE_PASSED`。(3) `deadline - 1ms` 不轉 `EXPIRED`；到期後逐筆於獨立本地交易 CAS 轉 `EXPIRED`、寫 `order_status_history`（`trigger_code = PAYMENT_TIMEOUT`、`actor_type = SYSTEM`、`actor_id = null`）與同交易 Outbox `mercato.inventory.release_reservation`（`idempotencyKey = "{orderId}:v{version}:release"`）；遇鎖直接略過、單筆失敗寫 `WARN` 不擋後續翻頁、多實例併發只生效一次且零重複釋放。
+- **預期**　(1) `findCheckoutForPayment` 依序回 `Optional.empty()`、`PAYABLE`、`PAYABLE`（剛好等於期限仍可付款）、`DEADLINE_PASSED`、`DEADLINE_PASSED`、`ALREADY_PAID`、`CLOSED`，且不含收件資訊與品項。(2) 付款失敗事件安全略過（不寫 `FAILED`），訂單維持 `PENDING_PAYMENT`、庫存維持 `HELD`、`payment_deadline_at` 永不變更；於期限內換卡重試投遞成功事件後，訂單正常轉為 **`PAID`**（寫入 `settled_payment_id` 與 `commit_reservation`）；遲到失敗事件不倒退已 `PAID` 訂單；過期後 `findCheckoutForPayment` 回 `DEADLINE_PASSED`。(3) `deadline - 1ms` 不轉 `EXPIRED`；到期後逐筆於獨立本地交易 CAS 轉 `EXPIRED`、寫 `order_status_history`（`trigger_code = PAYMENT_TIMEOUT`、`actor_type = SYSTEM`、`actor_id = null`）與同交易 Outbox `mercato.inventory.release_reservation`（`idempotencyKey = "{orderId}:v{version}:release"`）；遇鎖直接略過、單筆失敗寫 `WARN` 不擋後續翻頁、多實例併發只生效一次且零重複釋放。
 - **可查證據**　`findCheckoutForPayment` 狀態表、±1 ms `Clock` 掃描紀錄、`SKIP LOCKED` 與 105 筆翻頁結果、Outbox 與歷程快照。
 
 <a id="ord-qa-07"></a>
@@ -146,11 +147,15 @@ stateDiagram-v2
      - (a) 兩筆相同 `paymentId`、不同 `eventId` 之事件併發到達（50 輪）。
      - (b) 訂單已 `EXPIRED` 且缺貨，第一筆事件（`eventId = E1`）對 `paymentId = P1` 裁決 `REFUND`（`OUT_OF_STOCK`）並寫出退款指令；接著對該 SKU 補貨，再投遞 `paymentId = P1`、`eventId = E2` 的第二筆事件；最後再於寬限期內投遞**另一筆不同 `paymentId = P2`** 之成功事件。
   2. **裁決表 #1（雙重付款，情境 13）**：對同一 `checkoutId` 同時投遞兩筆不同 `paymentId`（`P1`、`P2`）之成功事件，重複 50 輪。
-  3. **裁決表 #2（已取消／取消中）**：訂單已為 `CANCELLING` 或 `CANCELLED` 時收到付款成功事件（分別測寬限期內與過寬限期）。
+  3. **取消中／已取消訂單收到付款事件（各自獨立初始資料，依序命中裁決表 #0、#1、#2）**：
+     - (a) `CANCELLING` 訂單（已有有效付款 `P1`）收到**同一個 `paymentId`（`P1`）**之事件；
+     - (b) `CANCELLING` 訂單（已有有效付款 `P1`）收到**另一個 `paymentId`（`P2`）**之事件；
+     - (c) **已付款後取消、退款完成之 `CANCELLED` 訂單**（已有有效付款 `P1`），分別以獨立訂單測收到同一個 `paymentId`（`P1`）與另一個 `paymentId`（`P2`）；
+     - (d) **待付款時買家直接取消之 `CANCELLED` 訂單**（無有效付款），分別測寬限期內與過寬限期收到付款成功事件。
   4. **裁決表 #3、#4（逾 30 分鐘寬限期）**：`first_confirmed_at > payment_deadline_at + 30m`，分別對仍為 `PENDING_PAYMENT` 與已為 `EXPIRED` 之訂單投遞。
   5. **裁決表 #5（及時且待付款）**：`first_confirmed_at <= payment_deadline_at + 30m` 且訂單 `PENDING_PAYMENT`。
   6. **不可裁決壞訊息**：分別投遞查無 `checkoutId`/訂單、金額或幣別與訂單不符、同一 `paymentId` 曾屬他筆結帳、不支援之 `schemaVersion`（如 `2`）或壞 JSON。
-- **預期**　(1)(a) 50 輪每輪恰好 1 次裁決、另一事件略過；(b) 補貨後 `P1` 的第二個事件看到既有 `payment_decisions` 紀錄直接略過、**絕不翻轉為 `PAID`**，退款指令維持僅 1 筆；因被拒付款**不占用 `settled_payment_id`**，後續寬限期內的 `P2` 可成功裁決 `SETTLED` 並轉 `PAID`。(2) 50 輪每輪恰好 1 筆寫入 `settled_payment_id`（`SETTLED`）並轉 `PAID`，另一筆裁決 `REFUND`（`DUPLICATE_PAYMENT`）並寫出 `mercato.payment.request_refund`。(3) 維持 `CANCELLING`/`CANCELLED`，裁決 `REFUND`（`ORDER_CANCELLED`）＋退款指令。(4) `PENDING_PAYMENT` 轉 `EXPIRED`（`LATE_PAYMENT`）並同交易寫出 `release_reservation`＋`request_refund`（`LATE_PAYMENT`）；已 `EXPIRED` 維持不變並寫出 `request_refund`。(5) 轉 `PAID`（`PAYMENT_CONFIRMED`、`paid_at = first_confirmed_at`）、鎖定 `settled_payment_id` 並寫出 `commit_reservation`。(6) 一律拋 `NonRetryableEventException` 轉 `FAILED` 並告警，**不寫 `payment_decisions`、不改訂單**。
+- **預期**　(1)(a) 50 輪每輪恰好 1 次裁決、另一事件略過；(b) 補貨後 `P1` 的第二個事件看到既有 `payment_decisions` 紀錄直接略過、**絕不翻轉為 `PAID`**，退款指令維持僅 1 筆；因被拒付款**不占用 `settled_payment_id`**，後續寬限期內的 `P2` 可成功裁決 `SETTLED` 並轉 `PAID`。(2) 50 輪每輪恰好 1 筆寫入 `settled_payment_id`（`SETTLED`）並轉 `PAID`，另一筆裁決 `REFUND`（`DUPLICATE_PAYMENT`）並寫出 `mercato.payment.request_refund`。(3) 裁決表依序檢查：(a) `CANCELLING` 收到同 `paymentId` 走 **#0 略過**，不新增裁決與退款指令；(b) `CANCELLING` 收到另一 `paymentId` 走 **#1**，維持 `CANCELLING`、裁決 `REFUND`（`DUPLICATE_PAYMENT`）並寫出退款指令；(c) 已付款後取消完成之 `CANCELLED` 同上（同 `paymentId` 走 **#0 略過**，另一 `paymentId` 走 **#1 `DUPLICATE_PAYMENT`**）；(d) 待付款直接取消之 `CANCELLED` 走 **#2**，維持 `CANCELLED`、裁決 `REFUND`（`ORDER_CANCELLED`）並寫出退款指令。(4) `PENDING_PAYMENT` 轉 `EXPIRED`（`LATE_PAYMENT`）並同交易寫出 `release_reservation`＋`request_refund`（`LATE_PAYMENT`）；已 `EXPIRED` 維持不變並寫出 `request_refund`。(5) 轉 `PAID`（`PAYMENT_CONFIRMED`、`paid_at = first_confirmed_at`）、鎖定 `settled_payment_id` 並寫出 `commit_reservation`。(6) 一律拋 `NonRetryableEventException` 轉 `FAILED` 並告警，**不寫 `payment_decisions`、不改訂單**。
 - **可查證據**　裁決表 #0～#5 逐格 DB 與 Outbox 快照、50 輪雙重付款與同 `paymentId` 併發統計、補貨後 `P1` 不翻盤與 `P2` 成立紀錄、壞訊息 `FAILED` 紀錄。
 
 <a id="ord-qa-08"></a>
@@ -178,9 +183,9 @@ stateDiagram-v2
   2. **取消原因一律必填邊界（含待付款）**：對 `PENDING_PAYMENT`、`PAID`、`PREPARING` 測缺值、空字串、全空白、含控制字元、trim 後 4 字與 501 字，以及 trim 後 5 字與 500 字（含中文與 emoji）。
   3. **已付款／備貨中取消**：對 `PAID` 與 `PREPARING` 分別由買家（`order:own:cancel`）與後台（`order:cancel`）取消；接著對同一訂單重複送出不同原因的取消請求。查詢買家詳情與後台詳情比對取消資訊。
   4. **不可取消狀態**：對 `SHIPPED`、`DELIVERED`、`COMPLETED`、`EXPIRED` 呼叫買家與後台取消。
-  5. **付款後秒取消（情境 A）**：(a) 強制 `cancel_restock` 早於 `commit_reservation` 抵達 `inventory`；(b) 訂單已轉 `CANCELLING` 後收到遲到付款事件。
+  5. **付款後秒取消與取消後遲到付款（情境 A，各自獨立初始訂單）**：(a) 強制 `cancel_restock` 早於 `commit_reservation` 抵達 `inventory`；(b) 分別驗證三種取消後收到遲到付款事件：`CANCELLING`（已有有效付款 `P1`）收到同 `paymentId`（`P1`）與另一 `paymentId`（`P2`）、以及待付款直接取消之 `CANCELLED`（無有效付款）收到付款事件。
   6. **退款完成事件與情境 11**：對 `CANCELLING` 訂單投遞 `mercato.payment.refund_completed`：(a) **多付那筆（非 `settled_payment_id`）的退款先完成**；(b) 退款持續失敗／轉 `MANUAL_REVIEW`（無完成事件）；(c) 有效付款（`settled_payment_id`）退款完成（含人工結案後補發），再重送一次；(d) 異常事件（無裁決、金額不符、或有效付款被退但訂單為 `PAID`／`SHIPPED` 非取消中）。
-- **預期**　(1) 買家取消 `PENDING_PAYMENT` 立刻轉 `CANCELLED`（`BUYER_CANCEL`）並寫出 `release_reservation`（無退款指令）；**後台取消 `PENDING_PAYMENT` 一律回 `409 INVALID_STATUS_TRANSITION`**（P0 不開放），並寫入 `order_transition_rejections` 與 IAM `DENIED` 審計。(2) 非法原因一律回 `400 INVALID_REQUEST` 不截斷；5 與 500 Unicode 字元通過。(3) `PAID`/`PREPARING` 取消轉不可逆 `CANCELLING`（`BUYER_CANCEL`/`STAFF_CANCEL`），同交易寫出 `mercato.inventory.cancel_restock` 與 `mercato.payment.request_refund`（`reasonCode: "ORDER_CANCELLED"`，不含原因文字與收件個資）；重複取消回 **`200 OK`**，保留首次原因、不寫歷程與審計；後台取消時買家詳情僅見 `cancelledBy: "PLATFORM"`，**不含後台原因與員工身分**。(4) 一律回 `409 INVALID_STATUS_TRANSITION` 並寫拒絕紀錄。(5) 庫存收斂至 `CANCELLED_RESTOCKED` 零重複扣／補；遲到付款走裁決 #2 退款。(6) 多付款項退款完成**不推進訂單**（維持 `CANCELLING`）；無完成事件維持 `CANCELLING`；有效付款退款完成轉 `CANCELLED`（`REFUND_COMPLETED`），重送 No-Op；異常事件拋 `NonRetryableEventException` 轉 `FAILED`。
+- **預期**　(1) 買家取消 `PENDING_PAYMENT` 立刻轉 `CANCELLED`（`BUYER_CANCEL`）並寫出 `release_reservation`（無退款指令）；**後台取消 `PENDING_PAYMENT` 一律回 `409 INVALID_STATUS_TRANSITION`**（P0 不開放），並寫入 `order_transition_rejections` 與 IAM `DENIED` 審計。(2) 非法原因一律回 `400 INVALID_REQUEST` 不截斷；5 與 500 Unicode 字元通過。(3) `PAID`/`PREPARING` 取消轉不可逆 `CANCELLING`（`BUYER_CANCEL`/`STAFF_CANCEL`），同交易寫出 `mercato.inventory.cancel_restock` 與 `mercato.payment.request_refund`（`reasonCode: "ORDER_CANCELLED"`，不含原因文字與收件個資）；重複取消回 **`200 OK`**，保留首次原因、不寫歷程與審計；後台取消時買家詳情僅見 `cancelledBy: "PLATFORM"`，**不含後台原因與員工身分**。(4) 一律回 `409 INVALID_STATUS_TRANSITION` 並寫拒絕紀錄。(5) (a) 庫存收斂至 `CANCELLED_RESTOCKED` 零重複扣／補；(b) `CANCELLING` 收到同 `paymentId` 走 **#0 略過**（不新增裁決與退款指令），收到另一 `paymentId` 走 **#1 `DUPLICATE_PAYMENT`** 退款；待付款直接取消之 `CANCELLED` 收到遲到付款事件走 **#2 `ORDER_CANCELLED`** 退款。(6) 多付款項退款完成**不推進訂單**（維持 `CANCELLING`）；無完成事件維持 `CANCELLING`；有效付款退款完成轉 `CANCELLED`（`REFUND_COMPLETED`），重送 No-Op；異常事件拋 `NonRetryableEventException` 轉 `FAILED`。
 - **可查證據**　待付款後台取消 409 紀錄、原因邊界矩陣、買家／後台詳情比對、情境 A 亂序收斂、多付先退仍為 `CANCELLING` 紀錄。
 
 <a id="ord-qa-10"></a>
@@ -191,8 +196,8 @@ stateDiagram-v2
   1. **取消撞出貨（情境 10）**：對 `PREPARING` 訂單以 barrier 強制「買家取消 vs 出貨」與「後台取消 vs 出貨」兩種先後順序，再執行 **100 輪**併發競態。
   2. **後台履約正流程與出貨輸入驗證**：依序執行接單（`POST /api/v1/admin/orders/{orderId}/accept`）、出貨（`POST /api/v1/admin/orders/{orderId}/ship`）、標記送達（`POST /api/v1/admin/orders/{orderId}/deliver`）。出貨輸入測 `carrier` 缺值／空字串／trim 後 51 字／含控制字元，`trackingNumber` 缺值／51 字／含空白或非法符號（非英數字與連字號）。
   3. **已定案規則（P0 不支援修改物流單號）**：對已 `SHIPPED` 訂單重送 `ship`：(a) 相同 `carrier` 與 `trackingNumber`；(b) 不同 `trackingNumber`；(c) 不同 `carrier`。
-  4. **完整狀態機與 API 操作表**：對 9 × 9 = 81 種狀態組合檢核狀態機服務僅允許[設計 §3.2](../design/ordering.md#32-轉換表) 之 11 種轉換；並逐格驗證 API 操作表（9 狀態 × 6 操作：買家取消、後台取消、接單、出貨、送達、確認收貨）。特別驗證非法轉換之主交易回滾後，`order_transition_rejections` 仍獨立提交留存。
-- **預期**　(1) 100 輪每輪恰好 1 方 `200`、1 方 `409 INVALID_STATUS_TRANSITION`（附 `details: { currentStatus, action }`）：出貨勝出時為 `SHIPPED`、零 `cancel_restock` 與零 `request_refund`；取消勝出時為 `CANCELLING`、寫出 `cancel_restock` 與 `request_refund`、出貨記拒絕紀錄與 `DENIED` 審計。(2) `PAID → PREPARING`（`ACCEPT`）→ `PREPARING → SHIPPED`（`SHIP`，寫 `carrier`、`tracking_number`、`shipped_at`）→ `SHIPPED → DELIVERED`（`DELIVER`，寫 `delivered_at`）；非法物流欄位回 `400 INVALID_REQUEST`。(3) `SHIPPED` 重送同物流商同單號回 `200`（不寫歷程與審計）；**單號或物流商不同一律回 `409 INVALID_STATUS_TRANSITION`**。(4) 81 種組合與 API 操作表逐格吻合；重複操作（`PREPARING` 重接單、`DELIVERED` 重送達、`COMPLETED` 重確認收貨）回 `200` 不寫歷程；所有非法轉換皆於主交易回滾後留存 `order_transition_rejections`；`order_status_history` 版本連續無缺口。
+  4. **完整狀態機與 API 操作表**：對 9 × 9 = 81 種狀態組合檢核狀態機服務僅允許[設計 §3.2](../design/ordering.md#32-轉換表) 之 11 種轉換；並逐格驗證 API 操作表（9 狀態 × 6 操作：買家取消、後台取消、接單、出貨、送達、確認收貨）。特別驗證買家／後台 API 被拒之主交易回滾後，`order_transition_rejections` 仍獨立提交留存；另加驗逾時掃描、自動完成排程與付款事件遇到狀態已變時**不寫入** `order_transition_rejections`。
+- **預期**　(1) 100 輪每輪恰好 1 方 `200`、1 方 `409 INVALID_STATUS_TRANSITION`（附 `details: { currentStatus, action }`）：出貨勝出時為 `SHIPPED`、零 `cancel_restock` 與零 `request_refund`；取消勝出時為 `CANCELLING`、寫出 `cancel_restock` 與 `request_refund`、出貨記拒絕紀錄與 `DENIED` 審計。(2) `PAID → PREPARING`（`ACCEPT`）→ `PREPARING → SHIPPED`（`SHIP`，寫 `carrier`、`tracking_number`、`shipped_at`）→ `SHIPPED → DELIVERED`（`DELIVER`，寫 `delivered_at`）；非法物流欄位回 `400 INVALID_REQUEST`。(3) `SHIPPED` 重送同物流商同單號回 `200`（不寫歷程與審計）；**單號或物流商不同一律回 `409 INVALID_STATUS_TRANSITION`**。(4) 81 種組合與 API 操作表逐格吻合；重複操作（`PREPARING` 重接單、`DELIVERED` 重送達、`COMPLETED` 重確認收貨）回 `200` 不寫歷程；**僅買家與後台 API 操作遭拒時**於主交易回滾後以獨立交易留存 `order_transition_rejections`（`actor_type` 僅 `BUYER`、`STAFF`），排程與付款事件遇到狀態已變屬正常結果、**不寫入該表**；`order_status_history` 版本連續無缺口。
 - **可查證據**　100 輪競態統計、出貨重送三情境結果、81 種轉換與 9×6 API 操作矩陣、獨立交易拒絕紀錄快照。
 
 <a id="ord-qa-11"></a>
@@ -243,7 +248,7 @@ stateDiagram-v2
      - 單一權限點員工：僅 `order:read`、僅 `order:ship`、僅 `order:cancel`，以及 `OPS_ADMIN`／`SUPER_ADMIN`。
   3. **買家跨帳號隔離（防 IDOR）**：買家乙以買家甲之 `orderId` 呼叫詳情、取消、確認收貨，或以買家甲之 `orderNo` 查清單，並於 Body 夾帶買家甲的 `buyerId`。
   4. **後台 IAM 審計交易一致性**：依序執行後台接單、出貨、送達、取消（各測成功、重複 `200`、業務 `404`/`409`、`400` 與讀取查詢），並注入 `AuditLogWriter` 寫入失敗，查驗 `mercato_iam.audit_logs`。另確認買家所有操作不寫審計。
-- **預期**　(1) V5 可重跑、白名單精準。(2) 未登入回 `401 UNAUTHENTICATED`；非 `ACTIVE` 帳號回 `403 ACCOUNT_NOT_ACTIVE`；缺對應權限點或跨 Realm 一律回 `403 FORBIDDEN`。(3) 買家乙存取買家甲單筆訂單一律回 `404 NOT_FOUND`（不洩漏存在性），清單回空清單，買家甲訂單毫無變動。(4) 後台成功寫入（`ORDER_ACCEPT`、`ORDER_SHIP`、`ORDER_DELIVER`、`ORDER_CANCEL`）與訂單更新**同交易**寫入審計（注入失敗時訂單一併回滾），前後狀態僅含白名單 4 欄、`metadata` 含 `orderNo`、`ORDER_CANCEL` 含 `reason`；`404`/`409` 回滾後以獨立交易寫 `DENIED`（`metadata` 加 `code`、`currentStatus`）；重複 `200`、`400`、讀取查詢（含查看詳情）與買家自助操作**皆不寫**審計。
+- **預期**　(1) V5 可重跑、白名單精準。(2) 未登入回 `401 UNAUTHENTICATED`；停權／非 `ACTIVE` 買家於 `database` 模式立即回 `403 ACCOUNT_NOT_ACTIVE`、`token` 模式最慢於 Access Token 到期後失效，非 `ACTIVE` 員工回 `403 ACCOUNT_NOT_ACTIVE`；缺對應權限點或跨 Realm 一律回 `403 FORBIDDEN`。(3) 買家乙存取買家甲單筆訂單一律回 `404 NOT_FOUND`（不洩漏存在性），清單回空清單，買家甲訂單毫無變動。(4) 後台成功寫入（`ORDER_ACCEPT`、`ORDER_SHIP`、`ORDER_DELIVER`、`ORDER_CANCEL`）與訂單更新**同交易**寫入審計（注入失敗時訂單一併回滾），前後狀態僅含白名單 4 欄、`metadata` 含 `orderNo`、`ORDER_CANCEL` 含 `reason`；`404`/`409` 回滾後以獨立交易寫 `DENIED`（`metadata` 加 `code`、`currentStatus`）；重複 `200`、`400`、讀取查詢（含查看詳情）與買家自助操作**皆不寫**審計。
 - **可查證據**　11 端點 × 身分權限矩陣、跨帳號隔離快照、審計 JSON 與審計失敗回滾證明。
 
 <a id="ord-qa-15"></a>
@@ -251,7 +256,7 @@ stateDiagram-v2
 ### ORD-QA-15 RFC 9457 錯誤契約、優先序、路徑參數邊界、等鎖逾時與無死鎖保證
 
 - **前提與步驟**　各子項使用獨立資料：
-  1. **RFC 9457 與錯誤優先序**：逐一觸發 11 支端點全部錯誤碼（`401`、`403`、`400`、`404`、`409` 七種代碼、`429`、`503`、`500`）與多錯誤組合：(a) 未登入＋非法輸入；(b) 跨 Realm／缺權限＋非法輸入；(c) 缺必填標頭／壞 JSON 同時缺權限點；(d) 非法 `{orderId}`＋不存在；(e) 不存在的訂單＋非法狀態操作。
+  1. **RFC 9457 與錯誤優先序**：逐一觸發 11 支端點全部錯誤碼（`401`、`403`、`400`、`404`、`409` 六種代碼：`IDEMPOTENCY_KEY_CONFLICT`、`CHECKOUT_IN_PROGRESS`、`ITEM_UNAVAILABLE`、`PRICE_CHANGED`、`OUT_OF_STOCK`、`INVALID_STATUS_TRANSITION`、`429`、`503`、`500`）與多錯誤組合：(a) 未登入＋非法輸入；(b) 跨 Realm／缺權限＋非法輸入；(c) 缺必填標頭／壞 JSON 同時缺權限點；(d) 非法 `{orderId}`＋不存在；(e) 不存在的訂單＋非法狀態操作。
   2. **路徑參數非法值邊界**：針對含 `{orderId}` 之端點（買家／後台詳情、取消、確認收貨、接單、出貨、送達），僅測試**能到達端點之非法值**（含點號 `ord.bad`、URL 編碼空白 `ord%20bad`、65 字元字串；**不以空字串或未編碼斜線 `/` 測路徑參數**）。
   3. **依賴異常包裝**：注入 `catalog.api` 與 `inventory.api` 拋出例外（含 `IllegalArgumentException`）。
   4. **鎖逾時、單句／整筆逾時與提交斷線**：以獨立 DB 連線持鎖不放，分別對結帳、狀態轉換、付款消費者（確認於 `InboxGuard` 前設定逾時）與結帳接手等待測試 `SET LOCAL lock_timeout = '3s'`、`statement_timeout = '5s'`、整筆交易 10 秒上限，以及訂單操作於 `COMMIT` 當下斷線。
@@ -268,9 +273,9 @@ stateDiagram-v2
      - 唯一約束（`23505`）：重複 `(buyer_id, idempotency_key)`、同一 `request_id` 建第二筆 `OPEN`/`ORDERED` 工作階段（`uq_checkout_sessions_live`）、重複 `order_no`、同一 `(checkout_id, seller_id)` 第二張訂單、同一 `checkout_id` 第二筆 `SETTLED` 裁決（`uq_payment_decisions_settled`）。
      - CHECK 約束（`23514`）：`chk_checkout_requests_result`（含 NULL 漏洞：`COMPLETED` 缺 `result_status` 或 `409` 缺 `result_code`）、`order_no` 含 `O`/`I`/`L`/`U`、台幣非 100 倍數、金額不平衡、狀態與 `paid_at`/`shipped_at`/`carrier`/`tracking_number`/`delivered_at`/`completed_at` 不一致、非法手機格式、`order_status_history` 首筆有 `from_status` 或 `actor_type`/`actor_id` 不符、`payment_decisions` 缺 `refund_reason`。
      - Append-only 雙 Trigger：對 `order_items`、`order_status_history`、`payment_decisions` 執行 `UPDATE`、`DELETE`、`TRUNCATE`；另確認 `order_recipients` 不加 Trigger（保留日後依法刪除能力）但應用程式無更新方法。
-  2. **零 SQL `NOW()` 與可注入 `Clock`**：檢視全部 SQL 與程式碼，確認無 `NOW()`/`CURRENT_TIMESTAMP` 且時間欄位無 DB `DEFAULT`，所有時間戳完全等於注入 `Clock` 之 UTC 值。
+  2. **零 SQL `NOW()` 與可注入 `Clock`**：檢視 `ordering` 模組全部業務 SQL、程式碼與 `mercato_ordering` 資料表定義，確認無 `NOW()`/`CURRENT_TIMESTAMP` 且時間欄位無 DB `DEFAULT`，所有時間戳完全等於注入 `Clock` 之 UTC 值。
   3. **模組邊界（`arch-tests`）**：執行 `arch-tests/`（ArchUnit＋Spring Modulith）並驗證查詢效能索引（50 萬筆基準下使用 `idx_orders_buyer`/`created`/`status_created`/`payment_due`/`auto_complete`）。
-- **預期**　所有非法寫入分別遭 `23505`、`23514`、`23502`、`23503` 或 `prevent_mutation` Trigger 拒絕。全部 SQL 零 `NOW()`/`CURRENT_TIMESTAMP`。`arch-tests/` 全綠：獨佔 `mercato_ordering` Schema、無跨 Schema FK／JOIN／View、單向相依 `payment → ordering → inventory → catalog` 零循環、`ordering` 不依賴 `payment` 與 `cart` 程式碼。
+- **預期**　所有非法寫入分別遭 `23505`、`23514`、`23502`、`23503` 或 `prevent_mutation` Trigger 拒絕。`ordering` 模組業務 SQL 與資料表零 `NOW()`/`CURRENT_TIMESTAMP` 與預設時間值。`arch-tests/` 全綠：獨佔 `mercato_ordering` Schema、無跨 Schema FK／JOIN／View、單向相依 `payment → ordering → inventory → catalog` 零循環、`ordering` 不依賴 `payment` 與 `cart` 程式碼。
 - **可查證據**　Flyway 執行紀錄、DB 約束與 Trigger 錯誤碼矩陣、靜態檢查零 `NOW()` 報告、CI `arch-tests` 報表。
 
 <a id="ord-qa-17"></a>
@@ -286,7 +291,7 @@ stateDiagram-v2
      - **P1 前台（Nuxt）與後台（React）SPA**：結帳確認頁產生 `Idempotency-Key`、`CHECKOUT_IN_PROGRESS`/`429`/`503`/斷線同鍵重試、變價／缺貨／不可購確認後換新鍵、以 `paymentDeadlineAt` 倒數、重整查詳情而非以 201 判現態、取消一律必填原因並提醒禁填個資、後台列表直接呈現後端遮罩文字、出貨單號二次確認。
      - **P1 功能擴充**：運費與優惠券（雜湊升版本 2）、常用地址簿（訂單仍存快照）、物流送達 Webhook、更正物流單號操作（保留舊值＋審計）、帳號註銷 `AccountDeactivationCheck`、以及收件個資保存期限清除（含 `checkout_requests.content_hash` 同步處理）。
      - **P2 平台化與拆服務**：多賣家拆單（同 `checkout_id` 多張子訂單、`CheckoutOrderLookup` 合併狀態）、賣家端權限隔離、退換貨與部分退款（退款指令改以訂單為單位）、多幣別、以及拆服務後兩段式補償與寬限期恢復。
-- **預期**　全部指標啟動以 0 註冊、交易提交後遞增、**不含** `buyerId`/`orderId`/`checkoutId`/`paymentId`/`skuId`/`orderNo` 等高基數標籤：
+- **預期**　全部**計數器**啟動以 0 註冊、交易提交後遞增（秒數與時間戳 Gauge 不適用歸零註冊），且全部指標**不含** `buyerId`/`orderId`/`checkoutId`/`paymentId`/`skuId`/`orderNo` 等高基數標籤：
   - `mercato_ordering_checkouts_total{result}`、`mercato_ordering_checkout_takeovers_total{action}`、`mercato_ordering_checkout_compensations_total{result}`、`mercato_ordering_rate_limit_bypassed_total`、`mercato_ordering_dependency_failures_total{dependency}`
   - `mercato_ordering_transitions_total{trigger}`、`mercato_ordering_transition_rejections_total{action}`、`mercato_ordering_payment_decisions_total{result}`
   - `mercato_ordering_overdue_pending_seconds`、`mercato_ordering_oldest_cancelling_seconds`、`mercato_ordering_scan_last_success_epoch_seconds{job}`、`mercato_ordering_scan_failures_total{job}`、`mercato_ordering_lock_timeouts_total{operation}`、`mercato_outbox_failed_total{topic}`。
