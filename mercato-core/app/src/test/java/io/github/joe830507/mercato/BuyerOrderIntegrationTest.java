@@ -13,6 +13,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
+import java.sql.SQLException;
 import java.sql.Statement;
 import java.sql.Timestamp;
 import java.time.Duration;
@@ -23,15 +24,21 @@ import java.util.concurrent.atomic.AtomicInteger;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DataSourceUtils;
+import org.springframework.jdbc.support.JdbcTransactionManager;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.transaction.support.DefaultTransactionStatus;
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -76,6 +83,78 @@ class BuyerOrderIntegrationTest {
     static void registerContainerProperties(DynamicPropertyRegistry registry) {
         MercatoContainers.registerProperties(registry, POSTGRES, REDIS);
     }
+
+    @TestConfiguration(proxyBeanMethods = false)
+    static class CommitConfiguration {
+        @Bean
+        DisconnectManager transactionManager(DataSource dataSource) {
+            return new DisconnectManager(dataSource);
+        }
+    }
+
+    record Disconnect(String orderId, String trigger, boolean committed) {}
+
+    static class DisconnectManager extends JdbcTransactionManager {
+        volatile Disconnect fault;
+
+        DisconnectManager(DataSource source) {
+            super(source);
+        }
+
+        @Override
+        protected void doRollback(DefaultTransactionStatus status) {
+            // Closing the pooled connection has already rolled back uncommitted work. A second
+            // rollback on Hikari's closed proxy would replace the injected JDBC exception.
+            Connection connection = DataSourceUtils.getConnection(obtainDataSource());
+            try {
+                if (!connection.isClosed()) {
+                    super.doRollback(status);
+                }
+            } catch (SQLException ex) {
+                throw new AssertionError(ex);
+            } finally {
+                DataSourceUtils.releaseConnection(connection, obtainDataSource());
+            }
+        }
+
+        @Override
+        protected void doCommit(DefaultTransactionStatus status) {
+            Disconnect target = fault;
+            if (target == null || status.isReadOnly()) {
+                super.doCommit(status);
+                return;
+            }
+            Connection connection = DataSourceUtils.getConnection(obtainDataSource());
+            try {
+                // Only fault the transaction that just wrote the specified transition.
+                try (var query = connection.prepareStatement("""
+                        SELECT 1 FROM mercato_ordering.order_status_history
+                         WHERE order_id = ? AND trigger_code = ? AND xmin = pg_current_xact_id()::xid
+                        """)) {
+                    query.setString(1, target.orderId());
+                    query.setString(2, target.trigger());
+                    if (!query.executeQuery().next()) {
+                        super.doCommit(status);
+                        return;
+                    }
+                }
+                fault = null;
+                if (target.committed()) {
+                    super.doCommit(status);
+                }
+                connection.close();
+                // Hikari's closed proxy loses the driver's SQLState. Inject it at JDBC translation.
+                throw translateException("commit", new SQLException("SELECT 秘密名字 0912345678 秘密地址", "08006"));
+            } catch (SQLException ex) {
+                throw new AssertionError(ex);
+            } finally {
+                DataSourceUtils.releaseConnection(connection, obtainDataSource());
+            }
+        }
+    }
+
+    @Autowired
+    DisconnectManager transactions;
 
     @LocalServerPort
     int port;
@@ -427,7 +506,7 @@ class BuyerOrderIntegrationTest {
                 stmt.execute("LOCK TABLE mercato_ordering.orders IN ACCESS EXCLUSIVE MODE");
 
                 Instant start = Instant.now();
-                HttpResponse<String> response = get(path, token);
+                HttpResponse<String> response = loggedFailure(() -> get(path, token), "QUERY_TIMEOUT", "57014");
                 Duration elapsed = Duration.between(start, Instant.now());
 
                 assertProblem(response, 503, "SERVICE_UNAVAILABLE");
@@ -612,5 +691,104 @@ class BuyerOrderIntegrationTest {
             assertProblem(post(path, shipper, body), 404, "NOT_FOUND");
         }
         assertProblem(post(ORDERS + "/missing/confirm-receipt", buyer, ""), 403, "FORBIDDEN");
+    }
+
+    private HttpResponse<String> loggedFailure(java.util.concurrent.Callable<HttpResponse<String>> request,
+                                               String reason, String sqlState) throws Exception {
+        Logger logger = (Logger) LoggerFactory.getLogger("io.github.joe830507.mercato.ordering");
+        var events = new ListAppender<ILoggingEvent>();
+        events.start();
+        logger.addAppender(events);
+        try {
+            var response = request.call();
+            String id = response.headers().firstValue("X-Correlation-Id").orElseThrow();
+            assertThat(events.list).anySatisfy(event -> {
+                assertThat(event.getFormattedMessage()).contains("correlation_id=" + id, "reason=" + reason,
+                        "cause=", "sql_state=" + sqlState);
+                if (response.statusCode() == 500) {
+                    assertThat(event.getFormattedMessage()).contains("UNKNOWN_COMMIT");
+                }
+            });
+            assertThat(events.list).allSatisfy(event -> {
+                assertThat(event.getThrowableProxy()).isNull();
+                assertThat(event.getFormattedMessage()).doesNotContain("秘密名字", "0912345678", "秘密地址",
+                        "mercato_ordering", "statement timeout", "lock timeout").doesNotContainIgnoringCase("select ");
+            });
+            return response;
+        } finally {
+            logger.detachAppender(events);
+            events.stop();
+        }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"ACCEPT,true", "ACCEPT,false", "CONFIRM_RECEIPT,true", "CONFIRM_RECEIPT,false"})
+    void disconnectAtTransitionCommitIsUnknownAndRetryIsSafe(String trigger, boolean committed) throws Exception {
+        var buyer = activeBuyer();
+        String admin = staff();
+        boolean accept = trigger.equals("ACCEPT");
+        var order = seedOrder(buyer.id(), Instant.parse("2025-01-01T00:00:00Z"), accept ? "PAID" : "SHIPPED",
+                "秘密名字", "0912345678", "秘密地址", false);
+        String id = order.orderId();
+        if (!accept) {
+            ok(post(ADMIN + "/" + id + "/deliver", admin, ""));
+        }
+        String path = accept ? ADMIN + "/" + id + "/accept" : ORDERS + "/" + id + "/confirm-receipt";
+        String token = accept ? admin : buyer.token();
+        String expected = accept ? "PREPARING" : "COMPLETED";
+        transactions.fault = new Disconnect(id, trigger, committed);
+        try {
+            var response = loggedFailure(() -> post(path, token, ""), "CONNECTION_FAILURE", "08006");
+            assertProblem(response, 500, "INTERNAL_ERROR");
+            assertThat(response.body()).doesNotContain("SELECT", "秘密名字", "0912345678", "秘密地址");
+            assertThat(transactions.fault).isNull();
+        } finally {
+            transactions.fault = null;
+        }
+        assertThat(jdbc.queryForObject("SELECT status FROM mercato_ordering.orders WHERE order_id=?", String.class, id))
+                .isEqualTo(committed ? expected : (accept ? "PAID" : "DELIVERED"));
+        assertThat(ok(post(path, token, "")).get("status").asString()).isEqualTo(expected);
+        assertThat(jdbc.queryForObject("""
+                SELECT count(*) FROM mercato_ordering.order_status_history WHERE order_id=? AND trigger_code=?
+                """, Integer.class, id, trigger)).isOne();
+        assertThat(jdbc.queryForList("""
+                SELECT action FROM mercato_iam.audit_logs WHERE resource_id=? AND outcome='SUCCESS'
+                """, String.class, id)).containsExactly(accept ? "ORDER_ACCEPT" : "ORDER_DELIVER");
+    }
+
+    @Test
+    void preCommitLockTimeoutRemainsRetryable() throws Exception {
+        var order = seedOrder(activeBuyer().id(), Instant.parse("2025-01-01T00:00:00Z"), "PAID",
+                "秘密名字", "0912345678", "秘密地址", false);
+        String token = staff();
+        String path = ADMIN + "/" + order.orderId() + "/accept";
+        try (Connection lock = dataSource.getConnection();
+             var query = lock.prepareStatement("SELECT 1 FROM mercato_ordering.orders WHERE order_id=? FOR UPDATE")) {
+            lock.setAutoCommit(false);
+            try {
+                query.setString(1, order.orderId());
+                query.executeQuery();
+                assertProblem(loggedFailure(() -> post(path, token, ""), "LOCK_TIMEOUT", "55P03"),
+                        503, "SERVICE_UNAVAILABLE");
+            } finally {
+                lock.rollback();
+            }
+        }
+        ok(post(path, token, ""));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"createdFrom", "createdTo"})
+    void validatesFilterYears(String field) {
+        String path = ADMIN + "?" + field + "=";
+        String token = staff();
+        for (String year : List.of("0001", "9999")) {
+            ok(get(path + year + "-01-01T00:00:00Z", token));
+        }
+        for (String year : List.of("-5000", "0000", "%2B10000", "10000")) {
+            var body = assertProblem(get(path + year + "-01-01T00:00:00Z", token), 400, "INVALID_REQUEST");
+            assertThat(body.at("/details/errors/0/field").asString()).isEqualTo(field);
+            assertThat(body.at("/details/errors/0/code").asString()).isEqualTo("INVALID_FORMAT");
+        }
     }
 }

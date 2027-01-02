@@ -60,7 +60,11 @@ class AdminOrderController {
             return null;
         }
         try {
-            return OffsetDateTime.parse(value).toInstant().truncatedTo(ChronoUnit.MICROS);
+            OffsetDateTime parsed = OffsetDateTime.parse(value);
+            if (parsed.getYear() < 1 || parsed.getYear() > 9999) {
+                throw BuyerOrderProblem.invalid(field, "INVALID_FORMAT", "Expected a year from 0001 to 9999");
+            }
+            return parsed.toInstant().truncatedTo(ChronoUnit.MICROS);
         } catch (DateTimeParseException ex) {
             throw BuyerOrderProblem.invalid(field, "INVALID_FORMAT", "Expected a date-time with an offset");
         }

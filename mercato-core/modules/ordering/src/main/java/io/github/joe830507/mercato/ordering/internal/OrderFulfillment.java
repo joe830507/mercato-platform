@@ -87,8 +87,8 @@ class OrderFulfillment {
             audit.recordDenied(entry(actor, request).metadata(metadata).build());
         } catch (RuntimeException ex) {
             auditFailed.increment();
-            log.error("AUDIT_WRITE_FAILURE: DENIED order action={}, correlation_id={}",
-                    request.trigger(), actor.correlationId());
+            log.error("AUDIT_WRITE_FAILURE: DENIED order action={} correlation_id={} {}",
+                    request.trigger(), actor.correlationId(), OrderFailureLog.describe(ex));
         }
     }
 }

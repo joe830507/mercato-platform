@@ -277,7 +277,7 @@ paths:
         400 `INVALID_REQUEST` 的 `details.errors` 欄位與代碼清單（不回顯輸入值）：
         - `status` / `INVALID_VALUE`：非訂單狀態。
         - `orderNo` / `INVALID_FORMAT`：超過 64 字元或含控制字元。
-        - `createdFrom`、`createdTo` / `INVALID_FORMAT`：非帶時區偏移的日期時間。
+        - `createdFrom`、`createdTo` / `INVALID_FORMAT`：非帶時區偏移的日期時間，或年份不在 0001 至 9999 之間。
         - `createdFrom` / `INVALID_RANGE`：晚於 createdTo。
         - `size` / `INVALID_VALUE`：非 1 至 100 的整數。
         - `cursor` / `INVALID_CURSOR`：格式、檢查碼或篩選條件不符。
@@ -289,11 +289,11 @@ paths:
         - $ref: '#/components/parameters/OrderNoFilter'
         - name: createdFrom
           in: query
-          description: 建立時間下限（含）。晚於 createdTo 回 400。
+          description: 建立時間下限（含），年份限 0001 至 9999。晚於 createdTo 回 400。
           schema: {type: string, format: date-time}
         - name: createdTo
           in: query
-          description: 建立時間上限（不含）。
+          description: 建立時間上限（不含），年份限 0001 至 9999。
           schema: {type: string, format: date-time}
         - $ref: '#/components/parameters/Size'
         - $ref: '#/components/parameters/Cursor'

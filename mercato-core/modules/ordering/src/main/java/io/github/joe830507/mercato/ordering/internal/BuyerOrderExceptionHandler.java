@@ -16,7 +16,6 @@ import org.springframework.http.ProblemDetail;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.transaction.TransactionException;
-import org.springframework.transaction.TransactionSystemException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 
@@ -33,7 +32,8 @@ class BuyerOrderExceptionHandler {
     @ExceptionHandler(BuyerOrderProblem.class)
     ResponseEntity<ProblemDetail> handleProblem(BuyerOrderProblem ex) {
         if (ex.status() == HttpStatus.SERVICE_UNAVAILABLE) {
-            log.error("Order operation unavailable (correlation_id={})", CorrelationId.current());
+            log.error("Order operation unavailable correlation_id={} {}",
+                    CorrelationId.current(), OrderFailureLog.describe(ex.getCause()));
         }
         return problem(ex.status(), ex.code(), ex.getMessage(), ex.details());
     }
@@ -44,9 +44,10 @@ class BuyerOrderExceptionHandler {
     }
 
     // A failed commit can leave the outcome unknown. Do not advertise a retryable database failure.
-    @ExceptionHandler(TransactionSystemException.class)
-    ResponseEntity<ProblemDetail> transactionFailure() {
-        log.error("Order transaction failed (correlation_id={})", CorrelationId.current());
+    @ExceptionHandler(OrderStateMachine.UnknownCommit.class)
+    ResponseEntity<ProblemDetail> transactionFailure(OrderStateMachine.UnknownCommit failure) {
+        log.error("Order UNKNOWN_COMMIT correlation_id={} {}",
+                CorrelationId.current(), OrderFailureLog.describe(failure));
         return problem(HttpStatus.INTERNAL_SERVER_ERROR, "INTERNAL_ERROR", "Order transaction failed", Map.of());
     }
 

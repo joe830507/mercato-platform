@@ -117,6 +117,12 @@ class OrderStateMachine {
         return transition(request, (order, result) -> { }).result();
     }
 
+    static final class UnknownCommit extends RuntimeException {
+        UnknownCommit(RuntimeException cause) {
+            super("Order transition commit outcome unknown", cause);
+        }
+    }
+
     record Attempt(LockedOrder order, OrderTransitionResult result) {
     }
 
@@ -133,12 +139,22 @@ class OrderStateMachine {
                 ? LockOperation.PAYMENT
                 : LockOperation.TRANSITION;
 
+        // JdbcTransactionManager can translate commit errors to the same exception as a query failure.
+        boolean[] completedTransition = {false};
         Attempt attempt;
         try {
             attempt = Objects.requireNonNull(
-                    mainTransaction.execute(tx -> executeInMainTransaction(request, tx, onSuccess)),
+                    mainTransaction.execute(tx -> {
+                        Attempt work = executeInMainTransaction(request, tx, onSuccess);
+                        completedTransition[0] = work.result().outcome() == Outcome.TRANSITIONED
+                                && tx.isNewTransaction() && !tx.isRollbackOnly();
+                        return work;
+                    }),
                     "transition returned null");
         } catch (RuntimeException ex) {
+            if (completedTransition[0]) {
+                throw new UnknownCommit(ex);
+            }
             metrics.countLockTimeout(lockOperation, ex);
             throw ex;
         }

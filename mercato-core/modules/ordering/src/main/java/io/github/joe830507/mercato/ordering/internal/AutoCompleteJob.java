@@ -106,8 +106,8 @@ class AutoCompleteJob implements DisposableBean {
             stateMachine.transition(OrderTransitionRequest.autoComplete(orderId, after, correlationId));
         } catch (RuntimeException ex) {
             metrics.scanFailed(ScanJob.AUTO_COMPLETE);
-            log.warn("Auto-completion scan failed for order, will retry next round: order_id={}, error={}",
-                    orderId, ex.getClass().getSimpleName());
+            log.warn("Auto-completion scan failed for order, will retry next round: order_id={} correlation_id={} {}",
+                    orderId, correlationId, OrderFailureLog.describe(ex));
         }
     }
 
@@ -116,7 +116,7 @@ class AutoCompleteJob implements DisposableBean {
             scan();
         } catch (RuntimeException ex) {
             metrics.scanFailed(ScanJob.AUTO_COMPLETE);
-            log.warn("Auto-completion scan round failed: error={}", ex.getClass().getSimpleName());
+            log.warn("Auto-completion scan round failed {}", OrderFailureLog.describe(ex));
         }
     }
 
