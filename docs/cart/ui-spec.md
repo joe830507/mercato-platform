@@ -312,7 +312,7 @@ flowchart TD
 | 預設 | 依畫面順序勾選可勾選的品項，到種類上限為止。重新讀取後保留使用者的選擇；變成不可勾選的自動取消，並提示「部分商品已無法結帳。」上限調低使已勾選數超過時，依畫面順序只保留到上限 |
 | 已選小計 | 已勾選品項的 `subtotalMinor` 加總；任一為 `null` 時顯示「—」 |
 | 前往結帳 | 沒有勾選任何品項時顯示「請先選擇要結帳的商品。」 |
-| 交接給結帳 | 勾選品項的 `skuId`、`quantity`、`currentPriceMinor`（結帳的 `expectedPriceMinor`），用記憶體狀態傳遞。結帳頁由模組五定義 |
+| 交接給結帳 | 勾選品項的 `skuId`、`quantity`、`currentPriceMinor`（結帳的 `expectedPriceMinor`），以及顯示用的 `productTitle`、`specName`、`attributes`、`imageUrl`，用記憶體狀態傳遞。結帳頁由模組五定義 |
 
 下單後購物車由訂單事件非同步扣減，可能稍後才更新；畫面不可自行移除已下單的品項。
 
