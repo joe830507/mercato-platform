@@ -1,0 +1,1090 @@
+openapi: 3.1.0
+info:
+  title: mercato Ordering API
+  version: 0.1.0
+  summary: 模組五結帳與訂單（P0）
+  description: |
+    依據[訂單設計](../design/ordering.md)第三、四、六、八、十節。
+
+    買家端點只接受 mercato-buyer 的 ROLE_BUYER；後台端點只接受 mercato-staff。
+    買家身分只取自 Token，別人的訂單回 404。所有回應含錯誤都是 `Cache-Control: no-store`。
+
+    錯誤依 401 → 403 → 400 → 404 → 409 回第一個；503、500 在故障時直接回應。
+    金額一律是最小貨幣單位（台幣 1 元 = 100）。時間一律 UTC。
+
+    訂單操作的 500 或斷線代表結果不明，先重新查詢再決定；重送取消、接單等操作是安全的。
+servers:
+  - url: https://api.example.com
+    description: 範例網址，依部署環境替換
+tags:
+  - name: Checkout
+    description: 買家結帳
+  - name: Orders
+    description: 買家本人的訂單
+  - name: AdminOrders
+    description: 後台訂單
+
+paths:
+  /api/v1/checkouts:
+    parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+    post:
+      tags: [Checkout]
+      operationId: checkout
+      summary: 結帳建立訂單
+      description: |
+        同一把 `Idempotency-Key`（以買家為範圍）與相同內容，回同一個結果。固定結果只有 201、
+        ITEM_UNAVAILABLE、PRICE_CHANGED、OUT_OF_STOCK，重送時只有 correlationId 不同。
+
+        可用同一把鍵重試：409 CHECKOUT_IN_PROGRESS、429、500、503、連線中斷。其他 409 確認後換新鍵。
+
+        三種業務 409 依 ITEM_UNAVAILABLE → PRICE_CHANGED → OUT_OF_STOCK 檢查，一次只回一種，
+        但列出該種的全部品項，依 skuId 排序。
+
+        成功回應不含訂單狀態與收件資訊，目前狀態請查訂單詳情。checkoutId 供發起付款使用。
+        多送的金額或身分欄位忽略。
+      security: [{buyerBearer: []}]
+      x-required-permissions: ['checkout:own:create']
+      x-implementation-status: planned
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          description: 缺漏或格式不符回 400。
+          schema: {type: string, pattern: '^[A-Za-z0-9_-]{1,64}$'}
+          example: 019403f0-8a1c-7b2e-9c44-000000000001
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/CheckoutRequest'}
+            example:
+              items: [{skuId: sku_00981, quantity: 2, expectedPriceMinor: 64000}]
+              recipient: {name: 王小明, phone: 0900-000-000, address: 範例市範例區範例路 1 號}
+      responses:
+        '201':
+          description: 訂單已建立。重送回相同內容。
+          headers:
+            Cache-Control: {$ref: '#/components/headers/NoStore'}
+            X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/CheckoutResult'}
+              example:
+                checkoutId: chk_019403f08a1b70007001
+                orderId: ord_019403f08a1b70008123
+                orderNo: ORD-20261226-7K3M9Q
+                currency: TWD
+                subtotalMinor: 128000
+                shippingFeeMinor: 0
+                discountAmountMinor: 0
+                totalAmountMinor: 128000
+                createdAt: '2026-12-26T13:45:12.345Z'
+                paymentDeadlineAt: '2026-12-26T14:00:12.345Z'
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '409': {$ref: '#/components/responses/CheckoutConflict'}
+        '429': {$ref: '#/components/responses/RateLimited'}
+        '500': {$ref: '#/components/responses/InternalError'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
+
+  /api/v1/orders:
+    parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+    get:
+      tags: [Orders]
+      operationId: listMyOrders
+      summary: 自己的訂單清單
+      description: |
+        依 createdAt、orderId 由新到舊。orderNo 只做完全比對，查無結果回空清單。
+        游標綁定篩選條件；換條件、被改過或格式錯誤回 400。
+      security: [{buyerBearer: []}]
+      x-required-permissions: ['order:own:read']
+      x-implementation-status: planned
+      parameters:
+        - $ref: '#/components/parameters/StatusFilter'
+        - $ref: '#/components/parameters/OrderNoFilter'
+        - $ref: '#/components/parameters/Size'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: 一頁訂單
+          headers:
+            Cache-Control: {$ref: '#/components/headers/NoStore'}
+            X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/OrderPage'}
+              example:
+                items:
+                  - orderId: ord_019403f08a1b70008123
+                    orderNo: ORD-20261226-7K3M9Q
+                    status: PENDING_PAYMENT
+                    currency: TWD
+                    totalAmountMinor: 128000
+                    createdAt: '2026-12-26T13:45:12.345Z'
+                    paymentDeadlineAt: '2026-12-26T14:00:12.345Z'
+                    firstItem:
+                      skuId: sku_00981
+                      productId: prd_00120
+                      productTitle: 無線耳機
+                      specName: 黑
+                      attributes: [{name: 顏色, value: 黑}]
+                      unitPriceMinor: 64000
+                      quantity: 2
+                      subtotalMinor: 128000
+                    distinctSkuCount: 1
+                nextCursor: null
+                hasMore: false
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '500': {$ref: '#/components/responses/InternalError'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
+
+  /api/v1/orders/{orderId}:
+    parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+      - $ref: '#/components/parameters/OrderId'
+    get:
+      tags: [Orders]
+      operationId: getMyOrder
+      summary: 自己的訂單詳情
+      description: |
+        checkoutId、paymentDeadlineAt、totalAmountMinor 供付款畫面使用；能否付款以付款 API 的回應為準。
+      security: [{buyerBearer: []}]
+      x-required-permissions: ['order:own:read']
+      x-implementation-status: planned
+      responses:
+        '200':
+          description: 訂單詳情
+          headers:
+            Cache-Control: {$ref: '#/components/headers/NoStore'}
+            X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/OrderDetail'}
+              example:
+                orderId: ord_019403f08a1b70008123
+                orderNo: ORD-20261226-7K3M9Q
+                checkoutId: chk_019403f08a1b70007001
+                status: PENDING_PAYMENT
+                currency: TWD
+                subtotalMinor: 128000
+                shippingFeeMinor: 0
+                discountAmountMinor: 0
+                totalAmountMinor: 128000
+                createdAt: '2026-12-26T13:45:12.345Z'
+                paymentDeadlineAt: '2026-12-26T14:00:12.345Z'
+                paidAt: null
+                shippedAt: null
+                deliveredAt: null
+                completedAt: null
+                items:
+                  - skuId: sku_00981
+                    productId: prd_00120
+                    productTitle: 無線耳機
+                    specName: 黑
+                    attributes: [{name: 顏色, value: 黑}]
+                    unitPriceMinor: 64000
+                    quantity: 2
+                    subtotalMinor: 128000
+                recipient: {name: 王小明, phone: '0900000000', address: 範例市範例區範例路 1 號}
+                shipment: null
+                history:
+                  - {status: PENDING_PAYMENT, occurredAt: '2026-12-26T13:45:12.345Z'}
+                cancellation: null
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '500': {$ref: '#/components/responses/InternalError'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
+
+  /api/v1/orders/{orderId}/cancel:
+    parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+      - $ref: '#/components/parameters/OrderId'
+    post:
+      tags: [Orders]
+      operationId: cancelMyOrder
+      summary: 買家取消
+      description: |
+        PENDING_PAYMENT 轉 CANCELLED；PAID、PREPARING 轉 CANCELLING（退款另外進行，200 代表取消已成立）。
+        CANCELLING、CANCELLED 再取消回 200，保留第一次的原因。其他狀態回 409。
+        原因一律必填。
+      security: [{buyerBearer: []}]
+      x-required-permissions: ['order:own:cancel']
+      x-implementation-status: planned
+      requestBody: {$ref: '#/components/requestBodies/Cancel'}
+      responses:
+        '200': {$ref: '#/components/responses/OrderState'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/TransitionConflict'}
+        '500': {$ref: '#/components/responses/InternalError'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
+
+  /api/v1/orders/{orderId}/confirm-receipt:
+    parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+      - $ref: '#/components/parameters/OrderId'
+    post:
+      tags: [Orders]
+      operationId: confirmReceipt
+      summary: 確認收貨
+      description: DELIVERED 轉 COMPLETED。已 COMPLETED 回 200。其他狀態回 409。
+      security: [{buyerBearer: []}]
+      x-required-permissions: ['order:own:confirm_receipt']
+      x-implementation-status: planned
+      responses:
+        '200': {$ref: '#/components/responses/OrderState'}
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/TransitionConflict'}
+        '500': {$ref: '#/components/responses/InternalError'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
+
+  /api/v1/admin/orders:
+    parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+    get:
+      tags: [AdminOrders]
+      operationId: listOrders
+      summary: 後台訂單清單
+      description: |
+        姓名與手機由後端遮罩，不回地址。依 createdAt、orderId 由新到舊。orderNo 只做完全比對。
+        游標綁定篩選條件。
+      security: [{staffBearer: []}]
+      x-required-permissions: ['order:read']
+      x-implementation-status: planned
+      parameters:
+        - $ref: '#/components/parameters/StatusFilter'
+        - $ref: '#/components/parameters/OrderNoFilter'
+        - name: createdFrom
+          in: query
+          description: 建立時間下限（含）。晚於 createdTo 回 400。
+          schema: {type: string, format: date-time}
+        - name: createdTo
+          in: query
+          description: 建立時間上限（不含）。
+          schema: {type: string, format: date-time}
+        - $ref: '#/components/parameters/Size'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: 一頁訂單
+          headers:
+            Cache-Control: {$ref: '#/components/headers/NoStore'}
+            X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AdminOrderPage'}
+              example:
+                items:
+                  - orderId: ord_019403f08a1b70008123
+                    orderNo: ORD-20261226-7K3M9Q
+                    buyerId: 3f6c1b9e-5d0a-4c7e-9b32-8a1f0e6d2c47
+                    status: PAID
+                    currency: TWD
+                    totalAmountMinor: 128000
+                    createdAt: '2026-12-26T13:45:12.345Z'
+                    paymentDeadlineAt: '2026-12-26T14:00:12.345Z'
+                    distinctSkuCount: 1
+                    recipient: {name: 王○明, phone: 0900-***-000}
+                nextCursor: null
+                hasMore: false
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '500': {$ref: '#/components/responses/InternalError'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
+
+  /api/v1/admin/orders/{orderId}:
+    parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+      - $ref: '#/components/parameters/OrderId'
+    get:
+      tags: [AdminOrders]
+      operationId: getOrder
+      summary: 後台訂單詳情
+      description: 含完整收件資訊與操作者、原因。
+      security: [{staffBearer: []}]
+      x-required-permissions: ['order:read']
+      x-implementation-status: planned
+      responses:
+        '200':
+          description: 訂單詳情
+          headers:
+            Cache-Control: {$ref: '#/components/headers/NoStore'}
+            X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AdminOrderDetail'}
+              example:
+                orderId: ord_019403f08a1b70008123
+                orderNo: ORD-20261226-7K3M9Q
+                checkoutId: chk_019403f08a1b70007001
+                buyerId: 3f6c1b9e-5d0a-4c7e-9b32-8a1f0e6d2c47
+                status: CANCELLING
+                currency: TWD
+                subtotalMinor: 128000
+                shippingFeeMinor: 0
+                discountAmountMinor: 0
+                totalAmountMinor: 128000
+                createdAt: '2026-12-26T13:45:12.345Z'
+                paymentDeadlineAt: '2026-12-26T14:00:12.345Z'
+                paidAt: '2026-12-26T13:47:00Z'
+                shippedAt: null
+                deliveredAt: null
+                completedAt: null
+                items:
+                  - skuId: sku_00981
+                    productId: prd_00120
+                    productTitle: 無線耳機
+                    specName: 黑
+                    attributes: [{name: 顏色, value: 黑}]
+                    unitPriceMinor: 64000
+                    quantity: 2
+                    subtotalMinor: 128000
+                recipient: {name: 王小明, phone: '0900000000', address: 範例市範例區範例路 1 號}
+                shipment: null
+                history:
+                  - fromStatus: null
+                    toStatus: PENDING_PAYMENT
+                    trigger: CHECKOUT
+                    actorType: BUYER
+                    actorId: 3f6c1b9e-5d0a-4c7e-9b32-8a1f0e6d2c47
+                    reason: null
+                    occurredAt: '2026-12-26T13:45:12.345Z'
+                  - fromStatus: PENDING_PAYMENT
+                    toStatus: PAID
+                    trigger: PAYMENT_CONFIRMED
+                    actorType: PAYMENT
+                    actorId: null
+                    reason: null
+                    occurredAt: '2026-12-26T13:47:00Z'
+                  - fromStatus: PAID
+                    toStatus: CANCELLING
+                    trigger: STAFF_CANCEL
+                    actorType: STAFF
+                    actorId: staff_demo_0001
+                    reason: 商品瑕疵，取消出貨
+                    occurredAt: '2026-12-26T15:00:00Z'
+                cancellation:
+                  actorType: STAFF
+                  actorId: staff_demo_0001
+                  reason: 商品瑕疵，取消出貨
+                  occurredAt: '2026-12-26T15:00:00Z'
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '500': {$ref: '#/components/responses/InternalError'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
+
+  /api/v1/admin/orders/{orderId}/accept:
+    parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+      - $ref: '#/components/parameters/OrderId'
+    post:
+      tags: [AdminOrders]
+      operationId: acceptOrder
+      summary: 接單
+      description: PAID 轉 PREPARING。已 PREPARING 回 200。其他狀態回 409。
+      security: [{staffBearer: []}]
+      x-required-permissions: ['order:ship']
+      x-implementation-status: planned
+      responses:
+        '200': {$ref: '#/components/responses/OrderState'}
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/TransitionConflict'}
+        '500': {$ref: '#/components/responses/InternalError'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
+
+  /api/v1/admin/orders/{orderId}/ship:
+    parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+      - $ref: '#/components/parameters/OrderId'
+    post:
+      tags: [AdminOrders]
+      operationId: shipOrder
+      summary: 出貨
+      description: |
+        PREPARING 轉 SHIPPED。SHIPPED 時物流商與單號都相同回 200，否則 409。P0 不能修改單號。
+      security: [{staffBearer: []}]
+      x-required-permissions: ['order:ship']
+      x-implementation-status: planned
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ShipRequest'}
+            example: {carrier: 範例物流, trackingNumber: TRACK-0001}
+      responses:
+        '200': {$ref: '#/components/responses/OrderState'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/TransitionConflict'}
+        '500': {$ref: '#/components/responses/InternalError'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
+
+  /api/v1/admin/orders/{orderId}/deliver:
+    parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+      - $ref: '#/components/parameters/OrderId'
+    post:
+      tags: [AdminOrders]
+      operationId: deliverOrder
+      summary: 標記送達
+      description: SHIPPED 轉 DELIVERED。已 DELIVERED 回 200。其他狀態回 409。
+      security: [{staffBearer: []}]
+      x-required-permissions: ['order:ship']
+      x-implementation-status: planned
+      responses:
+        '200': {$ref: '#/components/responses/OrderState'}
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/TransitionConflict'}
+        '500': {$ref: '#/components/responses/InternalError'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
+
+  /api/v1/admin/orders/{orderId}/cancel:
+    parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+      - $ref: '#/components/parameters/OrderId'
+    post:
+      tags: [AdminOrders]
+      operationId: cancelOrder
+      summary: 後台取消
+      description: |
+        PAID、PREPARING 轉 CANCELLING。CANCELLING、CANCELLED 回 200，保留第一次的原因。
+        其他狀態（含 PENDING_PAYMENT）回 409。原因一律必填。
+      security: [{staffBearer: []}]
+      x-required-permissions: ['order:cancel']
+      x-implementation-status: planned
+      requestBody: {$ref: '#/components/requestBodies/Cancel'}
+      responses:
+        '200': {$ref: '#/components/responses/OrderState'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/TransitionConflict'}
+        '500': {$ref: '#/components/responses/InternalError'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
+
+components:
+  securitySchemes:
+    buyerBearer:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: mercato-buyer realm 簽發的 Access Token，限 ROLE_BUYER。
+    staffBearer:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: mercato-staff realm 簽發的 Access Token。
+
+  parameters:
+    CorrelationId:
+      in: header
+      name: X-Correlation-Id
+      description: 選填追蹤 ID，格式不符時由系統產生。
+      schema: {type: string}
+      example: req_01
+    OrderId:
+      in: path
+      name: orderId
+      required: true
+      description: 內部訂單編號，不是對外單號。
+      schema: {type: string}
+      example: ord_019403f08a1b70008123
+    StatusFilter:
+      in: query
+      name: status
+      schema: {$ref: '#/components/schemas/OrderStatus'}
+    OrderNoFilter:
+      in: query
+      name: orderNo
+      description: 對外單號完全比對。
+      schema: {type: string}
+      example: ORD-20261226-7K3M9Q
+    Size:
+      in: query
+      name: size
+      schema: {type: integer, minimum: 1, maximum: 100, default: 20}
+    Cursor:
+      in: query
+      name: cursor
+      description: 上一頁的 nextCursor；第一頁不帶。不透明。
+      schema: {type: string}
+
+  headers:
+    NoStore:
+      required: true
+      description: 一定包含 no-store，可另有其他指令。
+      schema: {type: string}
+      example: no-store
+    CorrelationId:
+      description: 本次請求的追蹤 ID。
+      schema: {type: string, pattern: '^[A-Za-z0-9._-]{1,128}$'}
+    RetryAfter:
+      description: 建議幾秒後重試。
+      schema: {type: integer, minimum: 1}
+      example: 1
+
+  requestBodies:
+    Cancel:
+      required: true
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/CancelRequest'}
+          example: {reason: 下錯規格，想重新訂購}
+
+  responses:
+    OrderState:
+      description: 目前的訂單狀態與時間，不含收件資訊。重複操作也回 200。
+      headers:
+        Cache-Control: {$ref: '#/components/headers/NoStore'}
+        X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/OrderState'}
+          example:
+            orderId: ord_019403f08a1b70008123
+            orderNo: ORD-20261226-7K3M9Q
+            status: CANCELLING
+            createdAt: '2026-12-26T13:45:12.345Z'
+            updatedAt: '2026-12-26T15:00:00Z'
+            paymentDeadlineAt: '2026-12-26T14:00:12.345Z'
+            paidAt: '2026-12-26T13:47:00Z'
+            shippedAt: null
+            deliveredAt: null
+            completedAt: null
+    InvalidRequest:
+      description: 輸入不合規則，結帳缺少 Idempotency-Key 也是。details.errors 只寫欄位與原因，不含輸入值。
+      headers:
+        Cache-Control: {$ref: '#/components/headers/NoStore'}
+        X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+      content:
+        application/problem+json:
+          schema: {$ref: '#/components/schemas/Problem'}
+          example:
+            type: https://mercato.dev/problems/invalid-request
+            title: Bad Request
+            status: 400
+            detail: 輸入不符合規則。
+            code: INVALID_REQUEST
+            correlationId: req_01
+            details:
+              errors:
+                - {field: recipient.phone, code: INVALID_FORMAT, reason: 只接受台灣手機號碼。}
+    Unauthenticated:
+      description: 未登入或 Token 無效、過期。
+      headers:
+        Cache-Control: {$ref: '#/components/headers/NoStore'}
+        X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+      content:
+        application/problem+json:
+          schema: {$ref: '#/components/schemas/Problem'}
+          example:
+            type: https://mercato.dev/problems/unauthenticated
+            title: Unauthorized
+            status: 401
+            detail: 請先登入。
+            code: UNAUTHENTICATED
+            correlationId: req_01
+            details: {}
+    Forbidden:
+      description: FORBIDDEN（沒有權限點、用錯 realm）或 ACCOUNT_NOT_ACTIVE。
+      headers:
+        Cache-Control: {$ref: '#/components/headers/NoStore'}
+        X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+      content:
+        application/problem+json:
+          schema: {$ref: '#/components/schemas/Problem'}
+          examples:
+            FORBIDDEN:
+              value: {type: 'https://mercato.dev/problems/forbidden', title: Forbidden, status: 403, detail: 沒有操作權限。, code: FORBIDDEN, correlationId: req_01, details: {}}
+            ACCOUNT_NOT_ACTIVE:
+              value: {type: 'https://mercato.dev/problems/account-not-active', title: Forbidden, status: 403, detail: 帳號目前無法使用。, code: ACCOUNT_NOT_ACTIVE, correlationId: req_01, details: {}}
+    NotFound:
+      description: 訂單不存在，或不是本人的。
+      headers:
+        Cache-Control: {$ref: '#/components/headers/NoStore'}
+        X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+      content:
+        application/problem+json:
+          schema: {$ref: '#/components/schemas/Problem'}
+          example:
+            type: https://mercato.dev/problems/not-found
+            title: Not Found
+            status: 404
+            detail: 找不到訂單。
+            code: NOT_FOUND
+            correlationId: req_01
+            details: {}
+    CheckoutConflict:
+      description: |
+        IDEMPOTENCY_KEY_CONFLICT（同鍵不同內容）、CHECKOUT_IN_PROGRESS（等待 5 秒仍未完成或等待者過多，
+        附 Retry-After，用同一把鍵重試）、ITEM_UNAVAILABLE、PRICE_CHANGED、OUT_OF_STOCK。
+      headers:
+        Cache-Control: {$ref: '#/components/headers/NoStore'}
+        X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+        Retry-After:
+          description: 只有 CHECKOUT_IN_PROGRESS 附上。
+          schema: {type: integer, minimum: 1}
+      content:
+        application/problem+json:
+          schema: {$ref: '#/components/schemas/CheckoutConflict'}
+          examples:
+            IDEMPOTENCY_KEY_CONFLICT:
+              value: {type: 'https://mercato.dev/problems/idempotency-key-conflict', title: Conflict, status: 409, detail: 這把鍵已用於不同的內容。, code: IDEMPOTENCY_KEY_CONFLICT, correlationId: req_01, details: {}}
+            CHECKOUT_IN_PROGRESS:
+              value: {type: 'https://mercato.dev/problems/checkout-in-progress', title: Conflict, status: 409, detail: 結帳仍在處理中。, code: CHECKOUT_IN_PROGRESS, correlationId: req_01, details: {}}
+            ITEM_UNAVAILABLE:
+              value: {type: 'https://mercato.dev/problems/item-unavailable', title: Conflict, status: 409, detail: 有品項目前無法購買。, code: ITEM_UNAVAILABLE, correlationId: req_01, details: {items: [{skuId: sku_00981}]}}
+            PRICE_CHANGED:
+              value: {type: 'https://mercato.dev/problems/price-changed', title: Conflict, status: 409, detail: 有品項價格已變動。, code: PRICE_CHANGED, correlationId: req_01, details: {items: [{skuId: sku_00981, expectedPriceMinor: 64000, currentPriceMinor: 70000, currency: TWD}]}}
+            OUT_OF_STOCK:
+              value: {type: 'https://mercato.dev/problems/out-of-stock', title: Conflict, status: 409, detail: 有品項庫存不足。, code: OUT_OF_STOCK, correlationId: req_01, details: {items: [{skuId: sku_00981, requestedQty: 2}]}}
+    TransitionConflict:
+      description: 目前狀態不允許這個操作。
+      headers:
+        Cache-Control: {$ref: '#/components/headers/NoStore'}
+        X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+      content:
+        application/problem+json:
+          schema: {$ref: '#/components/schemas/TransitionConflict'}
+          example:
+            type: https://mercato.dev/problems/invalid-status-transition
+            title: Conflict
+            status: 409
+            detail: 目前的訂單狀態不能取消。
+            code: INVALID_STATUS_TRANSITION
+            correlationId: req_01
+            details: {currentStatus: SHIPPED, action: CANCEL}
+    RateLimited:
+      description: 超過結帳限流（每位買家每分鐘 10 個不同的鍵，可設定）。鍵沒有綁定。
+      headers:
+        Cache-Control: {$ref: '#/components/headers/NoStore'}
+        X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+        Retry-After: {$ref: '#/components/headers/RetryAfter'}
+      content:
+        application/problem+json:
+          schema: {$ref: '#/components/schemas/Problem'}
+          example:
+            type: https://mercato.dev/problems/rate-limited
+            title: Too Many Requests
+            status: 429
+            detail: 請稍後再試。
+            code: RATE_LIMITED
+            correlationId: req_01
+            details: {}
+    InternalError:
+      description: 未預期的錯誤或提交時斷線，結果不確定。
+      headers:
+        Cache-Control: {$ref: '#/components/headers/NoStore'}
+        X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+      content:
+        application/problem+json:
+          schema: {$ref: '#/components/schemas/Problem'}
+          example:
+            type: https://mercato.dev/problems/internal-error
+            title: Internal Server Error
+            status: 500
+            detail: 發生未預期的錯誤。
+            code: INTERNAL_ERROR
+            correlationId: req_01
+            details: {}
+    ServiceUnavailable:
+      description: catalog、inventory 或資料庫故障、等鎖逾時。
+      headers:
+        Cache-Control: {$ref: '#/components/headers/NoStore'}
+        X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+      content:
+        application/problem+json:
+          schema: {$ref: '#/components/schemas/Problem'}
+          example:
+            type: https://mercato.dev/problems/service-unavailable
+            title: Service Unavailable
+            status: 503
+            detail: 服務暫時無法使用，請稍後再試。
+            code: SERVICE_UNAVAILABLE
+            correlationId: req_01
+            details: {}
+
+  schemas:
+    SkuId:
+      type: string
+      pattern: '^[A-Za-z0-9_-]{1,64}$'
+    OrderStatus:
+      type: string
+      enum: [PENDING_PAYMENT, PAID, PREPARING, SHIPPED, DELIVERED, COMPLETED, CANCELLING, CANCELLED, EXPIRED]
+    Money:
+      type: integer
+      format: int64
+      minimum: 0
+    Time:
+      type: string
+      format: date-time
+    NullableTime:
+      type: [string, 'null']
+      format: date-time
+
+    CheckoutRequest:
+      type: object
+      required: [items, recipient]
+      properties:
+        items:
+          type: array
+          minItems: 1
+          maxItems: 100
+          description: skuId 不可重複。種類上限由設定決定（預設 50，最多 100），超過回 400。
+          items: {$ref: '#/components/schemas/CheckoutLine'}
+        recipient: {$ref: '#/components/schemas/RecipientInput'}
+    CheckoutLine:
+      type: object
+      required: [skuId, quantity, expectedPriceMinor]
+      properties:
+        skuId: {$ref: '#/components/schemas/SkuId'}
+        quantity:
+          type: integer
+          minimum: 1
+          maximum: 999
+          description: JSON 整數。件數上限由設定決定（預設 99，最多 999）。
+        expectedPriceMinor: {type: integer, format: int64, minimum: 1, description: JSON 整數。}
+    RecipientInput:
+      type: object
+      required: [name, phone, address]
+      description: 任何一項不符回 400，不截斷、不回顯輸入值。長度以去除前後空白後的 Unicode 字元計，不可有控制字元。
+      properties:
+        name: {type: string, description: 去除前後空白後 1 至 50 字元。}
+        phone:
+          type: string
+          description: 只收台灣手機。全形轉半形、移除空白與連字號、+886 改 0 後須符合 09 加 8 位數字。
+        address: {type: string, description: 去除前後空白後 5 至 200 字元。}
+    CheckoutResult:
+      type: object
+      required: [checkoutId, orderId, orderNo, currency, subtotalMinor, shippingFeeMinor, discountAmountMinor,
+                 totalAmountMinor, createdAt, paymentDeadlineAt]
+      properties:
+        checkoutId: {type: string}
+        orderId: {type: string}
+        orderNo: {type: string, pattern: '^ORD-[0-9]{8}-[2-9A-HJKMNP-TV-Z]{6}$'}
+        currency: {type: string}
+        subtotalMinor: {$ref: '#/components/schemas/Money'}
+        shippingFeeMinor: {$ref: '#/components/schemas/Money'}
+        discountAmountMinor: {$ref: '#/components/schemas/Money'}
+        totalAmountMinor: {$ref: '#/components/schemas/Money'}
+        createdAt: {$ref: '#/components/schemas/Time'}
+        paymentDeadlineAt: {$ref: '#/components/schemas/Time'}
+
+    CancelRequest:
+      type: object
+      required: [reason]
+      properties:
+        reason: {type: string, description: 去除前後空白後 5 至 500 個 Unicode 字元，不可有控制字元，不截斷。請勿填個人資料。}
+    ShipRequest:
+      type: object
+      required: [carrier, trackingNumber]
+      properties:
+        carrier: {type: string, description: 去除前後空白後 1 至 50 字元。}
+        trackingNumber: {type: string, description: 去除前後空白後 1 至 50 字元，限英數字與連字號。}
+
+    OrderSummaryBase:
+      type: object
+      required: [orderId, orderNo, status, currency, totalAmountMinor, createdAt, paymentDeadlineAt,
+                 distinctSkuCount]
+      properties:
+        orderId: {type: string}
+        orderNo: {type: string}
+        status: {$ref: '#/components/schemas/OrderStatus'}
+        currency: {type: string}
+        totalAmountMinor: {$ref: '#/components/schemas/Money'}
+        createdAt: {$ref: '#/components/schemas/Time'}
+        paymentDeadlineAt: {$ref: '#/components/schemas/Time'}
+        distinctSkuCount: {type: integer, minimum: 1}
+    OrderSummary:
+      allOf:
+        - $ref: '#/components/schemas/OrderSummaryBase'
+        - type: object
+          required: [firstItem]
+          properties:
+            firstItem: {$ref: '#/components/schemas/OrderItem'}
+    AdminOrderSummary:
+      allOf:
+        - $ref: '#/components/schemas/OrderSummaryBase'
+        - type: object
+          required: [buyerId, recipient]
+          properties:
+            buyerId: {type: string}
+            recipient:
+              type: object
+              description: 後端遮罩後的姓名與手機，沒有地址。
+              additionalProperties: false
+              required: [name, phone]
+              properties:
+                name: {type: string}
+                phone: {type: string}
+    OrderPage:
+      type: object
+      required: [items, nextCursor, hasMore]
+      properties:
+        items: {type: array, items: {$ref: '#/components/schemas/OrderSummary'}}
+        nextCursor: {type: [string, 'null']}
+        hasMore: {type: boolean}
+    AdminOrderPage:
+      type: object
+      required: [items, nextCursor, hasMore]
+      properties:
+        items: {type: array, items: {$ref: '#/components/schemas/AdminOrderSummary'}}
+        nextCursor: {type: [string, 'null']}
+        hasMore: {type: boolean}
+
+    OrderItem:
+      type: object
+      description: 建單時的快照。
+      required: [skuId, productId, productTitle, specName, attributes, unitPriceMinor, quantity, subtotalMinor]
+      properties:
+        skuId: {$ref: '#/components/schemas/SkuId'}
+        productId: {type: string}
+        productTitle: {type: string}
+        specName: {type: string}
+        attributes:
+          type: array
+          items:
+            type: object
+            required: [name, value]
+            properties:
+              name: {type: string}
+              value: {type: string}
+        unitPriceMinor: {$ref: '#/components/schemas/Money'}
+        quantity: {type: integer, minimum: 1}
+        subtotalMinor: {$ref: '#/components/schemas/Money'}
+    Recipient:
+      type: object
+      required: [name, phone, address]
+      properties:
+        name: {type: string}
+        phone: {type: string}
+        address: {type: string}
+    Shipment:
+      type: object
+      required: [carrier, trackingNumber]
+      properties:
+        carrier: {type: string}
+        trackingNumber: {type: string}
+
+    OrderDetailBase:
+      type: object
+      required: [orderId, orderNo, checkoutId, status, currency, subtotalMinor, shippingFeeMinor,
+                 discountAmountMinor, totalAmountMinor, createdAt, paymentDeadlineAt, paidAt, shippedAt,
+                 deliveredAt, completedAt, items, recipient, shipment]
+      properties:
+        orderId: {type: string}
+        orderNo: {type: string}
+        checkoutId: {type: string, description: 發起付款用。}
+        status: {$ref: '#/components/schemas/OrderStatus'}
+        currency: {type: string}
+        subtotalMinor: {$ref: '#/components/schemas/Money'}
+        shippingFeeMinor: {$ref: '#/components/schemas/Money'}
+        discountAmountMinor: {$ref: '#/components/schemas/Money'}
+        totalAmountMinor: {$ref: '#/components/schemas/Money'}
+        createdAt: {$ref: '#/components/schemas/Time'}
+        paymentDeadlineAt: {$ref: '#/components/schemas/Time'}
+        paidAt: {$ref: '#/components/schemas/NullableTime'}
+        shippedAt: {$ref: '#/components/schemas/NullableTime'}
+        deliveredAt: {$ref: '#/components/schemas/NullableTime'}
+        completedAt: {$ref: '#/components/schemas/NullableTime'}
+        items: {type: array, minItems: 1, items: {$ref: '#/components/schemas/OrderItem'}}
+        recipient: {$ref: '#/components/schemas/Recipient'}
+        shipment:
+          oneOf:
+            - $ref: '#/components/schemas/Shipment'
+            - type: 'null'
+    OrderDetail:
+      allOf:
+        - $ref: '#/components/schemas/OrderDetailBase'
+        - type: object
+          required: [history, cancellation]
+          properties:
+            history:
+              type: array
+              description: 由舊到新，只有狀態與時間。
+              items:
+                type: object
+                additionalProperties: false
+                required: [status, occurredAt]
+                properties:
+                  status: {$ref: '#/components/schemas/OrderStatus'}
+                  occurredAt: {$ref: '#/components/schemas/Time'}
+            cancellation:
+              description: 沒有取消時為 null。後台取消時不含原因與員工身分，畫面顯示「由平台取消」。
+              oneOf:
+                - type: object
+                  additionalProperties: false
+                  required: [cancelledBy, reason]
+                  properties:
+                    cancelledBy: {type: string, enum: [BUYER, PLATFORM]}
+                    reason: {type: [string, 'null'], description: 只有買家自己填的原因。}
+                - type: 'null'
+    AdminOrderDetail:
+      allOf:
+        - $ref: '#/components/schemas/OrderDetailBase'
+        - type: object
+          required: [buyerId, history, cancellation]
+          properties:
+            buyerId: {type: string}
+            history:
+              type: array
+              description: 由舊到新。
+              items:
+                type: object
+                required: [fromStatus, toStatus, trigger, actorType, actorId, reason, occurredAt]
+                properties:
+                  fromStatus:
+                    oneOf:
+                      - $ref: '#/components/schemas/OrderStatus'
+                      - type: 'null'
+                  toStatus: {$ref: '#/components/schemas/OrderStatus'}
+                  trigger:
+                    type: string
+                    description: 設計 3.2 的 trigger_code，建單那一筆是 CHECKOUT。用戶端須容忍未知值。
+                  actorType: {type: string, enum: [BUYER, STAFF, SYSTEM, PAYMENT]}
+                  actorId: {type: [string, 'null'], description: SYSTEM 與 PAYMENT 為 null。}
+                  reason: {type: [string, 'null']}
+                  occurredAt: {$ref: '#/components/schemas/Time'}
+            cancellation:
+              oneOf:
+                - type: object
+                  required: [actorType, actorId, reason, occurredAt]
+                  properties:
+                    actorType: {type: string, enum: [BUYER, STAFF]}
+                    actorId: {type: string}
+                    reason: {type: string}
+                    occurredAt: {$ref: '#/components/schemas/Time'}
+                - type: 'null'
+    OrderState:
+      type: object
+      additionalProperties: false
+      required: [orderId, orderNo, status, createdAt, updatedAt, paymentDeadlineAt, paidAt, shippedAt,
+                 deliveredAt, completedAt]
+      properties:
+        orderId: {type: string}
+        orderNo: {type: string}
+        status: {$ref: '#/components/schemas/OrderStatus'}
+        createdAt: {$ref: '#/components/schemas/Time'}
+        updatedAt: {$ref: '#/components/schemas/Time'}
+        paymentDeadlineAt: {$ref: '#/components/schemas/Time'}
+        paidAt: {$ref: '#/components/schemas/NullableTime'}
+        shippedAt: {$ref: '#/components/schemas/NullableTime'}
+        deliveredAt: {$ref: '#/components/schemas/NullableTime'}
+        completedAt: {$ref: '#/components/schemas/NullableTime'}
+
+    Problem:
+      type: object
+      description: RFC 9457 ProblemDetail，依 code 判斷，無補充資料時 details 為空物件。
+      required: [type, title, status, detail, code, correlationId, details]
+      properties:
+        type: {type: string, format: uri}
+        title: {type: string}
+        status: {type: integer, minimum: 400, maximum: 599}
+        detail: {type: string}
+        instance: {type: string, format: uri-reference}
+        code: {type: string, description: 用戶端須容忍未知錯誤碼。}
+        correlationId: {type: string, maxLength: 128}
+        details:
+          type: object
+          additionalProperties: true
+          properties:
+            errors:
+              type: array
+              description: 400 可附欄位錯誤，無法確定欄位時省略。
+              items: {$ref: '#/components/schemas/FieldError'}
+    FieldError:
+      type: object
+      required: [field, code, reason]
+      properties:
+        field: {type: string}
+        code: {type: string}
+        reason: {type: string, description: 不含使用者輸入內容。}
+
+    CheckoutConflict:
+      allOf:
+        - $ref: '#/components/schemas/Problem'
+        - oneOf:
+            - type: object
+              properties:
+                code: {enum: [IDEMPOTENCY_KEY_CONFLICT, CHECKOUT_IN_PROGRESS]}
+            - type: object
+              properties:
+                code: {const: ITEM_UNAVAILABLE}
+                details:
+                  type: object
+                  required: [items]
+                  properties:
+                    items:
+                      type: array
+                      minItems: 1
+                      items:
+                        type: object
+                        required: [skuId]
+                        properties:
+                          skuId: {$ref: '#/components/schemas/SkuId'}
+            - type: object
+              properties:
+                code: {const: PRICE_CHANGED}
+                details:
+                  type: object
+                  required: [items]
+                  properties:
+                    items:
+                      type: array
+                      minItems: 1
+                      items:
+                        type: object
+                        required: [skuId, expectedPriceMinor, currentPriceMinor, currency]
+                        properties:
+                          skuId: {$ref: '#/components/schemas/SkuId'}
+                          expectedPriceMinor: {$ref: '#/components/schemas/Money'}
+                          currentPriceMinor: {$ref: '#/components/schemas/Money'}
+                          currency: {type: string}
+            - type: object
+              properties:
+                code: {const: OUT_OF_STOCK}
+                details:
+                  type: object
+                  required: [items]
+                  properties:
+                    items:
+                      type: array
+                      minItems: 1
+                      items:
+                        type: object
+                        required: [skuId, requestedQty]
+                        properties:
+                          skuId: {$ref: '#/components/schemas/SkuId'}
+                          requestedQty: {type: integer, minimum: 1}
+    TransitionConflict:
+      allOf:
+        - $ref: '#/components/schemas/Problem'
+        - type: object
+          properties:
+            status: {const: 409}
+            code: {const: INVALID_STATUS_TRANSITION}
+            details:
+              type: object
+              required: [currentStatus, action]
+              properties:
+                currentStatus: {$ref: '#/components/schemas/OrderStatus'}
+                action: {type: string, enum: [CANCEL, ACCEPT, SHIP, DELIVER, CONFIRM_RECEIPT]}

@@ -537,7 +537,7 @@ stateDiagram-v2
 
 ### 3.2 轉換表
 
-只有以下 11 種轉換，其他組合一律拒絕。庫存指令走 `mercato.inventory.commands.v1`，退款指令走 `mercato.payment.commands.v1`。
+建單寫入第一筆狀態歷程，`trigger_code` 是 `CHECKOUT`、操作者是 `BUYER`；建單不算轉換。只有以下 11 種轉換，其他組合一律拒絕。庫存指令走 `mercato.inventory.commands.v1`，退款指令走 `mercato.payment.commands.v1`。
 
 | 從 | 到 | 誰可以觸發 | `trigger_code` | 條件 | 同交易寫出 |
 | ----- | ----- | ----- | ----- | ----- | ----- |
@@ -991,6 +991,7 @@ public enum PaymentEligibility { PAYABLE, DEADLINE_PASSED, ALREADY_PAID, CLOSED 
 
 | 欄位 | 內容 |
 | ----- | ----- |
+| `aggregateType`、`aggregateId`、`aggregateVersion` | `payment`、`paymentId`、1。一筆付款最多一個退款指令；多付或過晚付款退款時訂單版本不一定變，所以不掛訂單 |
 | `partitionKey`、`checkoutId` | 結帳編號 |
 | `idempotencyKey` | `{paymentId}:refund` |
 | `data.checkoutId`、`data.orderId`、`data.paymentId` | 對象 |
@@ -1051,6 +1052,7 @@ OpenAPI 由後端下一步產出到 `docs/api/ordering-openapi.yaml`，以下是
 | `POST /api/v1/admin/orders/{orderId}/deliver` | `order:ship` | 標記送達 | 200 |
 | `POST /api/v1/admin/orders/{orderId}/cancel` | `order:cancel` | `reason` | 200 |
 
+* 後台清單的 `createdFrom` 含、`createdTo` 不含；`createdFrom` 晚於 `createdTo` 回 `400`。
 * **路徑一律用 `orderId`**。對外單號只用在清單的完全比對查詢，不做前綴或模糊搜尋。查無結果回空清單。
 * 分頁沿用 `catalog` 後台清單：`size` 1 至 100、預設 20，以 `created_at`、`order_id` 由新到舊，游標含檢查碼並綁定篩選條件。
 * `carrier`、`trackingNumber` 去除前後空白後 1 至 50 個字元；單號限英數字與連字號。
@@ -1098,6 +1100,7 @@ OpenAPI 由後端下一步產出到 `docs/api/ordering-openapi.yaml`，以下是
 | 取消資訊 | – | `cancelledBy`（`BUYER`、`PLATFORM`）與自己填的原因 | – | 完整 |
 | 買家編號 | – | – | ✓ | ✓ |
 
+* 買家詳情含 `checkoutId`，供發起付款使用。
 * **後台清單在查詢時就不讀地址**，遮罩在後端完成，不可交給前端。
 * 詳情的 `status`、`paymentDeadlineAt` 供前端決定能否付款，但以 `payment` 的回應為準。
 

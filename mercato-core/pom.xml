@@ -42,6 +42,8 @@
 
         <spring-modulith.version>2.2.0</spring-modulith.version>
         <archunit.version>1.5.1</archunit.version>
+        <!-- 3.x is built on Jackson 3; 1.x and 2.x would bring Jackson 2. -->
+        <json-schema-validator.version>3.0.9</json-schema-validator.version>
         <springdoc.version>3.3.1</springdoc.version>
         <maven-enforcer-plugin.version>3.5.0</maven-enforcer-plugin.version>
     </properties>
@@ -66,6 +68,12 @@
                 <groupId>org.springdoc</groupId>
                 <artifactId>springdoc-openapi-starter-webmvc-ui</artifactId>
                 <version>${springdoc.version}</version>
+            </dependency>
+
+            <dependency>
+                <groupId>com.networknt</groupId>
+                <artifactId>json-schema-validator</artifactId>
+                <version>${json-schema-validator.version}</version>
             </dependency>
 
             <!-- Internal libs -->

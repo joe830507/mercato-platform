@@ -1,0 +1,205 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://mercato.dev/schemas/order-created.v1.schema.json",
+  "title": "mercato.order.created v1",
+  "description": "訂單建立事件（ordering.md 7.2、cart.md 5.3 與 5.5）。topic mercato.order.events.v1。每張訂單恰好一筆，與建單同一交易。data.items[] 的 skuId 不可重複：同一個 SKU 只出現一次，quantity 是這張訂單實際購買的數量。JSON Schema 無法依單一屬性判斷唯一，發布方與兩邊的測試須另外檢查。idempotencyKey 是 {orderId}:v1:created。信封見 mercato.md 第七節。partitionKey 與 checkoutId 必須相同（Schema 無法表達）。多出的欄位忽略。",
+  "type": "object",
+  "required": [
+    "specversion",
+    "eventId",
+    "eventType",
+    "schemaVersion",
+    "source",
+    "occurredAt",
+    "aggregateType",
+    "aggregateId",
+    "aggregateVersion",
+    "partitionKey",
+    "checkoutId",
+    "idempotencyKey",
+    "correlationId",
+    "datacontenttype",
+    "data"
+  ],
+  "properties": {
+    "specversion": {
+      "const": "1.0"
+    },
+    "eventId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "eventType": {
+      "const": "mercato.order.created"
+    },
+    "schemaVersion": {
+      "const": 1
+    },
+    "source": {
+      "const": "mercato/ordering"
+    },
+    "occurredAt": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "Z$"
+    },
+    "aggregateType": {
+      "const": "order"
+    },
+    "aggregateId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "aggregateVersion": {
+      "const": 1
+    },
+    "partitionKey": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "checkoutId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "sellerId": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "idempotencyKey": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": ":v1:created$"
+    },
+    "correlationId": {
+      "type": "string",
+      "minLength": 1
+    },
+    "causationId": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "traceparent": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "datacontenttype": {
+      "const": "application/json"
+    },
+    "data": {
+      "type": "object",
+      "required": [
+        "orderId",
+        "orderNo",
+        "customerId",
+        "currency",
+        "totalAmountMinor",
+        "items",
+        "expiresAt"
+      ],
+      "properties": {
+        "orderId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "orderNo": {
+          "type": "string",
+          "pattern": "^ORD-[0-9]{8}-[2-9A-HJKMNP-TV-Z]{6}$"
+        },
+        "customerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "\\S",
+          "description": "下單買家 Token 的 sub。"
+        },
+        "currency": {
+          "type": "string",
+          "pattern": "^[A-Z]{3}$"
+        },
+        "totalAmountMinor": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "items": {
+          "type": "array",
+          "minItems": 1,
+          "description": "skuId 不可重複。",
+          "items": {
+            "type": "object",
+            "required": [
+              "skuId",
+              "quantity",
+              "unitPriceMinor"
+            ],
+            "properties": {
+              "skuId": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_-]{1,64}$"
+              },
+              "quantity": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "unitPriceMinor": {
+                "type": "integer",
+                "minimum": 1
+              }
+            }
+          }
+        },
+        "expiresAt": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "Z$",
+          "description": "付款期限。"
+        }
+      }
+    }
+  },
+  "examples": [
+    {
+      "specversion": "1.0",
+      "eventId": "019403f0-8a1c-7b2e-9c44-1f3a6b7c8d90",
+      "eventType": "mercato.order.created",
+      "schemaVersion": 1,
+      "source": "mercato/ordering",
+      "occurredAt": "2026-12-26T13:45:12.345Z",
+      "aggregateType": "order",
+      "aggregateId": "ord_019403f08a1b70008123",
+      "aggregateVersion": 1,
+      "partitionKey": "chk_019403f08a1b70007001",
+      "checkoutId": "chk_019403f08a1b70007001",
+      "sellerId": "sel_self_operated",
+      "idempotencyKey": "ord_019403f08a1b70008123:v1:created",
+      "correlationId": "req_9f2a4c1d8b3e4a70",
+      "causationId": null,
+      "traceparent": null,
+      "datacontenttype": "application/json",
+      "data": {
+        "orderId": "ord_019403f08a1b70008123",
+        "orderNo": "ORD-20261226-7K3M9Q",
+        "customerId": "3f6c1b9e-5d0a-4c7e-9b32-8a1f0e6d2c47",
+        "currency": "TWD",
+        "totalAmountMinor": 128000,
+        "items": [
+          {
+            "skuId": "sku_00981",
+            "quantity": 2,
+            "unitPriceMinor": 64000
+          }
+        ],
+        "expiresAt": "2026-12-26T14:00:12.345Z"
+      }
+    }
+  ]
+}
