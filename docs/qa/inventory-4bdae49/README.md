@@ -2,17 +2,18 @@
 
 2027-01-02 UTC，QA 獨立補驗。驗收目標為 PR `#123`（`4bdae49`：`feat(ordering): OR4a 結帳核心、冪等租約與庫存補償`），實際執行基準為 `origin/main` 最新提交 `2b0696fdebade91febd977de3faaac298a28eec6`（已包含 `4bdae49` 與買家查詢 `837dce9`）。前置驗收紀錄見 [705d790 整體驗收紀錄](../inventory-705d790/README.md)｜[c7a76a3 跨事件追蹤重驗紀錄](../inventory-c7a76a3/README.md)｜[驗收計畫](../../inventory/qa-test-plan.md)｜[需求追蹤矩陣](../../inventory/qa-rtm.md)
 
-**結論：本輪 5 項必驗條件（正式結帳 API 下單、購物車扣減跨事件 Trace 與日誌查證、庫存同步預留與帳實核對、同 `Idempotency-Key` 重送冪等、收件人個資抽查）全數驗證通過、無程式缺陷、無個資外洩，亦無 Flyway checksum 異常。**
+**結論：本輪 5 項實測項目（正式結帳 API 下單、購物車扣減跨事件 Trace 與精準扣減、庫存同步預留與帳實核對、同 `Idempotency-Key` 重送冪等、收件人個資抽查）就實際可觸發之正常結帳流程皆通過、無程式缺陷、無個資外洩，亦無 Flyway checksum 異常；因購物車消費者正常流程不輸出日誌，「購物車背景處理失敗或重試時的日誌對回原請求」本輪未實測。**
 - **已由正式結帳 HTTP API 實機驗證通過**：
   - 透過正式買家流程與 `POST /api/v1/checkouts` 建立真實訂單後，Tempo 同一條 Trace 同時呈現原結帳 HTTP 請求（`SPAN_KIND_SERVER` `http post /api/v1/checkouts`、`SPAN_KIND_INTERNAL` `secured request`）與背景購物車消費者 `OrderEventConsumer`（`SPAN_KIND_CONSUMER` `process mercato.order.events.v1`），且購物車已完成精準扣減（部分扣減與全數扣減移除）。
   - 結帳同步庫存預留（`InventoryModuleApi.reserve`）於同一個結帳請求 Trace 內完成，`available_qty`／`reserved_qty`、預留紀錄（`HELD`）與 `RESERVE` 流水帳（含 `correlation_id`）皆一致，帳實核對 SQL 為 0 筆異常；正常結帳不額外發送 `mercato.inventory.commands.v1`。
   - 以相同 `Idempotency-Key` 重送 `POST /api/v1/checkouts` 回傳既有訂單結果，未產生第二筆 `outbox_events`、未重複扣減庫存或購物車。
-  - 使用合成收件人姓名、手機、地址下單後，實查 Loki、應用 stdout、Tempo 全部追蹤（共掃描 100 條 Trace）與 `outbox_events.payload`，均為 0 筆個資外洩。
-- **明確「未驗，等對應功能」項目（不以測試指令模擬替代）**：
-  1. **付款成功後庫存確認扣減（`mercato.inventory.commit_reservation`）**：未驗，等對應功能（待模組六 `payment` 付款成功回呼 API 上線）。
-  2. **寬限期內付款重取預留（`mercato.inventory.reacquire_reservation`）**：未驗，等對應功能（待模組六 `payment` 與逾時併發仲裁端到端流程上線）。
-  3. **訂單取消庫存回補（`mercato.inventory.cancel_restock`）**：未驗，等對應功能（待模組五 `ordering` 取消訂單 HTTP API 上線）。
-  4. **15 分鐘未付款逾時釋放（`mercato.inventory.release_reservation`）與 45 分鐘孤兒預留掃描（正式 `CheckoutOrderLookup` 啟用）**：未驗，等對應功能（待正式付款／逾時／孤兒掃描整合驗收階段補驗）。
+  - 使用合成收件人姓名、手機、地址下單後，實查 Loki、應用 stdout、Tempo（查詢上限 100 條，含結帳與重送這兩條）與 `outbox_events.payload`，均為 0 筆個資外洩。
+- **明確未驗項目（不以測試指令模擬或讀程式推論替代實測）**：
+  1. **購物車背景處理失敗或重試時的日誌對回原請求**：未驗（正常結帳成功流程中 `OrderEventConsumer` 無日誌輸出；同一套 `OutboxRelay` 失敗路徑已於 `c7a76a3` 以搜尋消費者驗證過）。
+  2. **付款成功後庫存確認扣減（`mercato.inventory.commit_reservation`）**：未驗，等對應功能（待模組六 `payment` 付款成功回呼 API 上線）。
+  3. **寬限期內付款重取預留（`mercato.inventory.reacquire_reservation`）**：未驗，等對應功能（待模組六 `payment` 與逾時併發仲裁端到端流程上線）。
+  4. **訂單取消庫存回補（`mercato.inventory.cancel_restock`）**：未驗，等對應功能（待模組五 `ordering` 取消訂單 HTTP API 上線）。
+  5. **15 分鐘未付款逾時釋放（`mercato.inventory.release_reservation`）與 45 分鐘孤兒預留掃描（正式 `CheckoutOrderLookup` 啟用）**：未驗，等對應功能（待正式付款／逾時／孤兒掃描整合驗收階段補驗）。
 
 本紀錄已全面去敏，不含任何真實密碼、Token、密鑰或個人資料。
 
@@ -43,19 +44,19 @@
 1. **商品建檔、上架與入庫（後台正式 API）**：
    - `POST /api/v1/admin/catalog/categories` → HTTP `201`，建立分類 `cat_01a2d662422270009e3818cfb315efff`。
    - `POST /api/v1/admin/catalog/products` → HTTP `201`，建立商品 `prd_01a2d662428970008862cdbc5e2e247b`，含兩個 `ACTIVE` SKU：
-     - SKU-1：`sku_01a2d662428a70009dee28240c496f1b`（單價 `1500` TWD）
-     - SKU-2：`sku_01a2d662428a70019cc496864fe0181f`（單價 `2500` TWD）
+     - SKU-1：`sku_01a2d662428a70009dee28240c496f1b`（`priceMinor=1500`，最小單位即 15 元、`TWD`）
+     - SKU-2：`sku_01a2d662428a70019cc496864fe0181f`（`priceMinor=2500`，最小單位即 25 元、`TWD`）
    - `POST /api/v1/admin/catalog/products/prd_01a2d662428970008862cdbc5e2e247b/publish` → HTTP `200` 上架。
    - `POST /api/v1/admin/inventory/stocks/{skuId}/adjustments` → HTTP `200`，SKU-1 入庫 `+20`、SKU-2 入庫 `+15`。
 2. **買家加入購物車（前台正式 API）**：
-   - `POST /api/v1/cart/items` 加入 SKU-1 數量 `5`、SKU-2 數量 `3`；`GET /api/v1/cart` 確認結帳前購物車共 2 種 SKU、總數量 `8`、總金額 `15000` TWD。
+   - `POST /api/v1/cart/items` 加入 SKU-1 數量 `5`、SKU-2 數量 `3`；`GET /api/v1/cart` 確認結帳前購物車共 2 種 SKU、總數量 `8`、`totalAmountMinor=15000`（最小單位，即 150 元、`TWD`）。
 3. **正式結帳下單**：
    - 呼叫 `POST /api/v1/checkouts`（`Idempotency-Key: qa-chk-idem-4bdae49-01`、`X-Correlation-Id: qa-chk-corr-4bdae49-01`，品項為 SKU-1 數量 `2`、SKU-2 數量 `3`，搭配合成測試收件人姓名／手機／地址）。
    - 回應 HTTP `201`：
      - `checkoutId`: `chk_bf5a596a-443e-422a-980a-e7a49fdb2d67`
      - `orderId`: `ord_01a2d662-4421-7000-953a-d990f5da18a5`
      - `orderNo`: `ORD-20270102-X2MKBV`
-     - `totalAmountMinor`: `10500`（`TWD`），`createdAt`: `2027-01-02T12:31:33.898878Z`，`paymentDeadlineAt`: `2027-01-02T12:46:33.898878Z`。
+     - `totalAmountMinor`: `10500`（最小單位，即 105 元、`TWD`），`createdAt`: `2027-01-02T12:31:33.898878Z`，`paymentDeadlineAt`: `2027-01-02T12:46:33.898878Z`。
 
 ### 條件 2：購物車扣減跨事件追蹤（Tempo／Loki）
 
@@ -75,12 +76,13 @@
      - 背景購物車消費者 span：`name=process mercato.order.events.v1`，`kind=SPAN_KIND_CONSUMER`，`scope=mercato-outbox-core`，`spanId=7a37d4e83293d6a3`，`parentSpanId=62ca54cfe2cdb4e6`（與 `outbox_events.traceparent` 的 parent span ID `62ca54cfe2cdb4e6` 完全吻合）
      - 其餘 5 個同 Trace 之 Spring Security filter／method 內部 span（`security filterchain before`、`authenticate bearertoken`、`authorize request`、`authorize method`、`security filterchain after`）皆無錯誤。
 3. **購物車精準扣減結果（`GET /api/v1/cart`）**：
-   - SKU-1 由 `5` 精準扣減 `2` → 剩餘 `3`（`subtotalMinor=4500`）。
+   - SKU-1 由 `5` 精準扣減 `2` → 剩餘 `3`（`subtotalMinor=4500`，最小單位即 45 元）。
    - SKU-2 由 `3` 精準扣減 `3` → 已自購物車移除。
-   - 購物車總計收斂為 `distinctSkuCount=1`、`totalQuantity=3`、`totalAmountMinor=4500`。
-4. **Loki 日誌查證（如實記錄）**：
+   - 購物車總計收斂為 `distinctSkuCount=1`、`totalQuantity=3`、`totalAmountMinor=4500`（最小單位，即 45 元）。
+4. **Loki 日誌查證（如實記錄；購物車失敗／重試日誌關聯本輪未實測）**：
    - 查詢 Loki `{service_name="mercato-core"}`（共 `11` 筆系統啟動與定期任務日誌，如 `StockReconciliationJob`、`AuditClientInfoPurgeJob`），查無 `OrderEventConsumer`、`OutboxRelay` 或 `CheckoutService` 針對本次正常結帳輸出的應用日誌；檢視程式碼確認此為現行設計（`OrderEventConsumer` 無 `Logger` 輸出；`CheckoutService` 與 `OutboxRelay` 僅於異常／重試路徑輸出 `WARN`／`ERROR` 日誌）。
-   - 關聯欄位查證：`correlation_id=qa-chk-corr-4bdae49-01` 與 `traceparent=00-6b35a7e364352380c818d77955182e04-62ca54cfe2cdb4e6-03` 已完整持久化於 `mercato_outbox.outbox_events` 與 `mercato_inventory.stock_movement`，且 `OrderEventConsumer.accept(...)` 亦於處理期間將 `event.correlationId()` 注入 MDC；當發生異常或重試輸出日誌時可依同一 `trace_id` 與 `correlation_id` 關聯回原請求。
+   - 關聯欄位查證：`mercato_outbox.outbox_events` 存有 `correlation_id=qa-chk-corr-4bdae49-01` 與 `traceparent=00-6b35a7e364352380c818d77955182e04-62ca54cfe2cdb4e6-03`；`mercato_inventory.stock_movement` 僅存有 `correlation_id`（`inventory` V3 加入），`traceparent` 只存在 `mercato_outbox.outbox_events`。
+   - **讀程式推論（未實測）**：`OrderEventConsumer.accept(...)` 於處理期間會將 `event.correlationId()` 注入 MDC，推論於異常或重試輸出日誌時可依同一 `trace_id` 與 `correlation_id` 關聯回原請求；此點僅屬讀程式推論，本輪並未製造購物車消費失敗情境實測，故列於下方未驗項目（備註：同一套 `OutboxRelay` 的失敗／重試路徑已於 `c7a76a3` 以搜尋消費者實機驗證過）。
 
 ### 條件 3：庫存同步預留與結帳觸發之庫存事件
 
@@ -102,7 +104,7 @@
 ### 條件 4：同 `Idempotency-Key` 重送冪等
 
 - 以完全相同的 `Idempotency-Key: qa-chk-idem-4bdae49-01` 與相同請求內容（新 `X-Correlation-Id: qa-chk-corr-4bdae49-02-retry`）重送 `POST /api/v1/checkouts`：
-  - 回應 HTTP `201`，回傳內容與首次下單完全一致（`checkoutId=chk_bf5a596a-443e-422a-980a-e7a49fdb2d67`、`orderId=ord_01a2d662-4421-7000-953a-d990f5da18a5`、`orderNo=ORD-20270102-X2MKBV`、`totalAmountMinor=10500`）。
+  - 回應 HTTP `201`，回傳內容與首次下單完全一致（`checkoutId=chk_bf5a596a-443e-422a-980a-e7a49fdb2d67`、`orderId=ord_01a2d662-4421-7000-953a-d990f5da18a5`、`orderNo=ORD-20270102-X2MKBV`、`totalAmountMinor=10500`，最小單位即 105 元）。
   - `mercato_outbox.outbox_events` 中該 `checkout_id` 事件數維持 **`1` 筆**（無第二筆 `mercato.order.created`）。
   - `mercato_inventory.stock` 維持 SKU-1 `18/2`、SKU-2 `12/3`（無重複預留）。
   - `GET /api/v1/cart` 維持 SKU-1 數量 `3`、SKU-2 不存在（無重複扣減）。
@@ -116,15 +118,16 @@
 | --- | --- | --- | --- |
 | **Loki 日誌** | `{service_name="mercato-core"}` 全時段全部回傳日誌（含 labels 與 line） | `0` | 通過 |
 | **應用 stdout 日誌** | `mercato-app` 啟動至驗證完成完整 stdout／stderr 輸出 | `0` | 通過 |
-| **Tempo Trace** | `/api/search?limit=100` 取得之全部 `100` 條 Trace（含結帳與冪等重送 Trace 之所有 span、attributes、events） | `0` | 通過 |
+| **Tempo Trace** | `/api/search?limit=100` 查詢上限 100 條，含結帳與重送這兩條（涵蓋兩者之所有 span、attributes、events；因剛好達上限 100 條，可能仍有其他背景追蹤未納入此抽查） | `0` | 通過 |
 | **Outbox 事件負載** | `mercato_outbox.outbox_events.payload`（`mercato.order.created`） | `0` | 通過 |
 
 ---
 
-## 三、未驗項目清單（未驗，等對應功能）
+## 三、未驗項目清單
 
 | 項目 | 狀態 | 原因 |
 | --- | --- | --- |
+| **購物車背景處理失敗或重試時的日誌對回原請求** | **未驗** | 正常結帳成功流程中 `OrderEventConsumer` 不輸出日誌，失敗／重試日誌關聯僅為讀程式推論、本輪未製造故障實測（同一套 `OutboxRelay` 失敗路徑已於 `c7a76a3` 以搜尋消費者驗證過）。 |
 | 付款成功後庫存確認扣減（`InventoryCommandConsumer` / `mercato.inventory.commit_reservation`） | **未驗，等對應功能** | 模組六 `payment` 尚未上線付款成功回呼正式 HTTP 入口。 |
 | 寬限期內付款重取預留（`InventoryCommandConsumer` / `mercato.inventory.reacquire_reservation`） | **未驗，等對應功能** | 需待模組六 `payment` 與逾時併發仲裁端到端功能上線。 |
 | 訂單取消庫存回補（`InventoryCommandConsumer` / `mercato.inventory.cancel_restock`） | **未驗，等對應功能** | 模組五 `ordering` 尚未上線買家／後台取消訂單 HTTP API。 |
