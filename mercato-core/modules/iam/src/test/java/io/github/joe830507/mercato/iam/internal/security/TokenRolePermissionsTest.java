@@ -16,23 +16,27 @@ class TokenRolePermissionsTest {
     private static final Set<String> BUYER = Set.of(
             "iam:self:read", "iam:self:revoke_sessions",
             "cart:own:manage", "checkout:own:create", "order:own:read", "order:own:cancel",
-            "order:own:confirm_receipt"
+            "order:own:confirm_receipt", "payment:own:create", "payment:own:read"
     );
     private static final Set<String> OPERATOR = Set.of(
             "iam:self:read", "iam:self:revoke_sessions",
             "outbox:event:read",
             "catalog:product:read", "catalog:product:write", "catalog:product:publish", "catalog:category:write",
             "inventory:stock:read", "inventory:stock:adjust",
-            "order:read", "order:ship", "order:cancel"
+            "order:read", "order:ship", "order:cancel",
+            "payment:refund:read", "payment:refund:retry", "payment:reconciliation:read",
+            "payment:reconciliation:run", "payment:reconciliation:resolve"
     );
     private static final Set<String> ADMIN = Set.of(
             "iam:self:read", "iam:self:revoke_sessions",
             "iam:account:read", "iam:account:create", "iam:account:disable", "iam:account:suspend",
             "iam:account:unlock", "iam:role:read", "iam:role:manage",
-            "audit:log:read", "outbox:event:read", "outbox:event:replay",
+            "audit:log:read", "outbox:event:read", "outbox:event:replay", "payment:refund:manual_settle",
             "catalog:product:read", "catalog:product:write", "catalog:product:publish", "catalog:category:write",
             "inventory:stock:read", "inventory:stock:adjust",
-            "order:read", "order:ship", "order:cancel"
+            "order:read", "order:ship", "order:cancel",
+            "payment:refund:read", "payment:refund:retry", "payment:reconciliation:read",
+            "payment:reconciliation:run", "payment:reconciliation:resolve"
     );
 
     private final IamSecurityProperties properties = new IamSecurityProperties();

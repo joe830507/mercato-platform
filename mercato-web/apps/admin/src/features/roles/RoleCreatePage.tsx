@@ -205,9 +205,13 @@ export function RoleCreatePage() {
                         value={permissionCode}
                         label={permissionCode}
                         description={
-                          reserved ? `${description}（保留，僅 SUPER_ADMIN）` : description
+                          reserved
+                            ? `${description}（保留，僅 SUPER_ADMIN）`
+                            : permissionCode.includes(':own:')
+                              ? `${description}（僅買家）`
+                              : description
                         }
-                        disabled={reserved || pending}
+                        disabled={reserved || permissionCode.includes(':own:') || pending}
                       />
                     ))}
                   </Stack>

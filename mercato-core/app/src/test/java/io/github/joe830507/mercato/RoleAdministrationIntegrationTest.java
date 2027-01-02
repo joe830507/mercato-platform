@@ -485,6 +485,26 @@ class RoleAdministrationIntegrationTest {
         assertInvalidField(send("POST", admin, "/roles", body), field, code);
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"cart:own:manage", "checkout:own:create", "order:own:read", "order:own:cancel",
+            "order:own:confirm_receipt", "payment:own:create", "payment:own:read"})
+    void buyerPermissionsRejectTheWholeStaffChangeBeforeAnyWrite(String buyerPermission) throws Exception {
+        String clerk = role("SHIPPING_CLERK", "payment:refund:read");
+        assertInvalidField(send(createRequest("OTHER_CLERK", "order:read", buyerPermission)),
+                "permissionCodes[1]", "INVALID_VALUE");
+        assertInvalidField(send(replaceRequest(admin, clerk, 1, "payment:refund:retry", buyerPermission)),
+                "permissionCodes[1]", "INVALID_VALUE");
+
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM mercato_iam.roles WHERE role_code = 'OTHER_CLERK'",
+                Integer.class)).isZero();
+        assertThat(permissionsOf("SHIPPING_CLERK")).containsExactly("payment:refund:read");
+        assertThat(audit("ROLE_PERMISSIONS_REPLACE", clerk)).isEmpty();
+        ok(send(replaceRequest(admin, clerk, 1, "payment:refund:retry")));
+        assertThat(permissionsOf("SHIPPING_CLERK")).containsExactly("payment:refund:retry");
+        assertThat(send(createRequest("OTHER_CLERK", "payment:reconciliation:run")).statusCode()).isEqualTo(201);
+        assertThat(permissionsOf("OTHER_CLERK")).containsExactly("payment:reconciliation:run");
+    }
+
     @Test
     void theLengthOfRoleCodeAndDisplayNameIsLimited() throws Exception {
         String longest = "A".repeat(64);
@@ -504,13 +524,14 @@ class RoleAdministrationIntegrationTest {
 
     @ParameterizedTest
     @ValueSource(strings = {
-            "iam:role:manage", "iam:account:create", "iam:account:disable", "iam:account:suspend", "iam:account:unlock"})
+            "iam:role:manage", "iam:account:create", "iam:account:disable", "iam:account:suspend", "iam:account:unlock",
+            "payment:refund:manual_settle"})
     void reservedPermissionsAreRefusedAsAWholeAndAudited(String reserved) throws Exception {
         String clerk = role("SHIPPING_CLERK", "order:read");
         int before = audit("ROLE_CREATE", "OTHER_CLERK").size();
 
         assertProblem(send(createRequest("OTHER_CLERK", "order:read", reserved)), 409, "RESERVED_PERMISSION");
-        assertProblem(send(replaceRequest(admin, clerk, 1, "order:ship", reserved)), 409, "RESERVED_PERMISSION");
+        assertProblem(send(replaceRequest(admin, clerk, 1, "payment:refund:retry", reserved)), 409, "RESERVED_PERMISSION");
 
         assertThat(permissionsOf("OTHER_CLERK")).isEmpty();
         assertThat(permissionsOf("SHIPPING_CLERK")).containsExactly("order:read");
@@ -651,7 +672,7 @@ class RoleAdministrationIntegrationTest {
         JsonNode operations = first.get("items").get(2);
         assertThat(operations.propertyNames()).containsExactlyInAnyOrder("roleId", "roleCode", "displayName",
                 "realmType", "scopeType", "system", "permissionCodes", "version");
-        assertThat(strings(operations.get("permissionCodes"))).hasSize(12).isSorted()
+        assertThat(strings(operations.get("permissionCodes"))).hasSize(17).isSorted()
                 .contains("order:ship", "inventory:stock:read", "inventory:stock:adjust");
         assertThat(first.get("hasMore").asBoolean()).isTrue();
 
@@ -666,21 +687,22 @@ class RoleAdministrationIntegrationTest {
     void permissionsArePagedAndShowWhichAreReserved() throws Exception {
         List<JsonNode> all = new ArrayList<>();
         String cursor = "";
-        for (int page = 0; page < 3; page++) {
+        for (int page = 0; page < 4; page++) {
             JsonNode body = ok(get(admin, IAM + "/permissions?size=10" + cursor));
             body.get("items").forEach(all::add);
-            assertThat(body.get("hasMore").asBoolean()).isEqualTo(page < 2);
+            assertThat(body.get("hasMore").asBoolean()).isEqualTo(page < 3);
             cursor = "&cursor=" + body.get("nextCursor").asString("");
         }
-        assertThat(all).hasSize(26).doesNotHaveDuplicates();
+        assertThat(all).hasSize(34).doesNotHaveDuplicates();
         assertThat(all).extracting(permission -> permission.get("permissionCode").asString())
-                .containsOnlyOnce("inventory:stock:read", "order:own:confirm_receipt");
+                .containsOnlyOnce("inventory:stock:read", "order:own:confirm_receipt",
+                        "payment:own:create", "payment:refund:manual_settle");
         assertThat(all.getFirst().propertyNames())
                 .containsExactlyInAnyOrder("permissionCode", "description", "reserved");
         assertThat(all.stream().filter(permission -> permission.get("reserved").asBoolean())
                 .map(permission -> permission.get("permissionCode").asString())).containsExactlyInAnyOrder(
                 "iam:role:manage", "iam:account:create", "iam:account:disable", "iam:account:suspend",
-                "iam:account:unlock");
+                "iam:account:unlock", "payment:refund:manual_settle");
     }
 
     @ParameterizedTest

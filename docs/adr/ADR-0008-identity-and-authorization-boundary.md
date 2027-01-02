@@ -32,7 +32,7 @@
 5. **由複合外鍵擋下錯誤指派**：`account_roles` 同時參照 `(account_id, realm_type)` 與 `(role_id, realm_type, scope_type)`。
 6. **範圍用 `scope_type` + `scope_id`**，類型放在對照表。`SELLER` 的 `scope_id` 由 stored generated column 導出 `seller_id`，再對同 Schema 的 `sellers` 建外鍵。
 7. **訪客、系統排程、Webhook 不建立帳號或角色**。
-8. **保留權限只能屬於 `SUPER_ADMIN`**：`iam:role:manage`、`iam:account:create`、`iam:account:disable`、`iam:account:suspend`、`iam:account:unlock`。否則把 `iam:role:manage` 放進自訂角色，持有人就能指派 `SUPER_ADMIN`，違反 `IAM-FR-006`。API 以 `409 RESERVED_PERMISSION` 拒絕，資料庫再以旗標、複合外鍵與 CHECK 擋一次。
+8. **保留權限只能屬於 `SUPER_ADMIN`**：`iam:role:manage`、`iam:account:create`、`iam:account:disable`、`iam:account:suspend`、`iam:account:unlock`、`payment:refund:manual_settle`。否則把 `iam:role:manage` 放進自訂角色，持有人就能指派 `SUPER_ADMIN`，違反 `IAM-FR-006`。API 以 `409 RESERVED_PERMISSION` 拒絕，資料庫再以旗標、複合外鍵與 CHECK 擋一次。
 
 欄位與約束見[設計說明第四節](../design/iam.md#四資料模型)，已在 PostgreSQL 16.15 實測。
 

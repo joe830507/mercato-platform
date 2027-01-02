@@ -105,7 +105,7 @@ paths:
                 displayName: null
                 realm: mercato-buyer
                 roles: [BUYER]
-                permissions: ['cart:own:manage', 'checkout:own:create', 'iam:self:read', 'iam:self:revoke_sessions', 'order:own:cancel', 'order:own:confirm_receipt', 'order:own:read']
+                permissions: ['cart:own:manage', 'checkout:own:create', 'iam:self:read', 'iam:self:revoke_sessions', 'order:own:cancel', 'order:own:confirm_receipt', 'order:own:read', 'payment:own:create', 'payment:own:read']
         '403': {$ref: '#/components/responses/Forbidden'}
         '401': {$ref: '#/components/responses/Unauthenticated'}
         '500': {$ref: '#/components/responses/InternalError'}
@@ -162,7 +162,7 @@ paths:
                 displayName: 測試營運員
                 realm: mercato-staff
                 roles: [OPS_ADMIN]
-                permissions: ['catalog:category:write', 'catalog:product:publish', 'catalog:product:read', 'catalog:product:write', 'iam:self:read', 'iam:self:revoke_sessions', 'inventory:stock:adjust', 'inventory:stock:read', 'order:cancel', 'order:read', 'order:ship', 'outbox:event:read']
+                permissions: ['catalog:category:write', 'catalog:product:publish', 'catalog:product:read', 'catalog:product:write', 'iam:self:read', 'iam:self:revoke_sessions', 'inventory:stock:adjust', 'inventory:stock:read', 'order:cancel', 'order:read', 'order:ship', 'outbox:event:read', 'payment:reconciliation:read', 'payment:reconciliation:resolve', 'payment:reconciliation:run', 'payment:refund:read', 'payment:refund:retry']
         '403': {$ref: '#/components/responses/Forbidden'}
         '401': {$ref: '#/components/responses/Unauthenticated'}
         '500': {$ref: '#/components/responses/InternalError'}
@@ -686,7 +686,7 @@ paths:
                     realmType: STAFF
                     scopeType: PLATFORM
                     system: false
-                    permissionCodes: ['catalog:category:write', 'catalog:product:publish', 'catalog:product:read', 'catalog:product:write', 'iam:self:read', 'iam:self:revoke_sessions', 'inventory:stock:adjust', 'inventory:stock:read', 'order:cancel', 'order:read', 'order:ship', 'outbox:event:read']
+                    permissionCodes: ['catalog:category:write', 'catalog:product:publish', 'catalog:product:read', 'catalog:product:write', 'iam:self:read', 'iam:self:revoke_sessions', 'inventory:stock:adjust', 'inventory:stock:read', 'order:cancel', 'order:read', 'order:ship', 'outbox:event:read', 'payment:reconciliation:read', 'payment:reconciliation:resolve', 'payment:reconciliation:run', 'payment:refund:read', 'payment:refund:retry']
                     version: 1
                 nextCursor: null
                 hasMore: false
@@ -1225,7 +1225,7 @@ components:
       type: string
       maxLength: 128
       description: |
-        權限點。目前共 26 個，日後會隨功能增加，用戶端必須能接受不認得的值。
+        權限點。目前共 34 個，日後會隨功能增加，用戶端必須能接受不認得的值。
 
         | 權限點 | `SUPER_ADMIN` | `OPS_ADMIN` | `BUYER` | 保留 |
         | --- | :---: | :---: | :---: | :---: |
@@ -1255,7 +1255,16 @@ components:
         | `order:own:read` | | | ✓ | |
         | `order:own:cancel` | | | ✓ | |
         | `order:own:confirm_receipt` | | | ✓ | |
+        | `payment:own:create` | | | ✓ | |
+        | `payment:own:read` | | | ✓ | |
+        | `payment:refund:read` | ✓ | ✓ | | |
+        | `payment:refund:retry` | ✓ | ✓ | | |
+        | `payment:reconciliation:read` | ✓ | ✓ | | |
+        | `payment:reconciliation:run` | ✓ | ✓ | | |
+        | `payment:reconciliation:resolve` | ✓ | ✓ | | |
+        | `payment:refund:manual_settle` | ✓ | | | ✓ |
 
+        建立或修改員工角色時，若含買家專屬權限（`*:own:*`），整筆回 `400 INVALID_REQUEST`，不寫入角色或審計紀錄。
         保留權限只能屬於 `SUPER_ADMIN`，放進其他角色回 `409 RESERVED_PERMISSION`。
       examples: ['order:ship']
     Reason:

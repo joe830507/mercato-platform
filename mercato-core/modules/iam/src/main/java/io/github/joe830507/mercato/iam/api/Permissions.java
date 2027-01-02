@@ -33,6 +33,15 @@ public final class Permissions {
     public static final String ORDER_OWN_CANCEL = "order:own:cancel";
     public static final String ORDER_OWN_CONFIRM_RECEIPT = "order:own:confirm_receipt";
 
+    public static final String PAYMENT_OWN_CREATE = "payment:own:create";
+    public static final String PAYMENT_OWN_READ = "payment:own:read";
+    public static final String PAYMENT_REFUND_READ = "payment:refund:read";
+    public static final String PAYMENT_REFUND_RETRY = "payment:refund:retry";
+    public static final String PAYMENT_RECONCILIATION_READ = "payment:reconciliation:read";
+    public static final String PAYMENT_RECONCILIATION_RUN = "payment:reconciliation:run";
+    public static final String PAYMENT_RECONCILIATION_RESOLVE = "payment:reconciliation:resolve";
+    public static final String PAYMENT_REFUND_MANUAL_SETTLE = "payment:refund:manual_settle";
+
     private Permissions() {
     }
 }

@@ -389,6 +389,25 @@ class AuditLogIntegrationTest {
     }
 
     @Test
+    void storesManualRefundFieldsWithoutProviderSecrets() {
+        AuditLogRecord written = new TransactionTemplate(transactionManager).execute(status ->
+                auditLogWriter.recordSuccess(entry().action("PAYMENT_REFUND_MANUAL_SETTLE").resourceType("refund")
+                        .beforeState(Map.of("status", "FAILED", "targetDate", "2026-01-01"))
+                        .afterState(Map.of("status", "SUCCESS", "settlementMethod", "MANUAL",
+                                "externalReferenceNo", "REF-1", "providerToken", "secret"))
+                        .metadata(Map.of("checkoutId", "c1", "paymentId", "p1", "providerCheck", "CHECKED"))
+                        .build()));
+
+        assertThat(jdbcTemplate.queryForObject("""
+                SELECT before_state = '{"status": "FAILED"}'::jsonb
+                   AND after_state = '{"status": "SUCCESS", "settlementMethod": "MANUAL",
+                                       "externalReferenceNo": "REF-1"}'::jsonb
+                   AND metadata ->> 'providerCheck' = 'CHECKED'
+                  FROM mercato_iam.audit_logs WHERE audit_id = ?
+                """, Boolean.class, written.auditId())).isTrue();
+    }
+
+    @Test
     void storesOrderStatesWithoutRecipientDetailsAndKeepsOrderNumberInMetadata() {
         AuditLogRecord written = new TransactionTemplate(transactionManager).execute(status ->
                 auditLogWriter.recordSuccess(entry().action("ORDER_SHIP").resourceType("order")

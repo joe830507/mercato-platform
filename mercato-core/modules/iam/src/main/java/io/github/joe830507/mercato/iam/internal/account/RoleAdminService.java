@@ -178,7 +178,7 @@ public class RoleAdminService {
      */
     public Role create(
             String roleCode, String displayName, List<String> permissionCodes, AuthenticatedActor actor, String reason) {
-        PermissionSet requested = requireKnown(permissionCodes);
+        PermissionSet requested = requireStaffPermissions(permissionCodes);
         UUID roleId = uuidGenerator.generate();
         // Nothing with this id exists if the request is refused, so the denial names the code instead.
         Attempt attempt = new Attempt(ROLE_CREATE, RESOURCE_ROLE, roleCode, actor, reason,
@@ -208,7 +208,7 @@ public class RoleAdminService {
     /** Replaces everything the role permits. If several rules are broken, the first one in the order below decides. */
     public Role replacePermissions(
             UUID roleId, List<String> permissionCodes, long expectedVersion, AuthenticatedActor actor, String reason) {
-        PermissionSet requested = requireKnown(permissionCodes);
+        PermissionSet requested = requireStaffPermissions(permissionCodes);
         Attempt attempt = new Attempt(ROLE_PERMISSIONS_REPLACE, RESOURCE_ROLE, roleId.toString(), actor, reason,
                 Map.of("permissionCodes", requested.codes(), "expectedVersion", expectedVersion));
 
@@ -312,16 +312,16 @@ public class RoleAdminService {
         }
     }
 
-    private PermissionSet requireKnown(List<String> permissionCodes) {
+    private PermissionSet requireStaffPermissions(List<String> permissionCodes) {
         // Compared in Java, so that no text from the request reaches the database before it is known to be valid.
         Map<String, Boolean> reservedByCode = roles.findPermissions(null, Integer.MAX_VALUE).stream()
                 .collect(Collectors.toMap(Permission::permissionCode, Permission::reserved));
         Set<String> seen = new HashSet<>();
         for (int i = 0; i < permissionCodes.size(); i++) {
             String code = permissionCodes.get(i);
-            if (!reservedByCode.containsKey(code) || !seen.add(code)) {
+            if (!reservedByCode.containsKey(code) || code.contains(":own:") || !seen.add(code)) {
                 throw new InvalidFieldException("permissionCodes[" + i + "]", InvalidFieldException.Code.INVALID_VALUE,
-                        "permissionCodes must contain existing permissions, each only once");
+                        "permissionCodes must contain existing staff permissions, each only once");
             }
         }
         return new PermissionSet(new TreeSet<>(seen), seen.stream().anyMatch(reservedByCode::get));
