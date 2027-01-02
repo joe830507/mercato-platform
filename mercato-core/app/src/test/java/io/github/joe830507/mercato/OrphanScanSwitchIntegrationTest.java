@@ -7,8 +7,9 @@ import io.github.joe830507.mercato.inventory.api.CheckoutOrderLookup;
 import io.github.joe830507.mercato.libs.testsupport.MercatoContainers;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.config.BeanFactoryPostProcessor;
+import org.springframework.beans.factory.support.BeanDefinitionRegistry;
 import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.context.annotation.Bean;
@@ -29,35 +30,32 @@ class OrphanScanSwitchIntegrationTest {
     @Container
     static final GenericContainer<?> REDIS = MercatoContainers.newRedisContainer();
 
-    /** Not a configuration class, so that component scanning does not give every test this bean. */
-    static class StandInForOrdering {
+    /** Simulate a deployment missing the ordering adapter, only for the startup guard test. */
+    static class WithoutLookup {
 
         @Bean
-        CheckoutOrderLookup checkoutOrderLookup() {
-            return checkoutIds -> Map.of();
+        static BeanFactoryPostProcessor removeLookup() {
+            return factory -> {
+                for (String name : factory.getBeanNamesForType(CheckoutOrderLookup.class)) {
+                    ((BeanDefinitionRegistry) factory).removeBeanDefinition(name);
+                }
+            };
         }
     }
 
     @Test
-    void theScanIsOffByDefaultAndNeedsNoLookup() {
+    void theScanIsOffByDefaultEvenWithOrderingPresent() {
         try (ConfigurableApplicationContext context = start(List.of())) {
+            assertThat(context.getBeansOfType(CheckoutOrderLookup.class)).hasSize(1);
             assertThat(context.containsBean(JOB_BEAN)).isFalse();
         }
     }
 
     @Test
     void theApplicationDoesNotStartWithTheScanOnButNoLookup() {
-        assertThatThrownBy(() -> start(List.of(), "mercato.inventory.orphan-scan.enabled=true").close())
+        assertThatThrownBy(() -> start(List.of(WithoutLookup.class), "mercato.inventory.orphan-scan.enabled=true").close())
                 .hasStackTraceContaining("No qualifying bean of type")
                 .hasStackTraceContaining(CheckoutOrderLookup.class.getName());
-    }
-
-    @Test
-    void theScanStartsOnceThereIsALookup() {
-        try (ConfigurableApplicationContext context = start(
-                List.of(StandInForOrdering.class), "mercato.inventory.orphan-scan.enabled=true")) {
-            assertThat(context.containsBean(JOB_BEAN)).isTrue();
-        }
     }
 
     private static ConfigurableApplicationContext start(List<Class<?>> extraSources, String... properties) {

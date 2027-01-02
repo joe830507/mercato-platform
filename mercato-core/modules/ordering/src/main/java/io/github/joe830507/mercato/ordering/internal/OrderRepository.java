@@ -6,7 +6,9 @@ import static io.github.joe830507.mercato.ordering.internal.jooq.Tables.ORDER_ST
 import static io.github.joe830507.mercato.ordering.internal.jooq.Tables.ORDER_TRANSITION_REJECTIONS;
 
 import java.time.Instant;
+import java.util.Collection;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import org.jooq.Condition;
 import org.jooq.DSLContext;
@@ -80,6 +82,13 @@ class OrderRepository {
     /** Bounds single-statement query time (docs/design/ordering.md Section 9). */
     void limitQueryWait() {
         dsl.fetch("SELECT set_config('statement_timeout', '5s', true)");
+    }
+
+    Map<String, OrderStatus> findStatuses(Collection<String> checkoutIds) {
+        return dsl.select(ORDERS.CHECKOUT_ID, ORDERS.STATUS)
+                .from(ORDERS)
+                .where(ORDERS.CHECKOUT_ID.in(checkoutIds))
+                .fetchMap(ORDERS.CHECKOUT_ID, row -> OrderStatus.valueOf(row.get(ORDERS.STATUS)));
     }
 
     Optional<OrderPaymentRow> findOrderForPayment(String checkoutId) {
