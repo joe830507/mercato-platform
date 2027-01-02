@@ -4,6 +4,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import io.github.joe830507.mercato.libs.testsupport.MercatoContainers;
+import java.io.PrintWriter;
+import java.io.StringWriter;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.PreparedStatement;
@@ -14,9 +16,12 @@ import java.util.ArrayList;
 import java.util.List;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.boot.builder.SpringApplicationBuilder;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.context.ConfigurableApplicationContext;
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.junit.jupiter.Container;
@@ -24,9 +29,11 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
 /**
- * Full-application startup guard tests for {@code mercato.payment.provider} and timeout bounds (PAY-QA-13).
+ * Full-application startup guard tests for {@code mercato.payment.provider}, timeout bounds, and
+ * non-leaking webhook secret validation (PAY-QA-13).
  */
 @Testcontainers
+@ExtendWith(OutputCaptureExtension.class)
 class PaymentProviderStartupGuardIntegrationTest {
 
     @Container
@@ -101,6 +108,41 @@ class PaymentProviderStartupGuardIntegrationTest {
                 .hasStackTraceContaining("mercato.payment.refund.lease");
     }
 
+    @Test
+    void invalidWebhookSecretsOrLeaseFailureNeverLeakSecretsInOutputOrStackTrace(CapturedOutput output) {
+        // 1. Three secrets via comma syntax
+        assertStartupFailsWithoutLeaking(
+                output,
+                List.of("sec_probe_comma_1", "sec_probe_comma_2", "sec_probe_comma_3"),
+                "mercato.payment.webhook.mock.secrets",
+                "mercato.payment.webhook.mock.secrets=sec_probe_comma_1,sec_probe_comma_2,sec_probe_comma_3");
+
+        // 2. Three secrets via indexed syntax
+        assertStartupFailsWithoutLeaking(
+                output,
+                List.of("sec_probe_idx_1", "sec_probe_idx_2", "sec_probe_idx_3"),
+                "mercato.payment.webhook.mock.secrets",
+                "mercato.payment.webhook.mock.secrets[0]=sec_probe_idx_1",
+                "mercato.payment.webhook.mock.secrets[1]=sec_probe_idx_2",
+                "mercato.payment.webhook.mock.secrets[2]=sec_probe_idx_3");
+
+        // 3. Blank secret value
+        assertStartupFailsWithoutLeaking(
+                output,
+                List.of("sec_probe_blank_peer"),
+                "mercato.payment.webhook.mock.secrets",
+                "mercato.payment.webhook.mock.secrets[0]=sec_probe_blank_peer",
+                "mercato.payment.webhook.mock.secrets[1]=   ");
+
+        // 4. Valid secrets but refund.lease is too short
+        assertStartupFailsWithoutLeaking(
+                output,
+                List.of("sec_probe_valid_short_lease"),
+                "mercato.payment.refund.lease",
+                "mercato.payment.webhook.mock.secrets=sec_probe_valid_short_lease",
+                "mercato.payment.refund.lease=39s");
+    }
+
     @ParameterizedTest
     @CsvSource({
             "test",
@@ -114,6 +156,29 @@ class PaymentProviderStartupGuardIntegrationTest {
             assertThat(gatewayBean.getClass().getSimpleName()).isEqualTo("GuardedPaymentGateway");
         }
         assertThat(mockPspSchemaExists()).isTrue();
+    }
+
+    private static void assertStartupFailsWithoutLeaking(
+            CapturedOutput output, List<String> secretProbes, String expectedErrorFragment, String... properties) {
+        Throwable thrown = null;
+        try (ConfigurableApplicationContext ignored = start(null, properties)) {
+            throw new AssertionError("Expected startup failure for " + expectedErrorFragment);
+        } catch (Throwable ex) {
+            thrown = ex;
+        }
+        String stackTrace = stackTraceOf(thrown);
+        assertThat(stackTrace).contains(expectedErrorFragment);
+        String allOutput = output.getAll();
+        for (String probe : secretProbes) {
+            assertThat(stackTrace).as("Stack trace must not contain secret %s", probe).doesNotContain(probe);
+            assertThat(allOutput).as("Startup output must not contain secret %s", probe).doesNotContain(probe);
+        }
+    }
+
+    private static String stackTraceOf(Throwable t) {
+        StringWriter sw = new StringWriter();
+        t.printStackTrace(new PrintWriter(sw));
+        return sw.toString();
     }
 
     private static ConfigurableApplicationContext start(String profilesCsv, String... properties) {

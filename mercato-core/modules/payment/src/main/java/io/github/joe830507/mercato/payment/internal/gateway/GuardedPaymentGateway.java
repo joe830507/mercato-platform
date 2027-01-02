@@ -41,8 +41,8 @@ public final class GuardedPaymentGateway implements PaymentGateway {
                 result = new PaymentResult.Indeterminate(IndeterminateReason.INVALID_RESPONSE);
             }
         } catch (RuntimeException ex) {
-            log.warn("Unexpected error during payment gateway charge: provider={}, paymentId={}",
-                    delegate.provider(), request.paymentId(), ex);
+            log.warn("Unexpected error during payment gateway call: provider={}, operation=charge, paymentId={}, exceptionType={}",
+                    delegate.provider(), request.paymentId(), ex.getClass().getName());
             result = new PaymentResult.Indeterminate(IndeterminateReason.UNEXPECTED);
         }
         stopTimer(sample, "charge", paymentOutcome(result));
@@ -60,8 +60,8 @@ public final class GuardedPaymentGateway implements PaymentGateway {
                 result = new PaymentResult.Indeterminate(IndeterminateReason.INVALID_RESPONSE);
             }
         } catch (RuntimeException ex) {
-            log.warn("Unexpected error during payment gateway queryPayment: provider={}, paymentId={}",
-                    delegate.provider(), query.paymentId(), ex);
+            log.warn("Unexpected error during payment gateway call: provider={}, operation=query_payment, paymentId={}, exceptionType={}",
+                    delegate.provider(), query.paymentId(), ex.getClass().getName());
             result = new PaymentResult.Indeterminate(IndeterminateReason.UNEXPECTED);
         }
         stopTimer(sample, "query_payment", paymentOutcome(result));
@@ -79,8 +79,8 @@ public final class GuardedPaymentGateway implements PaymentGateway {
                 result = new RefundResult.Indeterminate(IndeterminateReason.INVALID_RESPONSE);
             }
         } catch (RuntimeException ex) {
-            log.warn("Unexpected error during payment gateway refund: provider={}, refundId={}",
-                    delegate.provider(), request.refundId(), ex);
+            log.warn("Unexpected error during payment gateway call: provider={}, operation=refund, refundId={}, exceptionType={}",
+                    delegate.provider(), request.refundId(), ex.getClass().getName());
             result = new RefundResult.Indeterminate(IndeterminateReason.UNEXPECTED);
         }
         stopTimer(sample, "refund", refundOutcome(result));
@@ -98,8 +98,8 @@ public final class GuardedPaymentGateway implements PaymentGateway {
                 result = new RefundResult.Indeterminate(IndeterminateReason.INVALID_RESPONSE);
             }
         } catch (RuntimeException ex) {
-            log.warn("Unexpected error during payment gateway queryRefund: provider={}, refundId={}",
-                    delegate.provider(), query.refundId(), ex);
+            log.warn("Unexpected error during payment gateway call: provider={}, operation=query_refund, refundId={}, exceptionType={}",
+                    delegate.provider(), query.refundId(), ex.getClass().getName());
             result = new RefundResult.Indeterminate(IndeterminateReason.UNEXPECTED);
         }
         stopTimer(sample, "query_refund", refundOutcome(result));
@@ -112,6 +112,9 @@ public final class GuardedPaymentGateway implements PaymentGateway {
         Timer.Sample sample = startTimer();
         try {
             SettlementPage page = delegate.fetchSettlementRecords(from, to, cursor);
+            if (page == null) {
+                throw new IllegalStateException("PaymentGateway.fetchSettlementRecords returned null");
+            }
             stopTimer(sample, "fetch_settlement_records", "succeeded");
             return page;
         } catch (RuntimeException ex) {

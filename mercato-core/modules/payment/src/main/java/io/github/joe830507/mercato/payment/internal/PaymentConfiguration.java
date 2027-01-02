@@ -4,6 +4,7 @@ import io.github.joe830507.mercato.payment.internal.gateway.GuardedPaymentGatewa
 import io.github.joe830507.mercato.payment.internal.gateway.PaymentGateway;
 import io.micrometer.core.instrument.MeterRegistry;
 import org.springframework.beans.BeansException;
+import org.springframework.beans.factory.InitializingBean;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.config.BeanPostProcessor;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
@@ -17,6 +18,11 @@ public class PaymentConfiguration {
     @Bean
     static PaymentProviderStartupGuard paymentProviderStartupGuard() {
         return new PaymentProviderStartupGuard();
+    }
+
+    @Bean
+    InitializingBean paymentPropertiesValidator(PaymentProperties properties) {
+        return properties::validate;
     }
 
     @Bean

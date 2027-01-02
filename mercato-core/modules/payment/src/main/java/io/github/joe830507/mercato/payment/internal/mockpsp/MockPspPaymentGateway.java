@@ -103,6 +103,7 @@ final class MockPspPaymentGateway implements PaymentGateway {
     }
 
     private PaymentResult doCharge(ChargeRequest request) {
+        acquireAdvisoryLock("mock_psp:payment:" + request.paymentId());
         Instant now = nowMicros();
         Optional<TxRow> existingActive = findActiveTransaction("PAYMENT", request.paymentId());
         if (existingActive.isPresent()) {
@@ -211,23 +212,37 @@ final class MockPspPaymentGateway implements PaymentGateway {
     }
 
     private RefundResult doRefund(RefundRequest request) {
+        acquireAdvisoryLock("mock_psp:refund:" + request.paymentTransactionId());
         Instant now = nowMicros();
+
+        Optional<TxRow> parentOpt = findTransactionById(request.paymentTransactionId());
+        if (parentOpt.isEmpty()
+                || !"PAYMENT".equals(parentOpt.get().kind())
+                || !"SUCCEEDED".equals(parentOpt.get().status())
+                || !parentOpt.get().merchantReference().equals(request.paymentId())
+                || parentOpt.get().amountMinor() != request.amountMinor()
+                || !parentOpt.get().currency().equals(request.currency())) {
+            RefundResult failed = new RefundResult.Failed(RefundFailureCode.INVALID_REQUEST);
+            recordCall("REFUND", request.refundId(), refundOutcomeLabel(failed), now);
+            return failed;
+        }
+
         Optional<TxRow> existingByRefundId = findActiveTransaction("REFUND", request.refundId());
         if (existingByRefundId.isPresent()) {
-            RefundResult existing = toRefundResult(resolveIfDue(existingByRefundId.get(), now));
-            recordCall("REFUND", request.refundId(), refundOutcomeLabel(existing), now);
-            return existing;
-        }
-        Optional<TxRow> existingByPayment = findActiveRefundByParent(request.paymentTransactionId());
-        if (existingByPayment.isPresent()) {
-            RefundResult existing = toRefundResult(resolveIfDue(existingByPayment.get(), now));
+            TxRow existingRow = existingByRefundId.get();
+            if (!request.paymentTransactionId().equals(existingRow.parentTransactionId())) {
+                RefundResult failed = new RefundResult.Failed(RefundFailureCode.INVALID_REQUEST);
+                recordCall("REFUND", request.refundId(), refundOutcomeLabel(failed), now);
+                return failed;
+            }
+            RefundResult existing = toRefundResult(resolveIfDue(existingRow, now));
             recordCall("REFUND", request.refundId(), refundOutcomeLabel(existing), now);
             return existing;
         }
 
-        Optional<TxRow> parentOpt = findTransactionById(request.paymentTransactionId());
-        if (parentOpt.isEmpty() || !"PAYMENT".equals(parentOpt.get().kind())
-                || !"SUCCEEDED".equals(parentOpt.get().status())) {
+        // Another refundId on a payment that already has an active or succeeded refund is rejected.
+        Optional<TxRow> existingByPayment = findActiveRefundByParent(request.paymentTransactionId());
+        if (existingByPayment.isPresent()) {
             RefundResult failed = new RefundResult.Failed(RefundFailureCode.INVALID_REQUEST);
             recordCall("REFUND", request.refundId(), refundOutcomeLabel(failed), now);
             return failed;
@@ -298,6 +313,7 @@ final class MockPspPaymentGateway implements PaymentGateway {
 
     private SettlementPage doFetchSettlementRecords(Instant from, Instant to, String cursor) {
         Instant now = nowMicros();
+        resolveAllDueProcessing(now);
         int pageSize = control.settlementPageSize();
         CursorKey after = parseCursor(cursor);
 
@@ -483,6 +499,34 @@ final class MockPspPaymentGateway implements PaymentGateway {
                 .param("processedAt", toOffsetDateTime(processedAt))
                 .param("createdAt", toOffsetDateTime(now))
                 .param("updatedAt", toOffsetDateTime(now))
+                .update();
+    }
+
+    private void acquireAdvisoryLock(String lockKey) {
+        jdbcClient.sql("SELECT pg_advisory_xact_lock(hashtextextended(:lockKey, 0))")
+                .param("lockKey", lockKey)
+                .query()
+                .singleRow();
+    }
+
+    private void resolveAllDueProcessing(Instant now) {
+        jdbcClient.sql("""
+                UPDATE mercato_mock_psp.transactions
+                SET status = resolved_status,
+                    failure_code = resolved_failure_code,
+                    processed_at = resolve_at,
+                    resolve_at = NULL,
+                    resolved_status = NULL,
+                    resolved_failure_code = NULL,
+                    updated_at = :now
+                WHERE status = 'PROCESSING'
+                  AND resolve_at IS NOT NULL
+                  AND resolved_status IS NOT NULL
+                  AND resolve_at <= :now
+                  AND (behavior IS NULL OR behavior <> :webhookDelayed)
+                """)
+                .param("now", toOffsetDateTime(now))
+                .param("webhookDelayed", MockPspTokenBehavior.WEBHOOK_DELAYED.name())
                 .update();
     }
 

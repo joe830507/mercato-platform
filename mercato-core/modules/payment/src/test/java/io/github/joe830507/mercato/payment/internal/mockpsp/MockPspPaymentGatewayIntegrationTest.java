@@ -18,11 +18,19 @@ import io.github.joe830507.mercato.payment.internal.gateway.SettlementRecord;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.OffsetDateTime;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.Collectors;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -38,8 +46,8 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 
 /**
  * Integration tests for {@link MockPspPaymentGateway}, {@link MockPspControl}, its isolated Flyway migration,
- * {@code REQUIRES_NEW} rollback isolation, all 19 {@code tok_mock_*} behaviors, settlement pagination, and PCI-DSS
- * zero-token-persistence.
+ * {@code REQUIRES_NEW} rollback isolation, concurrency serialization, all 19 {@code tok_mock_*} behaviors,
+ * settlement pagination and due-processing resolution, refund strictness, and PCI-DSS zero-token-persistence.
  */
 @Testcontainers
 class MockPspPaymentGatewayIntegrationTest {
@@ -135,7 +143,47 @@ class MockPspPaymentGatewayIntegrationTest {
     }
 
     @Test
-    void refundBehaviorsAndIdempotencyWork() {
+    void allFourWebhookTokensQueueExpectedPendingDeliveries() {
+        Instant start = Instant.parse("2027-01-02T02:00:00.123456Z");
+
+        // 1. tok_mock_webhook_duplicate: 3 pending rows with identical event_id
+        PaymentResult dup = gateway.charge(new ChargeRequest("pay_wh_dup", "chk_1", 10000L, "TWD", "tok_mock_webhook_duplicate"));
+        assertThat(dup).isInstanceOf(PaymentResult.Succeeded.class);
+        List<WebhookRow> dupRows = loadWebhookDeliveriesFor("pay_wh_dup");
+        assertThat(dupRows).hasSize(3);
+        assertThat(dupRows.stream().map(WebhookRow::eventId).distinct()).hasSize(1);
+        assertThat(dupRows).allMatch(r -> "payment.succeeded".equals(r.eventType()));
+
+        // 2. tok_mock_webhook_out_of_order: payment.succeeded first, then payment.failed
+        PaymentResult ooo = gateway.charge(new ChargeRequest("pay_wh_ooo", "chk_2", 10000L, "TWD", "tok_mock_webhook_out_of_order"));
+        assertThat(ooo).isInstanceOf(PaymentResult.Succeeded.class);
+        List<WebhookRow> oooRows = loadWebhookDeliveriesFor("pay_wh_ooo");
+        assertThat(oooRows).hasSize(2);
+        assertThat(oooRows.get(0).eventType()).isEqualTo("payment.succeeded");
+        assertThat(oooRows.get(1).eventType()).isEqualTo("payment.failed");
+        assertThat(oooRows.get(1).nextAttemptAt()).isAfter(oooRows.get(0).nextAttemptAt());
+
+        // 3. tok_mock_webhook_amount_mismatch: webhook payload has amountMinor - 100, queryPayment has exact amount
+        PaymentResult mismatch = gateway.charge(new ChargeRequest("pay_wh_mis", "chk_3", 10000L, "TWD", "tok_mock_webhook_amount_mismatch"));
+        assertThat(mismatch).isEqualTo(new PaymentResult.Indeterminate(IndeterminateReason.TIMEOUT));
+        PaymentResult queried = gateway.queryPayment(new PaymentQuery("pay_wh_mis", null, clock.instant()));
+        assertThat(queried).isInstanceOfSatisfying(PaymentResult.Succeeded.class,
+                s -> assertThat(s.amountMinor()).isEqualTo(10000L));
+        List<WebhookRow> misRows = loadWebhookDeliveriesFor("pay_wh_mis");
+        assertThat(misRows).hasSize(1);
+        assertThat(misRows.getFirst().payloadJson()).contains("\"amountMinor\":9900");
+
+        // 4. tok_mock_webhook_delayed: webhook is due exactly 5 minutes after charge
+        PaymentResult delayed = gateway.charge(new ChargeRequest("pay_wh_del", "chk_4", 10000L, "TWD", "tok_mock_webhook_delayed"));
+        assertThat(delayed).isEqualTo(new PaymentResult.Indeterminate(IndeterminateReason.TIMEOUT));
+        List<WebhookRow> delRows = loadWebhookDeliveriesFor("pay_wh_del");
+        assertThat(delRows).hasSize(1);
+        assertThat(delRows.getFirst().eventType()).isEqualTo("payment.succeeded");
+        assertThat(delRows.getFirst().nextAttemptAt()).isEqualTo(start.plus(Duration.ofMinutes(5)));
+    }
+
+    @Test
+    void refundBehaviorsIdempotencyAndStrictValidationWork() {
         // tok_mock_refund_fail_twice: fails 2x, succeeds 3rd time
         var p1 = (PaymentResult.Succeeded) gateway.charge(
                 new ChargeRequest("pay_rf2", "chk_1", 20000L, "TWD", "tok_mock_refund_fail_twice"));
@@ -144,9 +192,23 @@ class MockPspPaymentGatewayIntegrationTest {
         assertThat(gateway.refund(r1)).isEqualTo(new RefundResult.Failed(RefundFailureCode.PROVIDER_REJECTED));
         RefundResult r1Third = gateway.refund(r1);
         assertThat(r1Third).isInstanceOf(RefundResult.Succeeded.class);
-        // Repeat refund for same payment returns existing succeeded refund without refunding twice
+
+        // Resending the SAME refundId returns the original succeeded result
+        assertThat(gateway.refund(r1)).isEqualTo(r1Third);
+
+        // A DIFFERENT refundId on an already-refunded payment is rejected with INVALID_REQUEST
         assertThat(gateway.refund(new RefundRequest("rfd_rf2_other", "pay_rf2", p1.transactionId(), 20000L, "TWD")))
-                .isEqualTo(r1Third);
+                .isEqualTo(new RefundResult.Failed(RefundFailureCode.INVALID_REQUEST));
+
+        // Mismatched amount or currency is rejected with INVALID_REQUEST
+        var pStrict = (PaymentResult.Succeeded) gateway.charge(
+                new ChargeRequest("pay_strict", "chk_strict", 20000L, "TWD", "tok_mock_success"));
+        assertThat(gateway.refund(new RefundRequest("rfd_bad_amt", "pay_strict", pStrict.transactionId(), 10000L, "TWD")))
+                .isEqualTo(new RefundResult.Failed(RefundFailureCode.INVALID_REQUEST));
+        assertThat(gateway.refund(new RefundRequest("rfd_bad_cur", "pay_strict", pStrict.transactionId(), 20000L, "USD")))
+                .isEqualTo(new RefundResult.Failed(RefundFailureCode.INVALID_REQUEST));
+        assertThat(gateway.refund(new RefundRequest("rfd_bad_pay", "pay_other", pStrict.transactionId(), 20000L, "TWD")))
+                .isEqualTo(new RefundResult.Failed(RefundFailureCode.INVALID_REQUEST));
 
         // tok_mock_refund_fail_always
         var p2 = (PaymentResult.Succeeded) gateway.charge(
@@ -178,6 +240,60 @@ class MockPspPaymentGatewayIntegrationTest {
     }
 
     @Test
+    void concurrentChargeAndRefundSerializeAndRecordAllCalls() throws Exception {
+        int threads = 20;
+        try (ExecutorService pool = Executors.newFixedThreadPool(threads)) {
+            // 20 concurrent charges for the same paymentId
+            CountDownLatch chargeStart = new CountDownLatch(1);
+            List<Future<PaymentResult>> chargeFutures = new ArrayList<>();
+            for (int i = 0; i < threads; i++) {
+                chargeFutures.add(pool.submit(() -> {
+                    chargeStart.await(10, TimeUnit.SECONDS);
+                    return gateway.charge(new ChargeRequest("pay_conc_1", "chk_c1", 10000L, "TWD", "tok_mock_success"));
+                }));
+            }
+            chargeStart.countDown();
+
+            List<PaymentResult> chargeResults = new ArrayList<>();
+            for (Future<PaymentResult> future : chargeFutures) {
+                chargeResults.add(future.get(30, TimeUnit.SECONDS));
+            }
+            assertThat(chargeResults).allMatch(PaymentResult.Succeeded.class::isInstance);
+            Set<String> txIds = chargeResults.stream()
+                    .map(r -> ((PaymentResult.Succeeded) r).transactionId())
+                    .collect(Collectors.toSet());
+            assertThat(txIds).hasSize(1);
+            assertThat(countTransactions("PAYMENT", "pay_conc_1")).isEqualTo(1L);
+            assertThat(control.chargeCallCount("pay_conc_1")).isEqualTo(threads);
+
+            String paymentTxId = txIds.iterator().next();
+
+            // 20 concurrent refunds for the same refundId on that payment
+            CountDownLatch refundStart = new CountDownLatch(1);
+            List<Future<RefundResult>> refundFutures = new ArrayList<>();
+            for (int i = 0; i < threads; i++) {
+                refundFutures.add(pool.submit(() -> {
+                    refundStart.await(10, TimeUnit.SECONDS);
+                    return gateway.refund(new RefundRequest("rfd_conc_1", "pay_conc_1", paymentTxId, 10000L, "TWD"));
+                }));
+            }
+            refundStart.countDown();
+
+            List<RefundResult> refundResults = new ArrayList<>();
+            for (Future<RefundResult> future : refundFutures) {
+                refundResults.add(future.get(30, TimeUnit.SECONDS));
+            }
+            assertThat(refundResults).allMatch(RefundResult.Succeeded.class::isInstance);
+            Set<String> refundIds = refundResults.stream()
+                    .map(r -> ((RefundResult.Succeeded) r).providerRefundId())
+                    .collect(Collectors.toSet());
+            assertThat(refundIds).hasSize(1);
+            assertThat(countTransactions("REFUND", "rfd_conc_1")).isEqualTo(1L);
+            assertThat(control.refundCallCount("rfd_conc_1")).isEqualTo(threads);
+        }
+    }
+
+    @Test
     void requiresNewCommitsEvenWhenOuterTransactionRollsBack() {
         TransactionTemplate outerTx = new TransactionTemplate(txManager);
         outerTx.executeWithoutResult(status -> {
@@ -191,6 +307,43 @@ class MockPspPaymentGatewayIntegrationTest {
         assertThat(gateway.queryPayment(new PaymentQuery("pay_rollback", null, clock.instant())))
                 .isInstanceOf(PaymentResult.Succeeded.class);
         assertThat(control.chargeCallCount("pay_rollback")).isEqualTo(1L);
+    }
+
+    @Test
+    void settlementRecordsResolveDueProcessingTransactionsWithoutPriorQuery() {
+        Instant t0 = Instant.parse("2027-01-02T02:00:00.123456Z");
+        Instant from = t0.minusSeconds(1);
+
+        // Processing payment (60s) and webhook_delayed (stays processing)
+        gateway.charge(new ChargeRequest("pay_unqueried_ok", "chk_1", 10000L, "TWD", "tok_mock_processing_success"));
+        gateway.charge(new ChargeRequest("pay_unqueried_fail", "chk_2", 10000L, "TWD", "tok_mock_processing_declined"));
+        gateway.charge(new ChargeRequest("pay_delayed_still", "chk_3", 10000L, "TWD", "tok_mock_webhook_delayed"));
+
+        // Processing refund (10m)
+        var pRef = (PaymentResult.Succeeded) gateway.charge(
+                new ChargeRequest("pay_unqueried_ref", "chk_4", 10000L, "TWD", "tok_mock_refund_processing"));
+        assertThat(gateway.refund(new RefundRequest("rfd_unqueried", "pay_unqueried_ref", pRef.transactionId(), 10000L, "TWD")))
+                .isInstanceOf(RefundResult.Processing.class);
+
+        // Advance 10 minutes without calling queryPayment or queryRefund
+        clock.advance(Duration.ofMinutes(10));
+        Instant to = clock.instant().plusSeconds(1);
+
+        SettlementPage page = gateway.fetchSettlementRecords(from, to, null);
+        assertThat(page.records()).anyMatch(r -> "pay_unqueried_ok".equals(r.merchantReference())
+                && r.kind() == SettlementRecord.Kind.PAYMENT
+                && r.status() == SettlementRecord.Status.SUCCEEDED
+                && r.processedAt().equals(t0.plusSeconds(60)));
+        assertThat(page.records()).anyMatch(r -> "pay_unqueried_fail".equals(r.merchantReference())
+                && r.kind() == SettlementRecord.Kind.PAYMENT
+                && r.status() == SettlementRecord.Status.FAILED
+                && r.processedAt().equals(t0.plusSeconds(60)));
+        assertThat(page.records()).anyMatch(r -> "rfd_unqueried".equals(r.merchantReference())
+                && r.kind() == SettlementRecord.Kind.REFUND
+                && r.status() == SettlementRecord.Status.SUCCEEDED
+                && r.processedAt().equals(t0.plus(Duration.ofMinutes(10))));
+        // tok_mock_webhook_delayed must still remain unresolved until webhook/control
+        assertThat(page.records()).noneMatch(r -> "pay_delayed_still".equals(r.merchantReference()));
     }
 
     @Test
@@ -246,6 +399,34 @@ class MockPspPaymentGatewayIntegrationTest {
         assertThat(gateway.refund(r)).isInstanceOf(RefundResult.Succeeded.class);
     }
 
+    private long countTransactions(String kind, String merchantReference) {
+        Long count = jdbcClient.sql("""
+                SELECT count(*) FROM mercato_mock_psp.transactions
+                WHERE kind = :kind AND merchant_reference = :ref
+                """)
+                .param("kind", kind)
+                .param("ref", merchantReference)
+                .query(Long.class)
+                .single();
+        return count == null ? 0L : count;
+    }
+
+    private List<WebhookRow> loadWebhookDeliveriesFor(String paymentId) {
+        return jdbcClient.sql("""
+                SELECT event_id, event_type, payload_json, next_attempt_at
+                FROM mercato_mock_psp.webhook_deliveries
+                WHERE payload_json LIKE :p
+                ORDER BY next_attempt_at ASC, delivery_id ASC
+                """)
+                .param("p", "%\"paymentId\":\"" + paymentId + "\"%")
+                .query((rs, rowNum) -> new WebhookRow(
+                        rs.getString("event_id"),
+                        rs.getString("event_type"),
+                        rs.getString("payload_json"),
+                        rs.getObject("next_attempt_at", OffsetDateTime.class).toInstant()))
+                .list();
+    }
+
     private long countTokenOccurrences(String probe) {
         Long txHits = jdbcClient.sql("""
                 SELECT count(*) FROM mercato_mock_psp.transactions
@@ -260,6 +441,9 @@ class MockPspPaymentGatewayIntegrationTest {
                 WHERE payload_json LIKE :p
                 """).param("p", "%" + probe + "%").query(Long.class).single();
         return (txHits == null ? 0 : txHits) + (callHits == null ? 0 : callHits) + (whHits == null ? 0 : whHits);
+    }
+
+    private record WebhookRow(String eventId, String eventType, String payloadJson, Instant nextAttemptAt) {
     }
 
     private static final class MutableClock extends Clock {
