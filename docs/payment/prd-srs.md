@@ -126,7 +126,7 @@
   1. **結果不明（`UNKNOWN`）絕不輕易判失敗**：
      - 呼叫 `PaymentGateway.charge` 發生連線逾時、讀取逾時、5xx 或非明確終態回應時，該筆付款嘗試轉為 **`UNKNOWN`**（禁止單憑一次逾時直接標記 `FAILED`，亦不可觸發釋放庫存）。
   2. **主動查單背景排程**：
-     - 背景排程定期掃描處於 `UNKNOWN`（或已送出但尚未取得終態）之付款紀錄，透過 `PaymentGateway.queryPayment`（以 `paymentId` 與已知的金流商交易編號查詢） 向金流商主動查詢交易真實結果，並依可控退避間隔重試（排程查詢時間一律由注入 `Clock` 傳入）。
+     - 背景排程定期掃描處於 `UNKNOWN`（或已送出但尚未取得終態）之付款紀錄，透過 `PaymentGateway.queryPayment`（以 `paymentId` 與已知的金流商交易編號查詢）向金流商主動查詢交易真實結果，並依可控退避間隔重試（排程查詢時間一律由注入 `Clock` 傳入）。
   3. **逾 `payment_deadline_at` 仍持續查單**：
      - 在 `payment_deadline_at` 內結果仍不明時，訂單維持 `PENDING_PAYMENT` 且保留庫存。
      - 若超過 `payment_deadline_at` 仍未取得結果，`ordering` 逾時排程會照常將訂單轉為 `EXPIRED` 並釋放庫存；但 `payment` **不可放棄查詢**，須持續主動查單直至取得明確結果（成功或失敗）或超過最大查單窗口（可設定，逾時觸發人工核查告警）。
