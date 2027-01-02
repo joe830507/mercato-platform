@@ -1,0 +1,1621 @@
+openapi: 3.1.0
+info:
+  title: mercato Payment API
+  version: 0.1.0
+  summary: 模組六付款與金流：買家付款、金流商通知、後台退款與對帳（P0）
+  description: |
+    依據[付款設計](../design/payment.md)第三至七、十一、十三節與
+    [ADR-0017](../adr/ADR-0017-payment-single-confirmation-and-mock-psp-isolation.md)。
+    所有端點尚未實作（`x-implementation-status: planned`）。
+
+    買家端點只接受 mercato-buyer 的 Token，後台端點只接受通過 MFA 的 mercato-staff Token，
+    用錯一律 403。Webhook 不用 Token，只認簽章。所有回應（含錯誤）都是 `Cache-Control: no-store`。
+
+    錯誤依 401 → 403 → 400 → 404 → 409 回第一個；503、500 在哪一步故障就在哪一步回應。
+    Webhook 的順序另見該端點。
+
+    任何請求與回應都不含完整卡號、CVC 或有效期限，卡片資訊只有卡別與末四碼。
+    金流未啟用（`mercato.payment.provider=none`）時，發起付款、後台重試、手動對帳與人工結案回 503，
+    Webhook 回 404。
+
+    用戶端須容忍未知的錯誤碼、欄位錯誤碼與註明可擴充的代碼值。金額一律是最小單位整數。
+servers:
+  - url: https://api.example.com
+tags:
+  - name: Payments
+    description: 買家發起與查詢付款
+  - name: Payment Webhooks
+    description: 金流商通知
+  - name: Admin Payments
+    description: 後台付款與退款查詢
+  - name: Admin Refunds
+    description: 後台退款重試與人工線下結案
+  - name: Admin Reconciliation
+    description: 每日對帳與差異處置
+
+paths:
+  /api/v1/checkouts/{checkoutId}/payments:
+    parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+      - $ref: '#/components/parameters/CheckoutId'
+    post:
+      tags: [Payments]
+      operationId: createPayment
+      summary: 發起付款
+      description: |
+        金額、幣別與付款期限一律取自訂單模組。同一把 `Idempotency-Key` 只會扣一次款：
+        重送回同一筆付款的目前狀態，可能由 202 變成 200。
+
+        刷卡被拒不是 HTTP 錯誤，回 200 與 `status: FAILED`，依 `failureCode` 說明。
+        202 表示結果未明，畫面顯示確認中、每 3 秒查詢付款，不要提示重新付款。
+        處理中的付款不擋第二筆。
+
+        503、500 或斷線都不能當作沒有扣款，一律用同一把鍵重試，不可換新鍵。
+        逾時也一樣。
+        付款代碼只在本次請求的記憶體內使用，不落庫、不寫日誌。
+      security: [{buyerBearer: []}]
+      x-required-permissions: ['payment:own:create']
+      x-implementation-status: planned
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          description: 缺漏或格式不符回 400。範圍是買家加結帳，P0 不刪除。
+          schema: {type: string, pattern: '^[A-Za-z0-9_-]{1,64}$'}
+          example: 019403f0-8a1c-7b2e-9c44-000000000001
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/PaymentRequest'}
+            example: {paymentMethodToken: tok_mock_success}
+      responses:
+        '200':
+          description: 付款已有結果（SUCCEEDED 或 FAILED）
+          headers:
+            Cache-Control: {$ref: '#/components/headers/NoStore'}
+            X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Payment'
+                  - properties:
+                      status: {enum: [SUCCEEDED, FAILED]}
+              examples:
+                succeeded: {$ref: '#/components/examples/PaymentSucceeded'}
+                declined: {$ref: '#/components/examples/PaymentDeclined'}
+        '202':
+          description: 結果未明（PENDING 或 UNKNOWN）
+          headers:
+            Cache-Control: {$ref: '#/components/headers/NoStore'}
+            X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Payment'
+                  - properties:
+                      status: {enum: [PENDING, UNKNOWN]}
+              examples:
+                unknown: {$ref: '#/components/examples/PaymentUnknown'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/PaymentConflict'}
+        '503': {$ref: '#/components/responses/ChargeUnavailable'}
+        '500': {$ref: '#/components/responses/InternalError'}
+    get:
+      tags: [Payments]
+      operationId: listCheckoutPayments
+      summary: 查詢本次結帳的付款
+      description: |
+        由新到舊，最多 20 筆，不分頁。沒有付款時，結帳屬於本人回空清單，否則回 404。
+      security: [{buyerBearer: []}]
+      x-required-permissions: ['payment:own:read']
+      x-implementation-status: planned
+      responses:
+        '200':
+          description: 查詢成功
+          headers:
+            Cache-Control: {$ref: '#/components/headers/NoStore'}
+            X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    maxItems: 20
+                    items: {$ref: '#/components/schemas/Payment'}
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
+        '500': {$ref: '#/components/responses/InternalError'}
+
+  /api/v1/payments/{paymentId}:
+    parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+      - $ref: '#/components/parameters/PaymentId'
+    get:
+      tags: [Payments]
+      operationId: getPayment
+      summary: 查詢單筆付款與退款進度
+      description: 不存在或不是本人的回 404。需要人工查看的付款對買家仍是確認中。
+      security: [{buyerBearer: []}]
+      x-required-permissions: ['payment:own:read']
+      x-implementation-status: planned
+      responses:
+        '200':
+          description: 查詢成功
+          headers:
+            Cache-Control: {$ref: '#/components/headers/NoStore'}
+            X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Payment'}
+              examples:
+                succeeded: {$ref: '#/components/examples/PaymentSucceeded'}
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
+        '500': {$ref: '#/components/responses/InternalError'}
+
+  /api/v1/webhooks/payments/{provider}:
+    parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+      - name: provider
+        in: path
+        required: true
+        description: 目前啟用的金流商名稱，P0 只有 mock。不存在或未啟用回 404。
+        schema: {type: string}
+        example: mock
+    post:
+      tags: [Payment Webhooks]
+      operationId: receivePaymentWebhook
+      summary: 接收金流商的付款與退款通知
+      description: |
+        不用 JWT，只認簽章。依序檢查：金流商已啟用（404）→ 主體不超過 64 KB（413）→
+        簽章與時間（401）→ JSON 與必要欄位（400）。
+
+        **簽章**：`HMAC-SHA256(secret, X-Mercato-Timestamp 文字 + "." + 原始主體位元組)`，
+        密鑰以 UTF-8 位元組使用，結果寫成 `v1=` 加 64 個小寫十六進位字元。
+        不可先解析再序列化。以恆定時間比對；輪替期間可同時有兩把密鑰，任一相符即通過。
+
+        **防重放**：時間戳與伺服器時間相差 300 秒以內才接受，剛好 300 秒算通過。
+        缺少或重複標頭、格式錯誤、過期、簽章不符都回同一個 401，不說明原因，也不落庫。
+
+        **冪等**：以 `(provider, eventId)` 去重，`eventId` 在受簽章保護的主體內，沒有事件編號標頭。
+        重複回 200 且不再處理；同編號但主體不同也回 200、不處理並告警。
+
+        **金額與幣別**：與我方紀錄比對，不符回 200、不轉成功，標記並告警。
+        亂序、已是終態、不支援的類型、查無付款或退款同樣回 200。
+        支援 payment.succeeded、payment.failed、refund.succeeded、refund.failed，
+        必填欄位見請求 schema，缺少回 400、不落庫。
+        退款失敗的通知不改退款狀態。主體原文與簽章不保存、不記日誌。
+      security: []
+      x-implementation-status: planned
+      parameters:
+        - name: X-Mercato-Timestamp
+          in: header
+          required: true
+          description: Unix 秒，十進位數字。缺漏或格式不符回 401。
+          schema: {type: string, pattern: '^[0-9]+$'}
+          example: '1798855200'
+        - name: X-Mercato-Signature
+          in: header
+          required: true
+          description: HMAC-SHA256 簽章。缺漏、格式不符或不相符回 401。
+          schema: {type: string, pattern: '^v1=[0-9a-f]{64}$'}
+          example: v1=ebd248cffa6af93b7ca22335669d8130bc7596ec1ba3f169ebbf259116a044e6
+      requestBody:
+        required: true
+        description: 最多 64 KB（65,536 位元組），以實際讀到的位元組計算。
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/WebhookNotification'}
+            examples:
+              paymentSucceeded:
+                value:
+                  eventId: evt_demo_0001
+                  type: payment.succeeded
+                  paymentId: pay_demo_0001
+                  transactionId: mpt_demo_0001
+                  amountMinor: 128000
+                  currency: TWD
+                  processedAt: '2027-01-02T02:00:00Z'
+              refundSucceeded:
+                value:
+                  eventId: evt_demo_0002
+                  type: refund.succeeded
+                  refundId: rfd_demo_0001
+                  transactionId: mrf_demo_0001
+                  amountMinor: 128000
+                  currency: TWD
+                  processedAt: '2027-01-02T03:00:00Z'
+      responses:
+        '200':
+          description: 已收妥（含重複、亂序、不支援、查無對象、金額不符與衝突）。無回應主體。
+          headers:
+            Cache-Control: {$ref: '#/components/headers/NoStore'}
+            X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '413': {$ref: '#/components/responses/PayloadTooLarge'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
+        '500': {$ref: '#/components/responses/InternalError'}
+
+  /api/v1/admin/payments:
+    parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+    get:
+      tags: [Admin Payments]
+      operationId: listAdminPayments
+      summary: 後台付款清單
+      description: 依建立時間與編號由新到舊。游標含檢查碼並綁定篩選條件，竄改或換條件回 400。
+      security: [{staffBearer: []}]
+      x-required-permissions: ['payment:refund:read']
+      x-implementation-status: planned
+      parameters:
+        - name: status
+          in: query
+          schema: {$ref: '#/components/schemas/PaymentStatus'}
+        - $ref: '#/components/parameters/NeedsReview'
+        - $ref: '#/components/parameters/CheckoutIdFilter'
+        - $ref: '#/components/parameters/CreatedFrom'
+        - $ref: '#/components/parameters/CreatedTo'
+        - $ref: '#/components/parameters/Size'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: 查詢成功
+          headers:
+            Cache-Control: {$ref: '#/components/headers/NoStore'}
+            X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Page'
+                  - properties:
+                      items:
+                        type: array
+                        maxItems: 100
+                        items: {$ref: '#/components/schemas/AdminPayment'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
+        '500': {$ref: '#/components/responses/InternalError'}
+
+  /api/v1/admin/payments/{paymentId}:
+    parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+      - $ref: '#/components/parameters/PaymentId'
+    get:
+      tags: [Admin Payments]
+      operationId: getAdminPayment
+      summary: 後台單筆付款
+      security: [{staffBearer: []}]
+      x-required-permissions: ['payment:refund:read']
+      x-implementation-status: planned
+      responses:
+        '200':
+          description: 查詢成功
+          headers:
+            Cache-Control: {$ref: '#/components/headers/NoStore'}
+            X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AdminPayment'}
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
+        '500': {$ref: '#/components/responses/InternalError'}
+
+  /api/v1/admin/refunds:
+    parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+    get:
+      tags: [Admin Payments]
+      operationId: listAdminRefunds
+      summary: 後台退款清單
+      description: 依建立時間與編號由新到舊。游標含檢查碼並綁定篩選條件，竄改或換條件回 400。
+      security: [{staffBearer: []}]
+      x-required-permissions: ['payment:refund:read']
+      x-implementation-status: planned
+      parameters:
+        - name: status
+          in: query
+          schema: {$ref: '#/components/schemas/RefundStatus'}
+        - $ref: '#/components/parameters/NeedsReview'
+        - $ref: '#/components/parameters/CheckoutIdFilter'
+        - $ref: '#/components/parameters/CreatedFrom'
+        - $ref: '#/components/parameters/CreatedTo'
+        - $ref: '#/components/parameters/Size'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: 查詢成功
+          headers:
+            Cache-Control: {$ref: '#/components/headers/NoStore'}
+            X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Page'
+                  - properties:
+                      items:
+                        type: array
+                        maxItems: 100
+                        items: {$ref: '#/components/schemas/AdminRefund'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
+        '500': {$ref: '#/components/responses/InternalError'}
+
+  /api/v1/admin/refunds/{refundId}:
+    parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+      - $ref: '#/components/parameters/RefundId'
+    get:
+      tags: [Admin Payments]
+      operationId: getAdminRefund
+      summary: 後台單筆退款
+      security: [{staffBearer: []}]
+      x-required-permissions: ['payment:refund:read']
+      x-implementation-status: planned
+      responses:
+        '200':
+          description: 查詢成功
+          headers:
+            Cache-Control: {$ref: '#/components/headers/NoStore'}
+            X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AdminRefund'}
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
+        '500': {$ref: '#/components/responses/InternalError'}
+
+  /api/v1/admin/refunds/{refundId}/retry:
+    parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+      - $ref: '#/components/parameters/RefundId'
+    post:
+      tags: [Admin Refunds]
+      operationId: retryAdminRefund
+      summary: 重新退款一次
+      description: |
+        只適用 `MANUAL_REVIEW`，轉為 `PROCESSING` 後由退款執行緒處理：先查金流商再送，只執行一次，
+        沒成功就回到 `MANUAL_REVIEW`。不需要 `Idempotency-Key`，重複按第二次得到 409。
+      security: [{staffBearer: []}]
+      x-required-permissions: ['payment:refund:retry']
+      x-implementation-status: planned
+      responses:
+        '202':
+          description: 已排入執行，回應是受理後的退款
+          headers:
+            Cache-Control: {$ref: '#/components/headers/NoStore'}
+            X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AdminRefund'}
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/RefundStatusConflict'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
+        '500': {$ref: '#/components/responses/InternalError'}
+
+  /api/v1/admin/refunds/{refundId}/manual-settle:
+    parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+      - $ref: '#/components/parameters/RefundId'
+    post:
+      tags: [Admin Refunds]
+      operationId: manualSettleAdminRefund
+      summary: 人工線下結案（僅 SUPER_ADMIN）
+      description: |
+        員工已用匯款等其他方式把錢還給買家才使用。權限點 `payment:refund:manual_settle`
+        是 `SUPER_ADMIN` 保留權限，`payment:refund:retry` 不能結案。只適用 `MANUAL_REVIEW`。
+
+        結案前先查金流商。已退款（系統照正常流程轉 `SUCCEEDED`）、處理中、剛送出不到 10 分鐘，
+        或查詢期間又送出一次，回 409 `REFUND_HANDLED_BY_PROVIDER`。查無、已失敗、查詢失敗或
+        金額不符才可結案。憑證單號與原因永久保存，請勿填寫卡號與個人資料。
+        不需要 `Idempotency-Key`。成功回應另附這次查詢金流商的結果 `providerCheck`。
+      security: [{staffBearer: []}]
+      x-required-permissions: ['payment:refund:manual_settle']
+      x-implementation-status: planned
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ManualSettleRequest'}
+            example: {externalReferenceNo: BANK-DEMO-0001, reason: 金流商持續失敗，已改用匯款退還}
+      responses:
+        '200':
+          description: 結案成功，回應是結案後的退款加上 providerCheck
+          headers:
+            Cache-Control: {$ref: '#/components/headers/NoStore'}
+            X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ManualSettleResult'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/ManualSettleConflict'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
+        '500': {$ref: '#/components/responses/InternalError'}
+
+  /api/v1/admin/reconciliations/runs:
+    parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+    post:
+      tags: [Admin Reconciliation]
+      operationId: createReconciliationRun
+      summary: 手動執行對帳
+      description: |
+        `targetDate` 是台北日期，可選昨天到 90 天前（可設定），超出回 400。
+        同一天已在執行回 409。每次成功的執行新增一版報告，不覆寫。不需要 `Idempotency-Key`。
+      security: [{staffBearer: []}]
+      x-required-permissions: ['payment:reconciliation:run']
+      x-implementation-status: planned
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [targetDate]
+              properties:
+                targetDate: {type: string, format: date}
+            example: {targetDate: '2027-01-01'}
+      responses:
+        '202':
+          description: 已受理，用 runId 查進度
+          headers:
+            Cache-Control: {$ref: '#/components/headers/NoStore'}
+            X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ReconciliationRun'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '409': {$ref: '#/components/responses/ReconciliationConflict'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
+        '500': {$ref: '#/components/responses/InternalError'}
+
+  /api/v1/admin/reconciliations/runs/{runId}:
+    parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+      - name: runId
+        in: path
+        required: true
+        description: 不存在或格式不符回 404。
+        schema: {$ref: '#/components/schemas/ResourceId'}
+        example: rcr_019403f08a1b70009001
+    get:
+      tags: [Admin Reconciliation]
+      operationId: getReconciliationRun
+      summary: 查詢對帳執行進度
+      security: [{staffBearer: []}]
+      x-required-permissions: ['payment:reconciliation:read']
+      x-implementation-status: planned
+      responses:
+        '200':
+          description: 查詢成功
+          headers:
+            Cache-Control: {$ref: '#/components/headers/NoStore'}
+            X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ReconciliationRun'}
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
+        '500': {$ref: '#/components/responses/InternalError'}
+
+  /api/v1/admin/reconciliations/reports:
+    parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+    get:
+      tags: [Admin Reconciliation]
+      operationId: listReconciliationReports
+      summary: 對帳報告清單
+      description: 依日期範圍篩選（首尾都含），起始晚於結束回 400。由新到舊，含舊版本。
+      security: [{staffBearer: []}]
+      x-required-permissions: ['payment:reconciliation:read']
+      x-implementation-status: planned
+      parameters:
+        - name: targetDateFrom
+          in: query
+          schema: {type: string, format: date}
+        - name: targetDateTo
+          in: query
+          schema: {type: string, format: date}
+        - $ref: '#/components/parameters/Size'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: 查詢成功
+          headers:
+            Cache-Control: {$ref: '#/components/headers/NoStore'}
+            X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Page'
+                  - properties:
+                      items:
+                        type: array
+                        maxItems: 100
+                        items: {$ref: '#/components/schemas/ReconciliationReport'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
+        '500': {$ref: '#/components/responses/InternalError'}
+
+  /api/v1/admin/reconciliations/reports/{reportId}:
+    parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+      - name: reportId
+        in: path
+        required: true
+        description: 不存在或格式不符回 404。
+        schema: {$ref: '#/components/schemas/ResourceId'}
+        example: rcp_019403f08a1b70009001
+    get:
+      tags: [Admin Reconciliation]
+      operationId: getReconciliationReport
+      summary: 單一對帳報告
+      description: 差異明細用差異清單以 `reportId` 篩選。
+      security: [{staffBearer: []}]
+      x-required-permissions: ['payment:reconciliation:read']
+      x-implementation-status: planned
+      responses:
+        '200':
+          description: 查詢成功
+          headers:
+            Cache-Control: {$ref: '#/components/headers/NoStore'}
+            X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ReconciliationReport'}
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
+        '500': {$ref: '#/components/responses/InternalError'}
+
+  /api/v1/admin/reconciliations/discrepancies:
+    parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+    get:
+      tags: [Admin Reconciliation]
+      operationId: listReconciliationDiscrepancies
+      summary: 對帳差異清單
+      description: |
+        沒帶 `reportId`：只看每個日期最新一版報告，`resolved` 預設為 false。
+        帶 `reportId`：看指定的報告（含舊版本），沒帶 `resolved` 回全部。
+      security: [{staffBearer: []}]
+      x-required-permissions: ['payment:reconciliation:read']
+      x-implementation-status: planned
+      parameters:
+        - name: reportId
+          in: query
+          schema: {$ref: '#/components/schemas/ResourceId'}
+        - name: targetDate
+          in: query
+          schema: {type: string, format: date}
+        - name: type
+          in: query
+          schema: {$ref: '#/components/schemas/DiscrepancyType'}
+        - name: resolved
+          in: query
+          description: 沒帶時的行為取決於有沒有帶 reportId。
+          schema: {type: boolean}
+        - $ref: '#/components/parameters/Size'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: 查詢成功
+          headers:
+            Cache-Control: {$ref: '#/components/headers/NoStore'}
+            X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Page'
+                  - properties:
+                      items:
+                        type: array
+                        maxItems: 100
+                        items: {$ref: '#/components/schemas/Discrepancy'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
+        '500': {$ref: '#/components/responses/InternalError'}
+
+  /api/v1/admin/reconciliations/discrepancies/{discrepancyId}/resolve:
+    parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+      - name: discrepancyId
+        in: path
+        required: true
+        description: 不存在或格式不符回 404。
+        schema: {$ref: '#/components/schemas/ResourceId'}
+        example: rcd_019403f08a1b70009001
+    post:
+      tags: [Admin Reconciliation]
+      operationId: resolveReconciliationDiscrepancy
+      summary: 記錄差異的處置
+      description: |
+        只新增處置紀錄與審計，不改帳、不補扣、不補退。已處置過回 409。
+        不需要 `Idempotency-Key`。備註請勿填寫卡號與個人資料。
+      security: [{staffBearer: []}]
+      x-required-permissions: ['payment:reconciliation:resolve']
+      x-implementation-status: planned
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ResolveRequest'}
+            example: {resolutionNote: 已在金流商後台確認並完成人工處理}
+      responses:
+        '200':
+          description: 處置成功
+          headers:
+            Cache-Control: {$ref: '#/components/headers/NoStore'}
+            X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Discrepancy'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/Unauthenticated'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/DiscrepancyConflict'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
+        '500': {$ref: '#/components/responses/InternalError'}
+
+components:
+  securitySchemes:
+    buyerBearer:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: mercato-buyer realm 簽發的 Access Token，角色 BUYER。
+    staffBearer:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: mercato-staff realm 簽發的 Access Token。
+
+  parameters:
+    CorrelationId:
+      in: header
+      name: X-Correlation-Id
+      description: 選填追蹤 ID，格式不符時改用系統產生的值。實際值見回應標頭。
+      schema: {type: string}
+      example: req_01
+    CheckoutId:
+      in: path
+      name: checkoutId
+      required: true
+      description: 不存在、不是本人的或格式不符回 404。
+      schema: {$ref: '#/components/schemas/ResourceId'}
+      example: chk_019403f08a1b70007001
+    PaymentId:
+      in: path
+      name: paymentId
+      required: true
+      description: 不存在或格式不符回 404。
+      schema: {$ref: '#/components/schemas/ResourceId'}
+      example: pay_019403f08a1b70009001
+    RefundId:
+      in: path
+      name: refundId
+      required: true
+      description: 不存在或格式不符回 404。
+      schema: {$ref: '#/components/schemas/ResourceId'}
+      example: rfd_019403f08a1b70009001
+    NeedsReview:
+      name: needsReview
+      in: query
+      description: |
+        是否需要人工查看。付款：`reviewReason` 有值為 true。退款：狀態是 `MANUAL_REVIEW`
+        或 `reviewReason` 有值為 true（含成功後出現異常的退款）。false 是相反條件，不帶不篩選。
+      schema: {type: boolean}
+    CheckoutIdFilter:
+      name: checkoutId
+      in: query
+      schema: {$ref: '#/components/schemas/ResourceId'}
+    CreatedFrom:
+      name: createdFrom
+      in: query
+      description: 建立時間下限（含）。晚於 createdTo 回 400。
+      schema: {type: string, format: date-time}
+    CreatedTo:
+      name: createdTo
+      in: query
+      description: 建立時間上限（不含）。
+      schema: {type: string, format: date-time}
+    Size:
+      name: size
+      in: query
+      schema: {type: integer, minimum: 1, maximum: 100, default: 20}
+    Cursor:
+      name: cursor
+      in: query
+      description: 首頁省略。原樣傳回上頁 nextCursor。
+      schema: {type: string}
+
+  headers:
+    NoStore:
+      required: true
+      description: 禁止快取。一定包含 no-store，可以另有其他指令。
+      schema: {type: string}
+      example: no-store
+    CorrelationId:
+      description: 本次請求的追蹤 ID。
+      schema: {type: string, pattern: '^[A-Za-z0-9._-]{1,128}$'}
+    RetryAfter:
+      description: 扣款名額用完時附上，建議等待秒數。
+      schema: {type: integer, minimum: 0}
+
+  examples:
+    PaymentSucceeded:
+      value:
+        paymentId: pay_019403f08a1b70009001
+        checkoutId: chk_019403f08a1b70007001
+        status: SUCCEEDED
+        amountMinor: 128000
+        currency: TWD
+        failureCode: null
+        card: {brand: VISA, last4: '0000'}
+        createdAt: '2026-12-26T13:46:01.120Z'
+        confirmedAt: '2026-12-26T13:46:02.480Z'
+        refundStatus: null
+    PaymentDeclined:
+      value:
+        paymentId: pay_019403f08a1b70009002
+        checkoutId: chk_019403f08a1b70007001
+        status: FAILED
+        amountMinor: 128000
+        currency: TWD
+        failureCode: CARD_DECLINED
+        card: null
+        createdAt: '2026-12-26T13:45:01.120Z'
+        confirmedAt: null
+        refundStatus: null
+    PaymentUnknown:
+      value:
+        paymentId: pay_019403f08a1b70009003
+        checkoutId: chk_019403f08a1b70007001
+        status: UNKNOWN
+        amountMinor: 128000
+        currency: TWD
+        failureCode: null
+        card: null
+        createdAt: '2026-12-26T13:46:01.120Z'
+        confirmedAt: null
+        refundStatus: null
+
+  responses:
+    InvalidRequest:
+      description: |
+        INVALID_REQUEST 輸入不合規則、缺少必要標頭、像卡號的輸入、游標無效。
+        `details.errors` 只寫欄位名稱與原因，不回顯輸入值。
+      headers:
+        Cache-Control: {$ref: '#/components/headers/NoStore'}
+        X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+      content:
+        application/problem+json:
+          schema: {$ref: '#/components/schemas/Problem'}
+          example:
+            type: https://mercato.dev/problems/invalid-request
+            title: Bad Request
+            status: 400
+            detail: 請求內容不合規則。
+            code: INVALID_REQUEST
+            correlationId: req_01
+            details:
+              errors:
+                - {field: paymentMethodToken, code: INVALID_FORMAT, reason: 付款代碼格式不符。}
+    Unauthenticated:
+      description: UNAUTHENTICATED 未登入或 Token 無效；Webhook 驗簽失敗。
+      headers:
+        Cache-Control: {$ref: '#/components/headers/NoStore'}
+        X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+      content:
+        application/problem+json:
+          schema: {$ref: '#/components/schemas/Problem'}
+          example:
+            type: https://mercato.dev/problems/unauthenticated
+            title: Unauthorized
+            status: 401
+            detail: 未通過身分驗證。
+            code: UNAUTHENTICATED
+            correlationId: req_01
+            details: {}
+    Forbidden:
+      description: FORBIDDEN 缺少權限點或用錯 realm。ACCOUNT_NOT_ACTIVE 帳號非 ACTIVE。
+      headers:
+        Cache-Control: {$ref: '#/components/headers/NoStore'}
+        X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+      content:
+        application/problem+json:
+          schema: {$ref: '#/components/schemas/Problem'}
+          example:
+            type: https://mercato.dev/problems/forbidden
+            title: Forbidden
+            status: 403
+            detail: 沒有執行此操作的權限。
+            code: FORBIDDEN
+            correlationId: req_01
+            details: {}
+    NotFound:
+      description: NOT_FOUND 資源不存在或不是本人的；Webhook 的金流商未啟用。
+      headers:
+        Cache-Control: {$ref: '#/components/headers/NoStore'}
+        X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+      content:
+        application/problem+json:
+          schema: {$ref: '#/components/schemas/Problem'}
+          example:
+            type: https://mercato.dev/problems/not-found
+            title: Not Found
+            status: 404
+            detail: 找不到資源。
+            code: NOT_FOUND
+            correlationId: req_01
+            details: {}
+    PaymentConflict:
+      description: |
+        IDEMPOTENCY_KEY_CONFLICT 同鍵不同內容（含換了付款代碼）。
+        PAYMENT_DEADLINE_PASSED 已超過付款期限。CHECKOUT_ALREADY_PAID 已付款，
+        或本地已有成功且未退款的付款。CHECKOUT_CANCELLED 訂單已取消或取消中。
+      headers:
+        Cache-Control: {$ref: '#/components/headers/NoStore'}
+        X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+      content:
+        application/problem+json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/Problem'
+              - properties:
+                  status: {const: 409}
+                oneOf:
+                  - required: [code]
+                    properties:
+                      code: {enum: [IDEMPOTENCY_KEY_CONFLICT, CHECKOUT_ALREADY_PAID, CHECKOUT_CANCELLED]}
+                  - required: [code]
+                    properties:
+                      code: {const: PAYMENT_DEADLINE_PASSED}
+                      details:
+                        type: object
+                        required: [paymentDeadlineAt]
+                        properties:
+                          paymentDeadlineAt: {type: string, format: date-time}
+          examples:
+            IDEMPOTENCY_KEY_CONFLICT:
+              value:
+                type: https://mercato.dev/problems/idempotency-key-conflict
+                title: Conflict
+                status: 409
+                detail: 同一把鍵已用於其他內容。
+                code: IDEMPOTENCY_KEY_CONFLICT
+                correlationId: req_01
+                details: {}
+            PAYMENT_DEADLINE_PASSED:
+              value:
+                type: https://mercato.dev/problems/payment-deadline-passed
+                title: Conflict
+                status: 409
+                detail: 已超過付款期限。
+                code: PAYMENT_DEADLINE_PASSED
+                correlationId: req_01
+                details: {paymentDeadlineAt: '2026-12-26T14:00:12.345Z'}
+            CHECKOUT_ALREADY_PAID:
+              value:
+                type: https://mercato.dev/problems/checkout-already-paid
+                title: Conflict
+                status: 409
+                detail: 這次結帳已付款。
+                code: CHECKOUT_ALREADY_PAID
+                correlationId: req_01
+                details: {}
+            CHECKOUT_CANCELLED:
+              value:
+                type: https://mercato.dev/problems/checkout-cancelled
+                title: Conflict
+                status: 409
+                detail: 訂單已取消。
+                code: CHECKOUT_CANCELLED
+                correlationId: req_01
+                details: {}
+    RefundStatusConflict:
+      description: INVALID_STATUS_TRANSITION 退款不是 MANUAL_REVIEW。
+      headers:
+        Cache-Control: {$ref: '#/components/headers/NoStore'}
+        X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+      content:
+        application/problem+json:
+          schema: {$ref: '#/components/schemas/StatusTransitionProblem'}
+          example:
+            type: https://mercato.dev/problems/invalid-status-transition
+            title: Conflict
+            status: 409
+            detail: 目前狀態不允許此操作。
+            code: INVALID_STATUS_TRANSITION
+            correlationId: req_01
+            details: {currentStatus: PROCESSING, action: RETRY}
+    ManualSettleConflict:
+      description: |
+        INVALID_STATUS_TRANSITION 退款不是 MANUAL_REVIEW。
+        REFUND_HANDLED_BY_PROVIDER 金流商已退款（SUCCEEDED）、處理中（PROCESSING），
+        或剛送出不到 10 分鐘、查詢期間又送出一次（RECENTLY_SENT）。
+      headers:
+        Cache-Control: {$ref: '#/components/headers/NoStore'}
+        X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+      content:
+        application/problem+json:
+          schema:
+            oneOf:
+              - $ref: '#/components/schemas/StatusTransitionProblem'
+              - allOf:
+                  - $ref: '#/components/schemas/Problem'
+                  - properties:
+                      status: {const: 409}
+                      code: {const: REFUND_HANDLED_BY_PROVIDER}
+                      details:
+                        type: object
+                        required: [providerStatus]
+                        properties:
+                          providerStatus: {type: string, enum: [SUCCEEDED, PROCESSING, RECENTLY_SENT]}
+          examples:
+            INVALID_STATUS_TRANSITION:
+              value:
+                type: https://mercato.dev/problems/invalid-status-transition
+                title: Conflict
+                status: 409
+                detail: 目前狀態不允許此操作。
+                code: INVALID_STATUS_TRANSITION
+                correlationId: req_01
+                details: {currentStatus: SUCCEEDED, action: MANUAL_SETTLE}
+            REFUND_HANDLED_BY_PROVIDER:
+              value:
+                type: https://mercato.dev/problems/refund-handled-by-provider
+                title: Conflict
+                status: 409
+                detail: 金流商已在處理這筆退款。
+                code: REFUND_HANDLED_BY_PROVIDER
+                correlationId: req_01
+                details: {providerStatus: RECENTLY_SENT}
+    ReconciliationConflict:
+      description: RECONCILIATION_IN_PROGRESS 同一天正在對帳。
+      headers:
+        Cache-Control: {$ref: '#/components/headers/NoStore'}
+        X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+      content:
+        application/problem+json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/Problem'
+              - properties:
+                  status: {const: 409}
+                  code: {const: RECONCILIATION_IN_PROGRESS}
+                  details:
+                    type: object
+                    required: [runId]
+                    properties:
+                      runId: {$ref: '#/components/schemas/ResourceId'}
+          example:
+            type: https://mercato.dev/problems/reconciliation-in-progress
+            title: Conflict
+            status: 409
+            detail: 這一天的對帳正在執行。
+            code: RECONCILIATION_IN_PROGRESS
+            correlationId: req_01
+            details: {runId: rcr_019403f08a1b70009001}
+    DiscrepancyConflict:
+      description: INVALID_STATUS_TRANSITION 差異已處置。
+      headers:
+        Cache-Control: {$ref: '#/components/headers/NoStore'}
+        X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+      content:
+        application/problem+json:
+          schema: {$ref: '#/components/schemas/StatusTransitionProblem'}
+          example:
+            type: https://mercato.dev/problems/invalid-status-transition
+            title: Conflict
+            status: 409
+            detail: 這筆差異已處置。
+            code: INVALID_STATUS_TRANSITION
+            correlationId: req_01
+            details: {currentStatus: RESOLVED, action: RESOLVE}
+    PayloadTooLarge:
+      description: PAYLOAD_TOO_LARGE 通知主體超過 64 KB。
+      headers:
+        Cache-Control: {$ref: '#/components/headers/NoStore'}
+        X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+      content:
+        application/problem+json:
+          schema: {$ref: '#/components/schemas/Problem'}
+          example:
+            type: https://mercato.dev/problems/payload-too-large
+            title: Content Too Large
+            status: 413
+            detail: 通知主體超過上限。
+            code: PAYLOAD_TOO_LARGE
+            correlationId: req_01
+            details: {}
+    ChargeUnavailable:
+      description: |
+        SERVICE_UNAVAILABLE 金流未啟用、扣款名額用完（附 Retry-After）或資料庫故障。
+        只有前兩種保證沒有新增付款；資料庫故障可能發生在扣款後、記錄結果前。
+        503、500 或斷線都不能當作沒有扣款，一律用同一把鍵重試，不可換新鍵。
+      headers:
+        Cache-Control: {$ref: '#/components/headers/NoStore'}
+        X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+        Retry-After: {$ref: '#/components/headers/RetryAfter'}
+      content:
+        application/problem+json:
+          schema: {$ref: '#/components/schemas/Problem'}
+          example:
+            type: https://mercato.dev/problems/service-unavailable
+            title: Service Unavailable
+            status: 503
+            detail: 暫時無法受理，請稍後重試。
+            code: SERVICE_UNAVAILABLE
+            correlationId: req_01
+            details: {}
+    ServiceUnavailable:
+      description: SERVICE_UNAVAILABLE 金流未啟用、資料庫或授權查詢故障、等鎖逾時。
+      headers:
+        Cache-Control: {$ref: '#/components/headers/NoStore'}
+        X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+      content:
+        application/problem+json:
+          schema: {$ref: '#/components/schemas/Problem'}
+          example:
+            type: https://mercato.dev/problems/service-unavailable
+            title: Service Unavailable
+            status: 503
+            detail: 暫時無法受理，請稍後重試。
+            code: SERVICE_UNAVAILABLE
+            correlationId: req_01
+            details: {}
+    InternalError:
+      description: INTERNAL_ERROR 未預期的錯誤，或提交時斷線。不透露內部細節。
+      headers:
+        Cache-Control: {$ref: '#/components/headers/NoStore'}
+        X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+      content:
+        application/problem+json:
+          schema: {$ref: '#/components/schemas/Problem'}
+          example:
+            type: https://mercato.dev/problems/internal-error
+            title: Internal Server Error
+            status: 500
+            detail: 發生未預期的錯誤。
+            code: INTERNAL_ERROR
+            correlationId: req_01
+            details: {}
+
+  schemas:
+    ResourceId:
+      type: string
+      pattern: '^[A-Za-z0-9_-]{1,64}$'
+    AmountMinor:
+      type: integer
+      format: int64
+      minimum: 0
+      description: 最小單位整數。
+    Currency:
+      type: string
+      pattern: '^[A-Z]{3}$'
+    Card:
+      type: object
+      description: 只有卡別與末四碼，兩者都可能是 null。
+      required: [brand, last4]
+      additionalProperties: false
+      properties:
+        brand:
+          type: [string, 'null']
+          pattern: '^[A-Z_]{1,16}$'
+        last4:
+          type: [string, 'null']
+          pattern: '^[0-9]{4}$'
+    PaymentStatus:
+      type: string
+      enum: [PENDING, UNKNOWN, SUCCEEDED, FAILED]
+    RefundStatus:
+      type: string
+      enum: [PENDING, PROCESSING, SUCCEEDED, MANUAL_REVIEW]
+    PaymentFailureCode:
+      type: string
+      description: |
+        用戶端須容忍未知值。
+
+        * CARD_DECLINED 發卡行拒絕
+        * INSUFFICIENT_FUNDS 餘額或額度不足
+        * CARD_EXPIRED 卡片過期
+        * INVALID_PAYMENT_METHOD 付款代碼無效或已用過
+        * AUTHENTICATION_REQUIRED 需要 3D 驗證，P1 不支援，請換卡
+        * PROVIDER_REJECTED 金流商明確拒絕的其他原因
+        * NOT_PROCESSED 沒有處理到，沒有扣款
+        * DEADLINE_PASSED 送出前已超過期限，沒有扣款
+      examples: [CARD_DECLINED, INSUFFICIENT_FUNDS, CARD_EXPIRED, INVALID_PAYMENT_METHOD,
+        AUTHENTICATION_REQUIRED, PROVIDER_REJECTED, NOT_PROCESSED, DEADLINE_PASSED]
+    PaymentRequest:
+      type: object
+      description: 多餘的欄位回 400，避免卡號或 CVC 被當成其他欄位送來。
+      required: [paymentMethodToken]
+      additionalProperties: false
+      properties:
+        paymentMethodToken:
+          type: string
+          writeOnly: true
+          description: |
+            金流商在瀏覽器端代換的代碼。去掉空白與連字號後是 13 至 19 位數字（像卡號）回 400。
+          pattern: '^[A-Za-z0-9_-]{1,255}$'
+          not: {pattern: '^-*([0-9]-*){13,19}$'}
+    Payment:
+      type: object
+      description: 買家看到的付款。
+      required:
+        - paymentId
+        - checkoutId
+        - status
+        - amountMinor
+        - currency
+        - failureCode
+        - card
+        - createdAt
+        - confirmedAt
+        - refundStatus
+      properties:
+        paymentId: {$ref: '#/components/schemas/ResourceId'}
+        checkoutId: {$ref: '#/components/schemas/ResourceId'}
+        status: {$ref: '#/components/schemas/PaymentStatus'}
+        amountMinor: {$ref: '#/components/schemas/AmountMinor'}
+        currency: {$ref: '#/components/schemas/Currency'}
+        failureCode:
+          description: 只有 FAILED 有值。
+          oneOf:
+            - $ref: '#/components/schemas/PaymentFailureCode'
+            - type: 'null'
+        card:
+          oneOf:
+            - $ref: '#/components/schemas/Card'
+            - type: 'null'
+        createdAt: {type: string, format: date-time}
+        confirmedAt:
+          type: [string, 'null']
+          format: date-time
+          description: 我方第一次確認成功的時間，只有 SUCCEEDED 有值。
+        refundStatus:
+          type: [string, 'null']
+          enum: [PROCESSING, COMPLETED, null]
+          description: 沒有退款為 null。人工處理中的退款對買家仍是 PROCESSING。
+    AdminPayment:
+      type: object
+      required:
+        - paymentId
+        - checkoutId
+        - buyerId
+        - provider
+        - status
+        - amountMinor
+        - currency
+        - failureCode
+        - reviewReason
+        - providerTransactionId
+        - card
+        - createdAt
+        - confirmedAt
+        - refundId
+        - refundStatus
+      properties:
+        paymentId: {$ref: '#/components/schemas/ResourceId'}
+        checkoutId: {$ref: '#/components/schemas/ResourceId'}
+        buyerId: {type: string}
+        provider: {type: string}
+        status: {$ref: '#/components/schemas/PaymentStatus'}
+        amountMinor: {$ref: '#/components/schemas/AmountMinor'}
+        currency: {$ref: '#/components/schemas/Currency'}
+        failureCode:
+          oneOf:
+            - $ref: '#/components/schemas/PaymentFailureCode'
+            - type: 'null'
+        reviewReason:
+          type: [string, 'null']
+          description: |
+            QUERY_WINDOW_EXCEEDED、SUCCESS_AFTER_FAILED、AMOUNT_MISMATCH、TRANSACTION_CONFLICT。
+            用戶端須容忍未知值。
+        providerTransactionId: {type: [string, 'null']}
+        card:
+          oneOf:
+            - $ref: '#/components/schemas/Card'
+            - type: 'null'
+        createdAt: {type: string, format: date-time}
+        confirmedAt: {type: [string, 'null'], format: date-time}
+        refundId:
+          oneOf:
+            - $ref: '#/components/schemas/ResourceId'
+            - type: 'null'
+        refundStatus:
+          oneOf:
+            - $ref: '#/components/schemas/RefundStatus'
+            - type: 'null'
+    AdminRefund:
+      type: object
+      required:
+        - refundId
+        - paymentId
+        - checkoutId
+        - orderId
+        - buyerId
+        - provider
+        - amountMinor
+        - currency
+        - reasonCode
+        - status
+        - attemptCount
+        - autoRetry
+        - lastAttemptAt
+        - nextAttemptAt
+        - providerAcceptedAt
+        - failureCode
+        - reviewReason
+        - settlementMethod
+        - providerRefundId
+        - externalReferenceNo
+        - manualReason
+        - settledBy
+        - card
+        - createdAt
+        - completedAt
+      properties:
+        refundId: {$ref: '#/components/schemas/ResourceId'}
+        paymentId: {$ref: '#/components/schemas/ResourceId'}
+        checkoutId: {$ref: '#/components/schemas/ResourceId'}
+        orderId: {$ref: '#/components/schemas/ResourceId'}
+        buyerId: {type: string}
+        provider: {type: string}
+        amountMinor: {$ref: '#/components/schemas/AmountMinor'}
+        currency: {$ref: '#/components/schemas/Currency'}
+        reasonCode:
+          type: string
+          description: |
+            ORDER_CANCELLED、DUPLICATE_PAYMENT、LATE_PAYMENT、OUT_OF_STOCK、STOCK_NOT_RECOVERABLE。
+            用戶端須容忍未知值。
+        status: {$ref: '#/components/schemas/RefundStatus'}
+        attemptCount: {type: integer, minimum: 0}
+        autoRetry: {type: boolean}
+        lastAttemptAt: {type: [string, 'null'], format: date-time}
+        nextAttemptAt: {type: [string, 'null'], format: date-time, description: 下次執行或租約到期時間。}
+        providerAcceptedAt: {type: [string, 'null'], format: date-time, description: 金流商受理且處理中的起始時間。}
+        failureCode:
+          type: [string, 'null']
+          description: |
+            最近一次失敗代碼，例如 PENDING_TIMEOUT、AMOUNT_MISMATCH。用戶端須容忍未知值。
+        reviewReason:
+          type: [string, 'null']
+          description: |
+            PROVIDER_SUCCESS_AFTER_MANUAL、FAILED_AFTER_SUCCESS。用戶端須容忍未知值。
+        settlementMethod:
+          type: [string, 'null']
+          enum: [PROVIDER, MANUAL, null]
+        providerRefundId: {type: [string, 'null']}
+        externalReferenceNo: {type: [string, 'null'], maxLength: 128}
+        manualReason: {type: [string, 'null'], maxLength: 500}
+        settledBy: {type: [string, 'null']}
+        card:
+          oneOf:
+            - $ref: '#/components/schemas/Card'
+            - type: 'null'
+        createdAt: {type: string, format: date-time}
+        completedAt: {type: [string, 'null'], format: date-time}
+    ManualSettleResult:
+      allOf:
+        - $ref: '#/components/schemas/AdminRefund'
+        - type: object
+          required: [providerCheck]
+          properties:
+            providerCheck:
+              type: string
+              enum: [NOT_FOUND, FAILED, AMOUNT_MISMATCH, UNAVAILABLE]
+              description: |
+                結案前查詢金流商的結果，UNAVAILABLE 代表查詢失敗。只在結案回應出現，
+                不存進退款，查詢退款時沒有。
+    ManualSettleRequest:
+      type: object
+      required: [externalReferenceNo, reason]
+      properties:
+        externalReferenceNo:
+          type: string
+          minLength: 3
+          description: 去除前後空白後 3 至 128 個 Unicode 字元，不含控制字元。
+        reason:
+          type: string
+          minLength: 5
+          description: 去除前後空白後 5 至 500 個 Unicode 字元，不含控制字元。
+    ResolveRequest:
+      type: object
+      required: [resolutionNote]
+      properties:
+        resolutionNote:
+          type: string
+          minLength: 5
+          description: 去除前後空白後 5 至 500 個 Unicode 字元，不含控制字元。
+    WebhookNotification:
+      description: |
+        金流商的通知，簽章涵蓋整個原始主體。P0 為 Mock PSP 的格式，允許其他欄位。
+        簽章正確但不是合法 JSON，或缺少該類型的必填欄位，回 400、不落庫。
+
+        | type | 必填（eventId、type 之外） |
+        | ----- | ----- |
+        | payment.succeeded | paymentId、transactionId、amountMinor、currency、processedAt |
+        | payment.failed | paymentId、failureCode |
+        | refund.succeeded | refundId、transactionId、amountMinor、currency、processedAt |
+        | refund.failed | refundId、failureCode |
+
+        失敗類型的 transactionId、amountMinor、currency、processedAt 選填，有帶金額就核對。
+        amountMinor 與 currency 必須同時出現或同時省略。
+        其他類型只要有 eventId 與 type 就回 200，不處理。
+      oneOf:
+        - $ref: '#/components/schemas/PaymentSucceededNotification'
+        - $ref: '#/components/schemas/PaymentFailedNotification'
+        - $ref: '#/components/schemas/RefundSucceededNotification'
+        - $ref: '#/components/schemas/RefundFailedNotification'
+        - $ref: '#/components/schemas/UnsupportedNotification'
+    WebhookEventId:
+      type: string
+      minLength: 1
+      maxLength: 255
+    PaymentSucceededNotification:
+      type: object
+      required: [eventId, type, paymentId, transactionId, amountMinor, currency, processedAt]
+      properties:
+        eventId: {$ref: '#/components/schemas/WebhookEventId'}
+        type: {type: string, const: payment.succeeded}
+        paymentId: {$ref: '#/components/schemas/ResourceId', description: 我方付款編號。}
+        transactionId: {type: string, minLength: 1, maxLength: 255, description: 金流商交易編號。}
+        amountMinor: {$ref: '#/components/schemas/AmountMinor'}
+        currency: {$ref: '#/components/schemas/Currency'}
+        processedAt: {type: string, format: date-time, description: 金流商的處理時間。}
+    PaymentFailedNotification:
+      type: object
+      required: [eventId, type, paymentId, failureCode]
+      dependentRequired:
+        amountMinor: [currency]
+        currency: [amountMinor]
+      properties:
+        eventId: {$ref: '#/components/schemas/WebhookEventId'}
+        type: {type: string, const: payment.failed}
+        paymentId: {$ref: '#/components/schemas/ResourceId', description: 我方付款編號。}
+        transactionId: {type: string, minLength: 1, maxLength: 255, description: 金流商交易編號。}
+        amountMinor: {$ref: '#/components/schemas/AmountMinor'}
+        currency: {$ref: '#/components/schemas/Currency'}
+        processedAt: {type: string, format: date-time, description: 金流商的處理時間。}
+        failureCode: {type: string, minLength: 1, description: 失敗代碼，開放字串。}
+    RefundSucceededNotification:
+      type: object
+      required: [eventId, type, refundId, transactionId, amountMinor, currency, processedAt]
+      properties:
+        eventId: {$ref: '#/components/schemas/WebhookEventId'}
+        type: {type: string, const: refund.succeeded}
+        refundId: {$ref: '#/components/schemas/ResourceId', description: 我方退款編號。}
+        transactionId: {type: string, minLength: 1, maxLength: 255, description: 退款交易編號。}
+        amountMinor: {$ref: '#/components/schemas/AmountMinor'}
+        currency: {$ref: '#/components/schemas/Currency'}
+        processedAt: {type: string, format: date-time, description: 金流商的處理時間。}
+    RefundFailedNotification:
+      type: object
+      required: [eventId, type, refundId, failureCode]
+      dependentRequired:
+        amountMinor: [currency]
+        currency: [amountMinor]
+      properties:
+        eventId: {$ref: '#/components/schemas/WebhookEventId'}
+        type: {type: string, const: refund.failed}
+        refundId: {$ref: '#/components/schemas/ResourceId', description: 我方退款編號。}
+        transactionId: {type: string, minLength: 1, maxLength: 255, description: 退款交易編號。}
+        amountMinor: {$ref: '#/components/schemas/AmountMinor'}
+        currency: {$ref: '#/components/schemas/Currency'}
+        processedAt: {type: string, format: date-time, description: 金流商的處理時間。}
+        failureCode: {type: string, minLength: 1, description: 失敗代碼，開放字串。}
+    UnsupportedNotification:
+      type: object
+      description: 不支援的類型，回 200、不處理。
+      required: [eventId, type]
+      properties:
+        eventId: {$ref: '#/components/schemas/WebhookEventId'}
+        type:
+          type: string
+          not: {enum: [payment.succeeded, payment.failed, refund.succeeded, refund.failed]}
+    ReconciliationRun:
+      type: object
+      required: [runId, targetDate, runType, status, reportId, failureCode, startedAt, finishedAt]
+      properties:
+        runId: {$ref: '#/components/schemas/ResourceId'}
+        targetDate: {type: string, format: date}
+        runType: {type: string, enum: [SCHEDULED, MANUAL]}
+        status: {type: string, enum: [RUNNING, COMPLETED, FAILED]}
+        reportId:
+          description: 只有 COMPLETED 有值。
+          oneOf:
+            - $ref: '#/components/schemas/ResourceId'
+            - type: 'null'
+        failureCode:
+          type: [string, 'null']
+          description: 只有 FAILED 有值，例如 TOO_MANY_DISCREPANCIES。用戶端須容忍未知值。
+        startedAt: {type: string, format: date-time}
+        finishedAt: {type: [string, 'null'], format: date-time}
+    ReconciliationReport:
+      type: object
+      description: 筆數與總額只計成功的紀錄。
+      required:
+        - reportId
+        - runId
+        - provider
+        - targetDate
+        - reportVersion
+        - runType
+        - currency
+        - localPaymentCount
+        - localPaymentAmountMinor
+        - localRefundCount
+        - localRefundAmountMinor
+        - providerPaymentCount
+        - providerPaymentAmountMinor
+        - providerRefundCount
+        - providerRefundAmountMinor
+        - matchedCount
+        - discrepancyCount
+        - executedAt
+      properties:
+        reportId: {$ref: '#/components/schemas/ResourceId'}
+        runId: {$ref: '#/components/schemas/ResourceId'}
+        provider: {type: string}
+        targetDate: {type: string, format: date}
+        reportVersion: {type: integer, minimum: 1}
+        runType: {type: string, enum: [SCHEDULED, MANUAL]}
+        currency: {$ref: '#/components/schemas/Currency'}
+        localPaymentCount: {type: integer, minimum: 0}
+        localPaymentAmountMinor: {$ref: '#/components/schemas/AmountMinor'}
+        localRefundCount: {type: integer, minimum: 0}
+        localRefundAmountMinor: {$ref: '#/components/schemas/AmountMinor'}
+        providerPaymentCount: {type: integer, minimum: 0}
+        providerPaymentAmountMinor: {$ref: '#/components/schemas/AmountMinor'}
+        providerRefundCount: {type: integer, minimum: 0}
+        providerRefundAmountMinor: {$ref: '#/components/schemas/AmountMinor'}
+        matchedCount: {type: integer, minimum: 0}
+        discrepancyCount: {type: integer, minimum: 0, maximum: 10000}
+        executedAt: {type: string, format: date-time}
+    DiscrepancyType:
+      type: string
+      enum: [MISSING_LOCAL, MISSING_PSP, AMOUNT_MISMATCH, STATUS_MISMATCH]
+    Discrepancy:
+      type: object
+      required: [discrepancyId, reportId, targetDate, type, recordKind, local, provider, resolved, resolution]
+      properties:
+        discrepancyId: {$ref: '#/components/schemas/ResourceId'}
+        reportId: {$ref: '#/components/schemas/ResourceId'}
+        targetDate: {type: string, format: date}
+        type: {$ref: '#/components/schemas/DiscrepancyType'}
+        recordKind: {type: string, enum: [PAYMENT, REFUND]}
+        local:
+          description: 我方快照。MISSING_LOCAL 為 null。
+          oneOf:
+            - $ref: '#/components/schemas/LocalSnapshot'
+            - type: 'null'
+        provider:
+          description: 金流商快照。MISSING_PSP 為 null。
+          oneOf:
+            - $ref: '#/components/schemas/ProviderSnapshot'
+            - type: 'null'
+        resolved: {type: boolean}
+        resolution:
+          oneOf:
+            - $ref: '#/components/schemas/Resolution'
+            - type: 'null'
+    LocalSnapshot:
+      type: object
+      required: [id, amountMinor, currency, status, processedAt]
+      properties:
+        id: {$ref: '#/components/schemas/ResourceId'}
+        amountMinor: {$ref: '#/components/schemas/AmountMinor'}
+        currency: {$ref: '#/components/schemas/Currency'}
+        status: {type: string}
+        processedAt: {type: [string, 'null'], format: date-time}
+    ProviderSnapshot:
+      type: object
+      required: [reference, transactionId, amountMinor, currency, status, processedAt]
+      properties:
+        reference: {type: [string, 'null'], description: 金流商回報的我方編號，我方不一定有這筆。}
+        transactionId: {type: string}
+        amountMinor: {$ref: '#/components/schemas/AmountMinor'}
+        currency: {$ref: '#/components/schemas/Currency'}
+        status: {type: string, enum: [SUCCEEDED, FAILED]}
+        processedAt: {type: string, format: date-time}
+    Resolution:
+      type: object
+      required: [resolutionNote, resolvedBy, resolvedAt]
+      properties:
+        resolutionNote: {type: string, maxLength: 500}
+        resolvedBy: {type: string}
+        resolvedAt: {type: string, format: date-time}
+    Page:
+      type: object
+      required: [items, nextCursor, hasMore]
+      properties:
+        items: {type: array}
+        nextCursor:
+          type: [string, 'null']
+          description: 有下一頁時傳回游標，末頁為 null。
+        hasMore: {type: boolean}
+    StatusTransitionProblem:
+      allOf:
+        - $ref: '#/components/schemas/Problem'
+        - properties:
+            status: {const: 409}
+            code: {const: INVALID_STATUS_TRANSITION}
+            details:
+              type: object
+              required: [currentStatus, action]
+              properties:
+                currentStatus: {type: string}
+                action: {type: string}
+    Problem:
+      type: object
+      description: RFC 9457，依 code 判斷錯誤，無補充資料時 details 為空物件。
+      required: [type, title, status, detail, code, correlationId, details]
+      properties:
+        type: {type: string, format: uri}
+        title: {type: string}
+        status: {type: integer, minimum: 400, maximum: 599}
+        detail: {type: string}
+        instance: {type: string, format: uri-reference}
+        code: {type: string, description: 用戶端須容忍未知錯誤碼。}
+        correlationId: {type: string, maxLength: 128}
+        details:
+          type: object
+          additionalProperties: true
+          properties:
+            errors:
+              type: array
+              description: 400 時可附欄位錯誤，無法確定欄位時省略。
+              items: {$ref: '#/components/schemas/FieldError'}
+    FieldError:
+      type: object
+      required: [field, code, reason]
+      properties:
+        field: {type: string, description: 欄位、查詢參數或標頭名稱。}
+        code:
+          type: string
+          description: 用戶端須容忍未知值。
+          examples: [REQUIRED, TOO_SHORT, TOO_LONG, INVALID_FORMAT, INVALID_VALUE]
+        reason: {type: string, description: 除錯說明，不含使用者輸入的內容。}

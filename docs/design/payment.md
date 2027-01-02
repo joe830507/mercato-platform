@@ -810,7 +810,7 @@ sequenceDiagram
 * **金額、幣別、期限一律取自 `ordering` 並存成快照**，之後不再重新查詢。
 * **本地已有成功付款的檢查**只是提早拒絕：付款成功事件還沒被 `ordering` 處理時，它仍會回 `PAYABLE`。已建立退款的付款不算，因為它沒有讓訂單成立。
 * **處理中的付款不擋第二筆**。兩筆都成功時，由 `ordering` 裁決並退掉多的那筆。前端用提示避免重複付款。
-* **名額在交易一之前取得**，所以回 `503` 時一定沒有新增付款，可以用同一把鍵重試。
+* **名額在交易一之前取得**，所以金流未啟用或名額用完回 `503` 時一定沒有新增付款。其他 `503`（如資料庫故障）可能發生在扣款之後；不論哪一種，都用同一把鍵重試。
 
 ### 4.2 為什麼同一把鍵只會扣一次
 
@@ -949,6 +949,15 @@ sequenceDiagram
 * 新增通知紀錄是交易的第一步，同一通知同時到達時，後到的會等前一個提交，再看到已存在。
 * `outcome` 先寫 `RECEIVED`，同一交易內改成結果。提交後不應看到 `RECEIVED`。
 * **不存原文**，只存 [2.1](#21-er-圖) 的欄位與主體雜湊。日後要查原文，到金流商後台看。
+* 支援的類型與必填欄位如下（另都要有 `eventId`、`type`）。缺必填欄位回 `400`、不落庫；`200` 沒有回應主體；其他類型只要有 `eventId` 與 `type` 就回 `200`、不處理。`amountMinor` 與 `currency` 同時出現或同時省略。
+
+| `type` | 必填 | 選填（有帶金額就核對） |
+| ----- | ----- | ----- |
+| `payment.succeeded` | `paymentId`、`transactionId`、`amountMinor`、`currency`、`processedAt` | – |
+| `payment.failed` | `paymentId`、`failureCode`（開放字串） | `transactionId`、`amountMinor`、`currency`、`processedAt` |
+| `refund.succeeded` | `refundId`、`transactionId`（退款交易編號）、`amountMinor`、`currency`、`processedAt` | – |
+| `refund.failed` | `refundId`、`failureCode` | 同 `payment.failed` |
+
 * 退款失敗的通知不改狀態，執行緒下次會自己查。唯一例外是退款早已成功，這時標記 `FAILED_AFTER_SUCCESS`，見 [3.2](#32-退款)。
 
 ### 5.5 簽章規格
@@ -1116,7 +1125,7 @@ sequenceDiagram
 
 * **剛送出不到 10 分鐘也拒絕**：上一次退款可能逾時、還在路上，這時查詢會回「查無」，立刻線下退款就可能退兩次。理由同 [5.3](#53-查無此交易)。
 * **鎖列後要再確認 `last_attempt_at` 沒有改變**：查詢金流商最多 10 秒，這段時間沒有鎖。另一位員工可能剛好按了重試，退款送出後逾時，又回到 `MANUAL_REVIEW`。狀態看起來沒變，但有一筆退款還在路上，手上的查詢結果已經過時。這時一律拒絕，退款不變、不發事件，照一般拒絕寫 `DENIED` 審計。員工再按一次就會重新查詢。
-* 查詢結果寫入審計的 `providerCheck`：`NOT_FOUND`、`FAILED`、`AMOUNT_MISMATCH`，查詢失敗是 `UNAVAILABLE`。
+* 查詢結果寫入審計的 `providerCheck`：`NOT_FOUND`、`FAILED`、`AMOUNT_MISMATCH`，查詢失敗是 `UNAVAILABLE`。`200` 回應也帶同一個 `providerCheck`；它不存進退款，查詢退款時沒有。
 * `409` 的 `details.providerStatus` 是 `SUCCEEDED`、`PROCESSING` 或 `RECENTLY_SENT`，畫面可據此說明。
 * 結案也會發 `refund_completed`，訂單才能離開 `CANCELLING`。
 
@@ -1210,7 +1219,7 @@ sequenceDiagram
 
 ### 7.4 差異處置
 
-* 後台待辦**預設只看每個日期最新的一份報告**，避免重跑後同一筆差異出現兩次。舊報告仍可指定查看。
+* 後台待辦**預設只看每個日期最新的一份報告**，避免重跑後同一筆差異出現兩次。舊報告仍可指定查看；指定 `reportId` 時，沒帶 `resolved` 回全部。
 * 處置新增一列 `reconciliation_resolutions`，同交易寫審計。備註 5 至 500 個 Unicode 字元，不含控制字元。已處置過回 `409 INVALID_STATUS_TRANSITION`。
 * 重跑後還存在的差異會出現在新報告，要重新處置。它代表問題仍在。
 * **不提供改帳、補扣、補退。** 修正走退款的重試或人工結案，或在金流商後台處理。
@@ -1494,10 +1503,12 @@ OpenAPI 由後端下一步產出到 `docs/api/payment-openapi.yaml`，以下是�
 | `POST /api/v1/admin/reconciliations/runs` | `payment:reconciliation:run` | `targetDate` | 202 |
 | `GET /api/v1/admin/reconciliations/runs/{runId}` | `payment:reconciliation:read` | 執行進度與報告編號 | 200 |
 | `GET /api/v1/admin/reconciliations/reports`、`/{reportId}` | `payment:reconciliation:read` | 篩選日期範圍 | 200 |
-| `GET /api/v1/admin/reconciliations/discrepancies` | `payment:reconciliation:read` | 篩選 `reportId`、`targetDate`、`type`、`resolved`；預設只看各日期最新報告、未處置 | 200 |
+| `GET /api/v1/admin/reconciliations/discrepancies` | `payment:reconciliation:read` | 篩選 `reportId`、`targetDate`、`type`、`resolved`；沒帶 `reportId` 時只看各日期最新報告、預設未處置；帶 `reportId` 時預設回全部 | 200 |
 | `POST /api/v1/admin/reconciliations/discrepancies/{discrepancyId}/resolve` | `payment:reconciliation:resolve` | `resolutionNote` | 200 |
 
 * 後台清單沿用 `catalog` 的作法：`size` 1 至 100、預設 20，以時間與編號由新到舊，游標含檢查碼並綁定篩選條件。
+* `needsReview=true`：付款是 `review_reason` 有值；退款是 `MANUAL_REVIEW` 或 `review_reason` 有值。`false` 是相反條件，不帶不篩選。
+* `createdFrom` 含、`createdTo` 不含；`targetDateFrom`、`targetDateTo` 都含。起始晚於結束回 `400`。
 * **後台寫入不需要 `Idempotency-Key`**：每個動作都指定了前置狀態，重複執行只會得到 `409`。
 * 買家依結帳查詢時，本地沒有付款就再問 `findCheckoutForPayment`：是本人的回空清單，否則 `404`。
 

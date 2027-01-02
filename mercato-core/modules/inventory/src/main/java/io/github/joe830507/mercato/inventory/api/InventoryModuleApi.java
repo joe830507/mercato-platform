@@ -62,6 +62,12 @@ public interface InventoryModuleApi {
     Optional<StockLevel> findStock(String skuId);
 
     /**
+     * Stock levels in SKU ID order. SKUs without stock records are omitted and count as zero.
+     * Takes no locks, so the answer is for display only. Only {@code reserve} can decide a sale.
+     */
+    List<StockLevel> findStocks(Collection<String> skuIds);
+
+    /**
      * Returns those of {@code skuIds} that have available stock; unknown SKUs have none. Takes no locks, so the
      * answer is for display only. Never decide a sale on it; only {@code reserve} can do that.
      */

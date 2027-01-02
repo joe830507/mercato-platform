@@ -162,7 +162,7 @@ abstract class InventoryTestBase {
     }
 
     void assertStock(String skuId, int available, int reserved) {
-        assertThat(inventory.findStock(skuId)).contains(new StockLevel(skuId, SELLER, available, reserved));
+        assertThat(inventory.findStock(skuId)).contains(new StockLevel(skuId, SELLER, available, reserved, NOW));
     }
 
     static void assertApplied(CommandResult result) {
