@@ -43,6 +43,13 @@ spring:
 mercato:
   flyway:
     enabled: true
+  # Shared by cart, checkout and inventory (docs/design/ordering.md, section 11). Inventory still reads its own
+  # max-quantity-per-line until checkout is built, so keep max-qty-per-sku at or below it
+  purchase-limits:
+    # Most SKUs in one cart, 1 to 100
+    max-distinct-skus: 50
+    # Most pieces of one SKU, 1 to 999
+    max-qty-per-sku: 99
   inventory:
     # Most pieces of one SKU that a checkout may reserve
     max-quantity-per-line: 99

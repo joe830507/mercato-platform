@@ -17,11 +17,69 @@
     <dependencies>
         <dependency>
             <groupId>io.github.joe830507.mercato</groupId>
+            <artifactId>mercato-iam</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>io.github.joe830507.mercato</groupId>
+            <artifactId>mercato-catalog</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>io.github.joe830507.mercato</groupId>
             <artifactId>mercato-event-envelope</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>io.github.joe830507.mercato</groupId>
+            <artifactId>mercato-inventory</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>io.github.joe830507.mercato</groupId>
+            <artifactId>mercato-observability-starter</artifactId>
         </dependency>
         <dependency>
             <groupId>org.springframework.modulith</groupId>
             <artifactId>spring-modulith-api</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-jdbc</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-jooq</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-webmvc</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>tools.jackson.core</groupId>
+            <artifactId>jackson-databind</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>io.micrometer</groupId>
+            <artifactId>micrometer-core</artifactId>
+        </dependency>
+
+        <!-- Test -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-test</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>io.github.joe830507.mercato</groupId>
+            <artifactId>mercato-test-support</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.flywaydb</groupId>
+            <artifactId>flyway-database-postgresql</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.postgresql</groupId>
+            <artifactId>postgresql</artifactId>
+            <scope>test</scope>
         </dependency>
     </dependencies>
 </project>

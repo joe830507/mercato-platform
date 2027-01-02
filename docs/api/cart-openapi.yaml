@@ -32,7 +32,7 @@ paths:
         未建車與已清空都回 200 空車。
       security: [{buyerBearer: []}]
       x-required-permissions: ['cart:own:manage']
-      x-implementation-status: planned
+      x-implementation-status: existing
       responses:
         '200':
           description: 完整購物車。
@@ -59,7 +59,7 @@ paths:
         冪等。未建車、已空或重複清空均回 204。即使超限也可清空。
       security: [{buyerBearer: []}]
       x-required-permissions: ['cart:own:manage']
-      x-implementation-status: planned
+      x-implementation-status: existing
       responses:
         '204': {$ref: '#/components/responses/NoContent'}
         '401': {$ref: '#/components/responses/Unauthenticated'}
@@ -84,7 +84,7 @@ paths:
         種類達限或超限仍可累加已有品項至件數上限。
       security: [{buyerBearer: []}]
       x-required-permissions: ['cart:own:manage']
-      x-implementation-status: planned
+      x-implementation-status: existing
       requestBody:
         required: true
         content:
@@ -129,7 +129,7 @@ paths:
         因數量超過上限回的 400，details.errors 固定一筆 quantity、LIMIT_EXCEEDED。
       security: [{buyerBearer: []}]
       x-required-permissions: ['cart:own:manage']
-      x-implementation-status: planned
+      x-implementation-status: existing
       requestBody:
         required: true
         content:
@@ -166,7 +166,7 @@ paths:
         skuId 格式錯誤回 400。刪除冪等，未建車、品項不存在或重複移除均回 204。超限仍可移除。
       security: [{buyerBearer: []}]
       x-required-permissions: ['cart:own:manage']
-      x-implementation-status: planned
+      x-implementation-status: existing
       responses:
         '204': {$ref: '#/components/responses/NoContent'}
         '400': {$ref: '#/components/responses/InvalidRequest'}
