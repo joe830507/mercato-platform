@@ -126,7 +126,8 @@ class InventoryModuleWiringTest {
         });
 
         assertThat(inventory.findStock("sku_1"))
-                .contains(new StockLevel("sku_1", "sel_self_operated", 0, 1));
+                .get().extracting(StockLevel::skuId, StockLevel::sellerId, StockLevel::availableQty, StockLevel::reservedQty)
+                .containsExactly("sku_1", "sel_self_operated", 0, 1);
     }
 
     /** An alert on the metric needs it to exist before the first rejection. */
@@ -156,6 +157,7 @@ class InventoryModuleWiringTest {
 
         assertThat(inventory.findReservationStatus("chk_startup")).contains(ReservationStatus.COMMITTED);
         assertThat(inventory.findStock("sku_startup"))
-                .contains(new StockLevel("sku_startup", "sel_self_operated", 0, 0));
+                .get().extracting(StockLevel::skuId, StockLevel::sellerId, StockLevel::availableQty, StockLevel::reservedQty)
+                .containsExactly("sku_startup", "sel_self_operated", 0, 0);
     }
 }
