@@ -19,6 +19,7 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -81,6 +82,7 @@ class CartDeductionIntegrationTest extends CartIntegrationTestBase {
 
         OutboxEvent event = deliver(order(buyer.id(),
                 item("sku_part", 2), item("sku_all", 2), item("sku_less", 3), item("sku_absent", 1)));
+        ContractSchemas.ORDER_CREATED.assertValid(event.payload());
         publisher.publish(event);
 
         assertThat(status(event)).isEqualTo("PUBLISHED");
@@ -230,8 +232,13 @@ class CartDeductionIntegrationTest extends CartIntegrationTestBase {
     @Test
     void anUnknownSchemaVersionOrAnOverlongCustomerFailsAtOnce() {
         double invalid = failures("invalid_event");
-        assertInvalid(deliver(event(CREATED, 2, data("buyer", item("sku_kept", 1)))), invalid);
-        assertInvalid(deliver(order("b".repeat(129), item("sku_kept", 1))), invalid + 1);
+        var unknownVersion = event(CREATED, 2, data("buyer", item("sku_kept", 1)));
+        var overlongCustomer = event(CREATED, 1, data("b".repeat(129), item("sku_kept", 1)));
+        assertThat(ContractSchemas.ORDER_CREATED.errors(json.writeValueAsString(unknownVersion))).isNotEmpty();
+        assertThat(ContractSchemas.ORDER_CREATED.errors(json.writeValueAsString(overlongCustomer))).isNotEmpty();
+
+        assertInvalid(deliver(unknownVersion), invalid);
+        assertInvalid(deliver(overlongCustomer), invalid + 1);
     }
 
     private void assertInvalid(OutboxEvent event, double before) {
@@ -266,17 +273,28 @@ class CartDeductionIntegrationTest extends CartIntegrationTestBase {
     }
 
     @SafeVarargs
-    private static Map<String, Object> data(String customerId, Map<String, Object>... items) {
-        return Map.of("customerId", customerId, "items", List.of(items));
+    private Map<String, Object> data(String customerId, Map<String, Object>... items) {
+        long total = Stream.of(items).mapToLong(item -> 100L * (int) item.get("quantity")).sum();
+        return Map.of(
+                "orderId", id("ord").substring(0, 40),
+                "orderNo", "ORD-20261226-7K3M9Q",
+                "customerId", customerId,
+                "currency", "TWD",
+                "totalAmountMinor", total,
+                "items", List.of(items),
+                "expiresAt", clock.instant().plus(Duration.ofMinutes(15)).toString());
     }
 
+    /** A {@code mercato.order.created} that Ordering may publish: it is checked against the contract. */
     @SafeVarargs
     private EventEnvelope<Map<?, ?>> order(String customerId, Map<String, Object>... items) {
-        return event(CREATED, 1, data(customerId, items));
+        EventEnvelope<Map<?, ?>> envelope = event(CREATED, 1, data(customerId, items));
+        ContractSchemas.ORDER_CREATED.assertValid(json.writeValueAsString(envelope));
+        return envelope;
     }
 
     private EventEnvelope<Map<?, ?>> event(String type, int version, Map<?, ?> data) {
-        String order = id("ord").substring(0, 40);
+        String order = data.get("orderId") instanceof String orderId ? orderId : id("ord").substring(0, 40);
         String checkout = id("chk").substring(0, 40);
         return EventEnvelope.<Map<?, ?>>builder()
                 .eventId(new UuidV7Generator(clock).generate())
@@ -287,7 +305,7 @@ class CartDeductionIntegrationTest extends CartIntegrationTestBase {
                 .aggregateType("order")
                 .aggregateId(order)
                 .checkoutId(checkout)
-                .idempotencyKey(order + ":v1:" + type)
+                .idempotencyKey(order + ":v1:" + (CREATED.equals(type) ? "created" : type))
                 .correlationId(id("req").substring(0, 40))
                 .data(data)
                 .build();

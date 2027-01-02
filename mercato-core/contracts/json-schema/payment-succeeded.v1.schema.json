@@ -1,0 +1,161 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://mercato.dev/schemas/payment-succeeded.v1.schema.json",
+  "title": "mercato.payment.succeeded v1",
+  "description": "付款成功事件（ordering.md 7.4、payment.md 12.1）。topic mercato.payment.events.v1。與付款狀態同一交易，每筆付款一次。firstConfirmedAt 寫入後不變。idempotencyKey 是 {paymentId}:succeeded。信封見 mercato.md 第七節。partitionKey 與 checkoutId 必須相同（Schema 無法表達）。多出的欄位忽略。",
+  "type": "object",
+  "required": [
+    "specversion",
+    "eventId",
+    "eventType",
+    "schemaVersion",
+    "source",
+    "occurredAt",
+    "aggregateType",
+    "aggregateId",
+    "aggregateVersion",
+    "partitionKey",
+    "checkoutId",
+    "idempotencyKey",
+    "correlationId",
+    "datacontenttype",
+    "data"
+  ],
+  "properties": {
+    "specversion": {
+      "const": "1.0"
+    },
+    "eventId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "eventType": {
+      "const": "mercato.payment.succeeded"
+    },
+    "schemaVersion": {
+      "const": 1
+    },
+    "source": {
+      "const": "mercato/payment"
+    },
+    "occurredAt": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "Z$"
+    },
+    "aggregateType": {
+      "const": "payment"
+    },
+    "aggregateId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "aggregateVersion": {
+      "const": 1
+    },
+    "partitionKey": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "checkoutId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "sellerId": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "idempotencyKey": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": ":succeeded$"
+    },
+    "correlationId": {
+      "type": "string",
+      "minLength": 1
+    },
+    "causationId": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "traceparent": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "datacontenttype": {
+      "const": "application/json"
+    },
+    "data": {
+      "type": "object",
+      "required": [
+        "paymentId",
+        "checkoutId",
+        "amountMinor",
+        "currency",
+        "firstConfirmedAt"
+      ],
+      "properties": {
+        "paymentId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "checkoutId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "amountMinor": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "currency": {
+          "type": "string",
+          "pattern": "^[A-Z]{3}$"
+        },
+        "firstConfirmedAt": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "Z$"
+        }
+      }
+    }
+  },
+  "examples": [
+    {
+      "specversion": "1.0",
+      "eventId": "019403f0-8a1c-7b2e-9c44-1f3a6b7c8d92",
+      "eventType": "mercato.payment.succeeded",
+      "schemaVersion": 1,
+      "source": "mercato/payment",
+      "occurredAt": "2026-12-26T13:45:12.345Z",
+      "aggregateType": "payment",
+      "aggregateId": "pay_019403f08a1b70009001",
+      "aggregateVersion": 1,
+      "partitionKey": "chk_019403f08a1b70007001",
+      "checkoutId": "chk_019403f08a1b70007001",
+      "sellerId": null,
+      "idempotencyKey": "pay_019403f08a1b70009001:succeeded",
+      "correlationId": "req_9f2a4c1d8b3e4a70",
+      "causationId": null,
+      "traceparent": null,
+      "datacontenttype": "application/json",
+      "data": {
+        "paymentId": "pay_019403f08a1b70009001",
+        "checkoutId": "chk_019403f08a1b70007001",
+        "amountMinor": 128000,
+        "currency": "TWD",
+        "firstConfirmedAt": "2026-12-26T13:45:12.345Z"
+      }
+    }
+  ]
+}

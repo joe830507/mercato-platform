@@ -1,0 +1,174 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://mercato.dev/schemas/payment-request-refund.v1.schema.json",
+  "title": "mercato.payment.request_refund v1",
+  "description": "退款指令（ordering.md 7.3、payment.md 6.1 與 12.1）。topic mercato.payment.commands.v1，只有 payment 訂閱。金額是該筆付款的全額。idempotencyKey 是 {paymentId}:refund。不含取消原因文字與收件資訊。aggregateType、aggregateId、aggregateVersion 設計未指定，這裡不限定值。信封見 mercato.md 第七節。partitionKey 與 checkoutId 必須相同（Schema 無法表達）。多出的欄位忽略。",
+  "type": "object",
+  "required": [
+    "specversion",
+    "eventId",
+    "eventType",
+    "schemaVersion",
+    "source",
+    "occurredAt",
+    "aggregateType",
+    "aggregateId",
+    "aggregateVersion",
+    "partitionKey",
+    "checkoutId",
+    "idempotencyKey",
+    "correlationId",
+    "datacontenttype",
+    "data"
+  ],
+  "properties": {
+    "specversion": {
+      "const": "1.0"
+    },
+    "eventId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "eventType": {
+      "const": "mercato.payment.request_refund"
+    },
+    "schemaVersion": {
+      "const": 1
+    },
+    "source": {
+      "const": "mercato/ordering"
+    },
+    "occurredAt": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "Z$"
+    },
+    "aggregateType": {
+      "type": "string",
+      "minLength": 1
+    },
+    "aggregateId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "aggregateVersion": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "partitionKey": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "checkoutId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "sellerId": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "idempotencyKey": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": ":refund$"
+    },
+    "correlationId": {
+      "type": "string",
+      "minLength": 1
+    },
+    "causationId": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "traceparent": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "datacontenttype": {
+      "const": "application/json"
+    },
+    "data": {
+      "type": "object",
+      "required": [
+        "checkoutId",
+        "orderId",
+        "paymentId",
+        "amountMinor",
+        "currency",
+        "reasonCode"
+      ],
+      "properties": {
+        "checkoutId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "orderId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "paymentId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "amountMinor": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "currency": {
+          "type": "string",
+          "pattern": "^[A-Z]{3}$"
+        },
+        "reasonCode": {
+          "enum": [
+            "ORDER_CANCELLED",
+            "DUPLICATE_PAYMENT",
+            "LATE_PAYMENT",
+            "OUT_OF_STOCK",
+            "STOCK_NOT_RECOVERABLE"
+          ]
+        }
+      }
+    }
+  },
+  "examples": [
+    {
+      "specversion": "1.0",
+      "eventId": "019403f0-8a1c-7b2e-9c44-1f3a6b7c8d91",
+      "eventType": "mercato.payment.request_refund",
+      "schemaVersion": 1,
+      "source": "mercato/ordering",
+      "occurredAt": "2026-12-26T13:45:12.345Z",
+      "aggregateType": "order",
+      "aggregateId": "ord_019403f08a1b70008123",
+      "aggregateVersion": 1,
+      "partitionKey": "chk_019403f08a1b70007001",
+      "checkoutId": "chk_019403f08a1b70007001",
+      "sellerId": null,
+      "idempotencyKey": "pay_019403f08a1b70009001:refund",
+      "correlationId": "req_9f2a4c1d8b3e4a70",
+      "causationId": null,
+      "traceparent": null,
+      "datacontenttype": "application/json",
+      "data": {
+        "checkoutId": "chk_019403f08a1b70007001",
+        "orderId": "ord_019403f08a1b70008123",
+        "paymentId": "pay_019403f08a1b70009001",
+        "amountMinor": 128000,
+        "currency": "TWD",
+        "reasonCode": "ORDER_CANCELLED"
+      }
+    }
+  ]
+}
