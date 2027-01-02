@@ -76,6 +76,29 @@ mercato:
     expiry-scan:
       enabled: true
       interval: 10s
+  payment:
+    # Payment provider: none (default) or mock (local/test profiles only). Any other value or profile fails startup.
+    provider: ${MERCATO_PAYMENT_PROVIDER:none}
+    charge:
+      max-concurrent: 50
+    gateway:
+      connect-timeout: 2s
+      timeout: 10s
+    query:
+      window: 24h
+    refund:
+      retry-delays:
+        - 1m
+        - 5m
+        - 30m
+        - 2h
+        - 6h
+      lease: 2m
+      pending-max: 24h
+    reconciliation:
+      run-after: "03:00"
+      catch-up-days: 7
+      manual-max-age-days: 90
   outbox:
     schema: mercato_outbox
     max-auto-retries: 5

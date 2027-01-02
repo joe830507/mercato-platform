@@ -143,4 +143,17 @@ public final class ModuleBoundaryRules {
                 .should().dependOnClassesThat().resideInAPackage(rootPackage + "..internal..")
                 .because("Module public API packages must not depend on internal implementation packages");
     }
+
+    /**
+     * Enforces Mock PSP isolation (docs/design/payment.md §10.4): no package inside {@code payment}
+     * outside {@code payment.internal.mockpsp..} may depend on Mock PSP classes.
+     */
+    public static ArchRule paymentMustNotDependOnMockPsp(String rootPackage) {
+        String mockPspPackage = rootPackage + ".payment.internal.mockpsp..";
+        return noClasses()
+                .that().resideInAPackage(rootPackage + ".payment..")
+                .and().resideOutsideOfPackage(mockPspPackage)
+                .should().dependOnClassesThat().resideInAPackage(mockPspPackage)
+                .because("Mock PSP must only be accessed through PaymentGateway and WebhookAdapter");
+    }
 }

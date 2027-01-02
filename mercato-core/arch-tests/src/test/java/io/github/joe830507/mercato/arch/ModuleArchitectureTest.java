@@ -75,6 +75,12 @@ class ModuleArchitectureTest {
     }
 
     @Test
+    void paymentPackagesOutsideMockPspDoNotDependOnMockPsp() {
+        ModuleBoundaryRules.paymentMustNotDependOnMockPsp(ModuleBoundaryRules.BASE_PACKAGE)
+                .check(PRODUCTION_CLASSES);
+    }
+
+    @Test
     void springModulithDiscoversAllDomainModulesAndVerifiesCleanly() {
         ApplicationModules modules = ApplicationModules.of(MercatoApplication.class);
 
