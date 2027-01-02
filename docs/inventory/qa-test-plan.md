@@ -1,6 +1,6 @@
 # 庫存管理（Inventory）驗收測試計畫
 
-> **目前狀態：2027-01-02 後端 B1～B6 與 LGTM 告警整體驗收（基準 `705d790`）：`INV-QA-01`～`INV-QA-18` 當期範圍通過；`INV-QA-19` 指標、告警、日誌與個別 trace 查詢通過；跨事件 Trace 串聯為已知缺口，待補上後重驗。詳見[驗收紀錄](../qa/inventory-705d790/README.md)與[需求追蹤矩陣](qa-rtm.md)。**
+> **目前狀態：2027-01-02 後端 B1～B6 與 LGTM 告警整體驗收（基準 `705d790`）＋`INV-QA-19` 跨事件追蹤重驗（基準 `c7a76a3`，PR `#121`）：`INV-QA-01`～`INV-QA-18` 當期範圍通過；`INV-QA-19` 指標、告警、日誌與當期可觸發之跨事件 Trace 串聯（Catalog API → 搜尋雙消費者 `CONSUMER` span、失敗 `ERROR` 與重試同 Trace，以及隔離環境補充實測庫存消費者 Loki 日誌關聯）皆通過；庫存與購物車消費者經由正式訂單 HTTP API 觸發之跨事件鏈路仍標記為未測（待 `ordering` HTTP API 上線後補驗）。詳見[705d790 驗收紀錄](../qa/inventory-705d790/README.md)、[c7a76a3 跨事件追蹤重驗紀錄](../qa/inventory-c7a76a3/README.md)與[需求追蹤矩陣](qa-rtm.md)。**
 > 原計畫基準為遠端 `main` 的 `ab559e9`（含 PRD v1.0、設計文件、後台 OpenAPI v0.1.0 與後台畫面規格 `ui-spec.md`）。`INV-QA-07` 情境 B、跨模組端到端結帳／退款子條件與 `INV-QA-20` 留待後續模組與前端交付時補驗。
 
 ## 執行與紀錄
