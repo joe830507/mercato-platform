@@ -78,9 +78,14 @@ class ShadowAuthorizationIntegrationTest {
         rows.create(operator, "STAFF", "ACTIVE", "OPS_ADMIN");
         String buyer = newId();
 
-        assertStatus(200, "/api/v1/admin/me", TestTokens.staff(admin, "ADMIN"));
-        assertStatus(200, "/api/v1/admin/me", TestTokens.staff(operator, "OPERATOR"));
-        assertStatus(200, "/api/v1/me", TestTokens.buyer(buyer, "BUYER"));
+        assertThat(assertStatus(200, "/api/v1/admin/me", TestTokens.staff(admin, "ADMIN")))
+                .contains("payment:refund:manual_settle").doesNotContain("payment:own:");
+        assertThat(assertStatus(200, "/api/v1/admin/me", TestTokens.staff(operator, "OPERATOR")))
+                .contains("payment:refund:retry", "payment:reconciliation:resolve")
+                .doesNotContain("payment:refund:manual_settle", "payment:own:");
+        assertThat(assertStatus(200, "/api/v1/me", TestTokens.buyer(buyer, "BUYER")))
+                .contains("payment:own:create", "payment:own:read")
+                .doesNotContain("payment:refund:", "payment:reconciliation:");
 
         assertThat(rows.accounts(buyer)).as("shadow already creates buyer accounts").isEqualTo(1);
         assertThat(allMismatches()).isEqualTo(before);
@@ -134,8 +139,10 @@ class ShadowAuthorizationIntegrationTest {
         assertThat(mismatches(reason)).as(reason).isEqualTo(before + 1);
     }
 
-    private void assertStatus(int status, String path, String token) throws Exception {
-        assertThat(TestTokens.get(port, path, token).statusCode()).as(path).isEqualTo(status);
+    private String assertStatus(int status, String path, String token) throws Exception {
+        var response = TestTokens.get(port, path, token);
+        assertThat(response.statusCode()).as(path).isEqualTo(status);
+        return response.body();
     }
 
     private double mismatches(String reason) {

@@ -1073,7 +1073,7 @@ QR Code 需有替代文字並提供設定金鑰，讓無法掃描的人也能完
 ```
 
 * 上圖只列部分權限點，勾選也只是示意。權限點取自 `GET /api/v1/admin/iam/permissions`、角色取自 `GET /api/v1/admin/iam/roles`（都要 `iam:role:read`，分頁讀完），前端不可寫死。
-* **保留權限共 5 項**：`iam:account:create`、`iam:account:disable`、`iam:account:suspend`、`iam:account:unlock`、`iam:role:manage`。只能屬於 `SUPER_ADMIN`，在其他角色顯示為不可勾選並說明原因。前端依 API 的 `reserved` 欄位判斷。
+* **保留權限共 6 項**：`iam:account:create`、`iam:account:disable`、`iam:account:suspend`、`iam:account:unlock`、`iam:role:manage`、`payment:refund:manual_settle`。只能屬於 `SUPER_ADMIN`，在其他角色顯示為不可勾選並說明原因。前端依 API 的 `reserved` 欄位判斷。買家專屬權限（`*:own:*`）不得加入員工角色。
 * 一次只編輯一個角色，讓一筆原因對應一個角色的異動。
 * **自己擁有的角色為唯讀**：API 回 `403 SELF_ROLE_CHANGE_FORBIDDEN`。系統角色（`system` 為 `true`，即 `SUPER_ADMIN`、`BUYER`）的權限也不可修改，API 回 `409 SYSTEM_ROLE_IMMUTABLE`。
 * 「新增角色」前往 [`UI-A07`](#ui-a07-新增角色)，只在有 `iam:role:manage` 時顯示。
@@ -1270,7 +1270,7 @@ QR Code 需有替代文字並提供設定金鑰，讓無法掃描的人也能完
 | :--- | :--- | :--- |
 | 角色代碼（`roleCode`） | 是 | `^[A-Z][A-Z0-9_]{2,63}$`；不可用 `ADMIN`、`OPERATOR`、`SYSTEM`、`NONE`、`KEYCLOAK_ADMIN` |
 | 角色名稱（`displayName`） | 是 | 去除前後空白後 1 至 128 個 Unicode 字元，不可含控制字元 |
-| 權限點（`permissionCodes`） | 是 | 至少一個；`reserved` 為 `true` 的顯示為不可勾選（5 項，見 `UI-A04`） |
+| 權限點（`permissionCodes`） | 是 | 至少一個；`reserved` 為 `true` 的顯示為不可勾選（6 項，見 `UI-A04`）；買家專屬權限不可勾選 |
 | 原因 `reason` | 是 | 見 [2.4](#24-共用欄位規則) |
 
 目前 API 只能建立角色與替換權限點，沒有改名或刪除，所以畫面上要先提醒。

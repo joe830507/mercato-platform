@@ -18,6 +18,7 @@ export function fakeStaff(overrides: Partial<Me> = {}): Me {
       'iam:role:read',
       'iam:role:manage',
       'audit:log:read',
+      'payment:refund:manual_settle',
     ],
     ...overrides,
   };

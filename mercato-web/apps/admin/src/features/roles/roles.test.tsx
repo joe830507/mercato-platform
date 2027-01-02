@@ -17,6 +17,8 @@ const REPLACE = '*/api/v1/admin/iam/roles/:roleId/permissions';
 const permissions: Permission[] = [
   { permissionCode: 'order:read', description: '檢視訂單', reserved: false },
   { permissionCode: 'order:ship', description: '訂單出貨', reserved: false },
+  { permissionCode: 'payment:own:read', description: '查詢自己的付款', reserved: false },
+  { permissionCode: 'payment:refund:manual_settle', description: '人工結案退款', reserved: true },
   { permissionCode: 'iam:role:manage', description: '管理角色', reserved: true },
 ];
 
@@ -39,7 +41,7 @@ const superAdmin = role({
   roleCode: 'SUPER_ADMIN',
   displayName: '超級管理員',
   system: true,
-  permissionCodes: ['order:read', 'order:ship', 'iam:role:manage'],
+  permissionCodes: ['order:read', 'order:ship', 'iam:role:manage', 'payment:refund:manual_settle'],
 });
 const clerk = role({ roleId: 'role-clerk', roleCode: 'CLERK', displayName: '出貨人員' });
 
@@ -154,6 +156,8 @@ describe('角色權限矩陣', () => {
     expect(await screen.findByRole('checkbox', { name: 'OPS_ADMIN order:read' })).toBeChecked();
     expect(box('OPS_ADMIN order:ship')).toBeEnabled();
     expect(box('OPS_ADMIN iam:role:manage')).toBeDisabled();
+    expect(box('OPS_ADMIN payment:own:read')).toBeDisabled();
+    expect(box('OPS_ADMIN payment:refund:manual_settle')).toBeDisabled();
     expect(box('SUPER_ADMIN order:read')).toBeDisabled();
 
     await user.selectOptions(screen.getByRole('combobox', { name: '編輯角色' }), 'role-super');
@@ -332,6 +336,8 @@ describe('新增角色', () => {
     const user = open('/roles/new');
     await screen.findByRole('checkbox', { name: 'order:ship' });
     expect(box('iam:role:manage')).toBeDisabled();
+    expect(box('payment:own:read')).toBeDisabled();
+    expect(box('payment:refund:manual_settle')).toBeDisabled();
 
     await user.click(submit());
     expect(await screen.findByText('請至少選一個權限點。')).toBeInTheDocument();

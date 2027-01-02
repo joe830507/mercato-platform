@@ -73,6 +73,27 @@ class AuditFieldFilterTest {
     }
 
     @Test
+    void paymentStatesKeepOnlyTheirResourceFieldsAndMetadataDropsSecrets() {
+        Map<String, Object> state = Map.of(
+                "status", "SUCCESS", "attemptCount", 2, "settlementMethod", "MANUAL",
+                "externalReferenceNo", "REF-1", "targetDate", "2026-01-01", "resolved", true, "version", 1);
+        assertThat(filter.filterState("refund", state, blocked)).isEqualTo(Map.of(
+                "status", "SUCCESS", "attemptCount", 2, "settlementMethod", "MANUAL", "externalReferenceNo", "REF-1"));
+        assertThat(filter.filterState("reconciliation_run", state, blocked))
+                .isEqualTo(Map.of("status", "SUCCESS", "targetDate", "2026-01-01"));
+        assertThat(filter.filterState("reconciliation_discrepancy", state, blocked))
+                .isEqualTo(Map.of("resolved", true));
+
+        Map<String, Object> metadata = Map.of(
+                "checkoutId", "c1", "paymentId", "p1", "providerCheck", "CHECKED",
+                "reportId", "r1", "type", "MISMATCH", "targetDate", "2026-01-01",
+                "code", "CONFLICT", "currentStatus", "FAILED");
+        Map<String, Object> input = new java.util.HashMap<>(metadata);
+        input.put("providerToken", "secret");
+        assertThat(filter.filterMetadata(input, blocked)).isEqualTo(metadata);
+    }
+
+    @Test
     void orderStatesExcludePersonalDataAndKeepShippingFieldsOnlyForOrders() {
         Map<String, Object> shipping = Map.of("carrier", "POST", "trackingNumber", "TRACK-1");
         Map<String, Object> state = new LinkedHashMap<>(shipping);

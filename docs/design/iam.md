@@ -711,9 +711,17 @@ P0 使用 Keycloak 頁面加後端 API，不做自製 SPA。Keycloak theme 只�
 | `order:read`、`order:ship`、`order:cancel` | ✓ | ✓ | |
 | `iam:self:read`、`iam:self:revoke_sessions` | ✓ | ✓ | ✓ |
 | `cart:own:manage`、`checkout:own:create`、`order:own:read`、`order:own:cancel`、`order:own:confirm_receipt` | | | ✓ |
+| `payment:own:create` | | | ✓ |
+| `payment:own:read` | | | ✓ |
+| `payment:refund:read` | ✓ | ✓ | |
+| `payment:refund:retry` | ✓ | ✓ | |
+| `payment:reconciliation:read` | ✓ | ✓ | |
+| `payment:reconciliation:run` | ✓ | ✓ | |
+| `payment:reconciliation:resolve` | ✓ | ✓ | |
+| `payment:refund:manual_settle` **保留** | ✓ | | |
 
 * `inventory:stock:read` 與調帳權限分開。IAM V4 將讀取權限指派給 `SUPER_ADMIN` 和 `OPS_ADMIN`，詳見[庫存設計 §六](inventory.md#六權限)。
-* **保留權限只能屬於 `SUPER_ADMIN`**。`iam:role:manage` 能指派 `SUPER_ADMIN`，放進自訂角色就等於讓持有人自行升級；其餘四項能開帳、停權或解鎖。以 `permissions.is_reserved` 標示，API 與[資料庫約束](#42-鍵與約束)各擋一次。
+* **保留權限只能屬於 `SUPER_ADMIN`**。`iam:role:manage` 能指派 `SUPER_ADMIN`，放進自訂角色就等於讓持有人自行升級；四項帳號權限能開帳、停用、停權或解鎖，`payment:refund:manual_settle` 能人工結案退款。以 `permissions.is_reserved` 標示，API 與[資料庫約束](#42-鍵與約束)各擋一次。
 * `SUPER_ADMIN` 的權限也是資料列，程式不寫「超級管理員一律放行」。
 * 新增權限點由使用它的 PR 加一份 `iam` migration，並同時決定指派給哪些角色、是否保留；只有程式碼認得的權限點才有意義，所以不提供新增權限點的 API。
 * 商品、庫存、訂單的後台權限在 P0a 第 11 項啟用時以實際 API 為準。
@@ -780,6 +788,7 @@ P0 使用 Keycloak 頁面加後端 API，不做自製 SPA。Keycloak theme 只�
 * 修改角色權限時，送出與現況相同的權限仍算一次異動，`version` 加 1 並寫審計。
 * 建立角色：同時違反多項時，檢查順序為 `400` → `RESERVED_PERMISSION` → `ROLE_CODE_EXISTS`。
 * 帳號與角色的 `version` 從 1 開始。
+* 建立或修改員工角色時，若含買家專屬權限（`*:own:*`），整筆回 `400 INVALID_REQUEST`，不寫入角色或審計紀錄。
 * 建立角色與修改角色權限：`permissionCodes[]` 含任何保留權限就整筆拒絕，不會略過後繼續，並以獨立交易寫入 `DENIED` 審計。
 * `202` 代表已記錄並會執行，不代表 Keycloak 已完成；用帳號詳情的 `keycloakSync`（`PENDING`、`DELAYED`、`SYNCED`）查看。帳號沒有待同步工作時回 `SYNCED`；從 `pending_since` 起等待超過 2 分鐘回 `DELAYED`，代表仍在自動重試，不是失敗。
 
@@ -929,7 +938,7 @@ P0 使用 Keycloak 頁面加後端 API，不做自製 SPA。Keycloak theme 只�
 
 **Hank**
 
-1. 依第四節寫 V3 起的 migration，把 4.2 的每一條拒絕情況寫成整合測試，並確認保留權限剛好是 7.1 標示的五項。
+1. 依第四節寫 V3 起的 migration，把 4.2 的每一條拒絕情況寫成整合測試，並確認保留權限剛好是 7.1 標示的六項。
 2. 依 7.2、7.3 寫 OpenAPI，含 5.7 的 `warnings`；不包含 `/api/v1/auth/**`。
 3. `audit_logs` 只新增欄位與放寬 CHECK，不可用 `UPDATE` 回填。
 

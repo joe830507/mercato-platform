@@ -300,6 +300,7 @@ function RoleEditor({
                       <Text size="sm" ff="monospace">
                         {permissionCode}
                       </Text>
+                      {permissionCode.includes(':own:') && <Badge variant="light">僅買家</Badge>}
                       {reserved && (
                         <Badge variant="light" color="gray">
                           保留
@@ -324,7 +325,12 @@ function RoleEditor({
                     <Checkbox
                       aria-label={`${role.roleCode} ${permissionCode}`}
                       checked={checked.includes(permissionCode)}
-                      disabled={readOnly || reserved || mutation.isPending}
+                      disabled={
+                        readOnly ||
+                        reserved ||
+                        mutation.isPending ||
+                        (permissionCode.includes(':own:') && !checked.includes(permissionCode))
+                      }
                       onChange={(event) => toggle(permissionCode, event.currentTarget.checked)}
                     />
                   </Table.Td>
