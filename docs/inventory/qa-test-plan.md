@@ -1,7 +1,7 @@
 # 庫存管理（Inventory）驗收測試計畫
 
-> **目前狀態：規劃中／尚未實測。**
-> 本計畫基準為遠端 `main` 的 `ab559e9`（含 PRD v1.0、設計文件、後台 OpenAPI v0.1.0 與後台畫面規格 `ui-spec.md`）。需求對應與待驗範圍見[需求追蹤矩陣](qa-rtm.md)。主幹既有之原型整合測試與設計中的 PostgreSQL 18.7 SQL 實測僅供回歸範圍參考，不能代替後端 B1～B6 交付版與跨模組整合之正式驗收實測。
+> **目前狀態：2027-01-02 後端 B1～B6 與 LGTM 告警整體驗收（基準 `705d790`）：`INV-QA-01`～`INV-QA-18` 當期範圍通過；`INV-QA-19` 指標、告警、日誌與個別 trace 查詢通過；跨事件 Trace 串聯為已知缺口，待補上後重驗。詳見[驗收紀錄](../qa/inventory-705d790/README.md)與[需求追蹤矩陣](qa-rtm.md)。**
+> 原計畫基準為遠端 `main` 的 `ab559e9`（含 PRD v1.0、設計文件、後台 OpenAPI v0.1.0 與後台畫面規格 `ui-spec.md`）。`INV-QA-07` 情境 B、跨模組端到端結帳／退款子條件與 `INV-QA-20` 留待後續模組與前端交付時補驗。
 
 ## 執行與紀錄
 
@@ -201,8 +201,8 @@ stateDiagram-v2
   - `mercato_inventory_adjustments_total{direction,size}`（達 1,000 為 `large`）
   - `mercato_inventory_overdue_held_reservations` 與 `mercato_inventory_oldest_overdue_held_seconds`（30 秒快取、連 3 次失敗回 NaN、跨實例取 `max`）
   - `mercato_inventory_command_rejected_total{outcome}`、`mercato_outbox_failed_total{topic="mercato.inventory.commands.v1"}`、`mercato_inventory_orphan_scan_total{result}`、`mercato_inventory_lock_timeouts_total{operation}`、`mercato_inventory_reconcile_mismatched_skus`、`mercato_inventory_reconcile_last_success_epoch_seconds`。
-  6 條試跑告警（單次 `|delta| >= 1,000`、5 分鐘 > 20 次、最舊逾期 > 300 秒持續 5 分鐘、仲裁拒絕、指令失敗、帳實不符或 > 26 小時未核對）正確觸發與恢復；Loki／Tempo 可依 `correlationId`、`traceparent`、`checkoutId`、`skuId` 串聯查得完整事件鏈。
-- **可查證據**　`/actuator/prometheus` 快照、Grafana 告警歷史截圖、Loki 與 Tempo 關聯查詢紀錄。
+  7 條試跑告警（單次 `|delta| >= 1,000`、5 分鐘 > 20 次、最舊逾期 > 300 秒持續 5 分鐘、仲裁拒絕、指令失敗、帳實不符、> 26 小時未核對）正確觸發與恢復；Loki／Tempo 可依 `correlationId`、`traceparent`、`checkoutId`、`skuId` 串聯查得完整事件鏈。
+- **可查證據**　LGTM PromQL 指標查詢快照（查 LGTM PromQL，不開 `/actuator/prometheus`）、Grafana 告警歷史／通知紀錄、Loki 與 Tempo 關聯查詢紀錄。
 
 <a id="inv-qa-20"></a>
 
