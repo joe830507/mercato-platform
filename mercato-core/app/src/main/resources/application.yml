@@ -55,6 +55,11 @@ mercato:
       initial-delay: 1m
       cron: "0 0 3 * * *"
       zone: Asia/Taipei
+    # Settles overdue HELD reservations by the state of their order. Enable only once ordering
+    # implements CheckoutOrderLookup; without an implementation the application does not start
+    orphan-scan:
+      enabled: false
+      interval: 5m
   outbox:
     schema: mercato_outbox
     max-auto-retries: 5

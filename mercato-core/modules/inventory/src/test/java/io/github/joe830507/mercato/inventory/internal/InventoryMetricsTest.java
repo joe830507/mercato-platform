@@ -29,7 +29,12 @@ class InventoryMetricsTest extends InventoryTestBase {
                         "mercato_inventory_command_rejected_total outcome=not_found",
                         "mercato_inventory_lock_timeouts_total operation=reserve",
                         "mercato_inventory_lock_timeouts_total operation=command",
-                        "mercato_inventory_lock_timeouts_total operation=adjust");
+                        "mercato_inventory_lock_timeouts_total operation=adjust",
+                        "mercato_inventory_orphan_scan_total result=committed",
+                        "mercato_inventory_orphan_scan_total result=released",
+                        "mercato_inventory_orphan_scan_total result=cancelled",
+                        "mercato_inventory_orphan_scan_total result=skipped_pending",
+                        "mercato_inventory_orphan_scan_total result=lookup_failed");
     }
 
     @Test
