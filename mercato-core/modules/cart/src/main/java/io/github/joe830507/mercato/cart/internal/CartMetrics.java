@@ -17,13 +17,15 @@ class CartMetrics {
     static final String DEPENDENCY_FAILURES = "mercato_cart_dependency_failures_total";
     static final String LOCK_TIMEOUTS = "mercato_cart_lock_timeouts_total";
     static final String LATE_LOOKUPS = "mercato_cart_late_lookups_total";
+    static final String DEDUCTIONS = "mercato_cart_deductions_total";
+    static final String DEDUCTION_FAILURES = "mercato_cart_deduction_failures_total";
 
     /** PostgreSQL {@code lock_not_available}: {@code lock_timeout} expired. */
     private static final String LOCK_TIMEOUT_SQL_STATE = "55P03";
 
-    /** What the request does. */
+    /** What the request or the event does. */
     enum Operation {
-        VIEW, ADD, UPDATE, REMOVE, CLEAR
+        VIEW, ADD, UPDATE, REMOVE, CLEAR, DEDUCT
     }
 
     enum Dependency {
@@ -33,6 +35,16 @@ class CartMetrics {
     /** Why a write was refused with {@code 409}. */
     enum Rejection {
         ITEM_UNAVAILABLE, DISTINCT_SKUS, QTY_PER_SKU
+    }
+
+    /** What a committed deduction did. */
+    enum Deduction {
+        DEDUCTED, NOTHING_TO_DEDUCT
+    }
+
+    /** Why an attempt to deduct failed. */
+    enum DeductionFailure {
+        INVALID_EVENT, ERROR
     }
 
     private final MeterRegistry registry;
@@ -53,6 +65,20 @@ class CartMetrics {
             }
         }
         lateLookups();
+        for (Deduction result : Deduction.values()) {
+            deductions(result);
+        }
+        for (DeductionFailure reason : DeductionFailure.values()) {
+            deductionFailures(reason);
+        }
+    }
+
+    void deducted(Deduction result) {
+        deductions(result).increment();
+    }
+
+    void deductionFailed(DeductionFailure reason) {
+        deductionFailures(reason).increment();
     }
 
     void rejected(Rejection reason) {
@@ -94,7 +120,7 @@ class CartMetrics {
 
     private Counter lockTimeouts(Operation operation) {
         return Counter.builder(LOCK_TIMEOUTS)
-                .description("Cart writes that gave up waiting for a lock")
+                .description("Cart writes and deductions that gave up waiting for a lock")
                 .tag("operation", label(operation))
                 .register(registry);
     }
@@ -102,6 +128,20 @@ class CartMetrics {
     private Counter lateLookups() {
         return Counter.builder(LATE_LOOKUPS)
                 .description("Cart writes that had to look items up again under the lock")
+                .register(registry);
+    }
+
+    private Counter deductions(Deduction result) {
+        return Counter.builder(DEDUCTIONS)
+                .description("Order events applied to carts, redeliveries not counted")
+                .tag("result", label(result))
+                .register(registry);
+    }
+
+    private Counter deductionFailures(DeductionFailure reason) {
+        return Counter.builder(DEDUCTION_FAILURES)
+                .description("Failed attempts to deduct an order from a cart")
+                .tag("reason", label(reason))
                 .register(registry);
     }
 

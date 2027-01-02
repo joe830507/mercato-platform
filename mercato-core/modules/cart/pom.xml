@@ -36,6 +36,10 @@
             <artifactId>mercato-observability-starter</artifactId>
         </dependency>
         <dependency>
+            <groupId>io.github.joe830507.mercato</groupId>
+            <artifactId>mercato-outbox-core</artifactId>
+        </dependency>
+        <dependency>
             <groupId>org.springframework.modulith</groupId>
             <artifactId>spring-modulith-api</artifactId>
         </dependency>

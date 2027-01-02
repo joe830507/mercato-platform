@@ -2,7 +2,6 @@ package io.github.joe830507.mercato.cart.internal;
 
 import io.github.joe830507.mercato.iam.api.ActorContext;
 import io.github.joe830507.mercato.iam.api.Permissions;
-import java.util.regex.Pattern;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.DeleteMapping;
@@ -26,8 +25,6 @@ import tools.jackson.databind.JsonNode;
 @RequestMapping("/api/v1/cart")
 @PreAuthorize("hasAuthority('" + Permissions.CART_OWN_MANAGE + "')")
 class CartController {
-
-    private static final Pattern SKU_ID = Pattern.compile("[A-Za-z0-9_-]{1,64}");
 
     private final CartService cart;
     private final CartLimits limits;
@@ -84,7 +81,7 @@ class CartController {
     }
 
     private static String requireSkuId(String skuId) {
-        if (skuId == null || !SKU_ID.matcher(skuId).matches()) {
+        if (!SkuIds.isValid(skuId)) {
             throw CartProblem.invalid("skuId", "INVALID_FORMAT", "skuId must be 1 to 64 letters, digits, _ or -");
         }
         return skuId;

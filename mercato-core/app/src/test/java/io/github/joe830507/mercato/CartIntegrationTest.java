@@ -493,7 +493,8 @@ class CartIntegrationTest extends CartIntegrationTestBase {
     @Test
     void countersStartAtZero() {
         Map.of("mercato_cart_rejections_total", 3, "mercato_cart_dependency_failures_total", 6,
-                "mercato_cart_lock_timeouts_total", 4, "mercato_cart_late_lookups_total", 1)
+                "mercato_cart_lock_timeouts_total", 5, "mercato_cart_late_lookups_total", 1,
+                "mercato_cart_deductions_total", 2, "mercato_cart_deduction_failures_total", 2)
                 .forEach((name, series) -> assertThat(meters.find(name).counters()).as(name).hasSize(series));
     }
 

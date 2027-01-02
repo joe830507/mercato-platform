@@ -1,5 +1,6 @@
 package io.github.joe830507.mercato.cart.internal;
 
+import io.github.joe830507.mercato.cart.internal.CartMetrics.Deduction;
 import io.github.joe830507.mercato.cart.internal.CartMetrics.Dependency;
 import io.github.joe830507.mercato.cart.internal.CartMetrics.Operation;
 import io.github.joe830507.mercato.cart.internal.CartMetrics.Rejection;
@@ -168,6 +169,23 @@ class CartService {
             repository.lockCart(buyerId).ifPresent(cartId -> repository.clear(cartId, clock.instant()));
             return null;
         });
+    }
+
+    /**
+     * Takes what an order bought out of the buyer's cart, in the transaction of the event's consumer, which has
+     * set the timeouts. A buyer without a cart is not given one.
+     */
+    Deduction deductItems(String buyerId, List<OrderCreated.Item> items) {
+        Optional<String> cartId = repository.lockCart(buyerId);
+        if (cartId.isEmpty()) {
+            return Deduction.NOTHING_TO_DEDUCT;
+        }
+        Instant now = clock.instant();
+        boolean changed = false;
+        for (OrderCreated.Item item : items) {
+            changed |= repository.deduct(cartId.get(), item.skuId(), item.quantity(), now);
+        }
+        return changed ? Deduction.DEDUCTED : Deduction.NOTHING_TO_DEDUCT;
     }
 
     /** Runs {@code work} in a short transaction. A failure after it is done can only be the commit's. */

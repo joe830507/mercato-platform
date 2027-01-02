@@ -130,6 +130,29 @@ class CartRepository {
         }
     }
 
+    /**
+     * Takes {@code quantity} pieces of one SKU out of the cart and removes the SKU when none would be left. The
+     * base price stays.
+     *
+     * @return whether the cart had the SKU
+     */
+    boolean deduct(String cartId, String skuId, int quantity, Instant now) {
+        Condition sameLine = CART_ITEMS.CART_ID.eq(cartId).and(CART_ITEMS.SKU_ID.eq(skuId));
+        boolean changed = dsl.deleteFrom(CART_ITEMS)
+                .where(sameLine)
+                .and(CART_ITEMS.QUANTITY.le(quantity))
+                .execute() > 0
+                || dsl.update(CART_ITEMS)
+                        .set(CART_ITEMS.QUANTITY, CART_ITEMS.QUANTITY.minus(quantity))
+                        .set(CART_ITEMS.UPDATED_AT, now)
+                        .where(sameLine)
+                        .execute() > 0;
+        if (changed) {
+            touch(cartId, now);
+        }
+        return changed;
+    }
+
     private void touch(String cartId, Instant now) {
         dsl.update(CARTS).set(CARTS.UPDATED_AT, now).where(CARTS.CART_ID.eq(cartId)).execute();
     }
