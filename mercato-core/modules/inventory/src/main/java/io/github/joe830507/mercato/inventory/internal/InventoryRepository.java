@@ -9,9 +9,9 @@ import io.github.joe830507.mercato.inventory.api.ReservationStatus;
 import io.github.joe830507.mercato.inventory.api.StockAdjustment;
 import io.github.joe830507.mercato.inventory.api.StockLevel;
 import io.github.joe830507.mercato.inventory.internal.jooq.tables.records.StockMovementRecord;
-import io.github.joe830507.mercato.inventory.internal.jooq.tables.records.StockRecord;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -80,7 +80,7 @@ class InventoryRepository {
 
     /** Locks the stock row until the transaction ends and returns the quantities used for refusal details. */
     Optional<StockLevel> lockStock(String skuId) {
-        return dsl.select(STOCK.SKU_ID, STOCK.SELLER_ID, STOCK.AVAILABLE_QTY, STOCK.RESERVED_QTY)
+        return dsl.select(STOCK.SKU_ID, STOCK.SELLER_ID, STOCK.AVAILABLE_QTY, STOCK.RESERVED_QTY, STOCK.UPDATED_AT)
                 .from(STOCK)
                 .where(STOCK.SKU_ID.eq(skuId))
                 .forUpdate()
@@ -100,8 +100,16 @@ class InventoryRepository {
                 .update();
     }
 
-    Map<String, StockRecord> stocks(Set<String> ids) {
-        return dsl.selectFrom(STOCK).where(STOCK.SKU_ID.in(ids)).fetchMap(STOCK.SKU_ID);
+    /** jOOQ preserves query order in the map, also used for admin lookups by SKU. */
+    Map<String, StockLevel> stocks(Collection<String> ids) {
+        if (ids.isEmpty()) {
+            return Map.of();
+        }
+        return dsl.select(STOCK.SKU_ID, STOCK.SELLER_ID, STOCK.AVAILABLE_QTY, STOCK.RESERVED_QTY, STOCK.UPDATED_AT)
+                .from(STOCK)
+                .where(STOCK.SKU_ID.eq(DSL.any(ids.toArray(String[]::new))))
+                .orderBy(STOCK.SKU_ID)
+                .fetchMap(STOCK.SKU_ID, org.jooq.Records.mapping(StockLevel::new));
     }
 
     List<StockMovementRecord> movements(String skuId, Long last, int limit) {
@@ -111,21 +119,6 @@ class InventoryRepository {
                 .orderBy(STOCK_MOVEMENT.MOVEMENT_ID.desc())
                 .limit(limit)
                 .fetch();
-    }
-
-    Optional<StockLevel> findStock(String skuId) {
-        return jdbc.sql("""
-                        SELECT sku_id, seller_id, available_qty, reserved_qty
-                          FROM mercato_inventory.stock
-                         WHERE sku_id = :skuId
-                        """)
-                .param("skuId", skuId)
-                .query((rs, row) -> new StockLevel(
-                        rs.getString("sku_id"),
-                        rs.getString("seller_id"),
-                        rs.getInt("available_qty"),
-                        rs.getInt("reserved_qty")))
-                .optional();
     }
 
     /** One array parameter, so that the statement is the same for any number of SKUs. */

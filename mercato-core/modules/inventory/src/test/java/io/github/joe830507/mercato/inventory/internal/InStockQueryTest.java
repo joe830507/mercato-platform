@@ -1,7 +1,9 @@
 package io.github.joe830507.mercato.inventory.internal;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import io.github.joe830507.mercato.inventory.api.StockLevel;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
@@ -12,6 +14,30 @@ import org.junit.jupiter.api.Test;
 import org.springframework.transaction.support.TransactionTemplate;
 
 class InStockQueryTest extends InventoryTestBase {
+
+    @Test
+    void returnsDistinctLevelsInSkuOrderIncludingFullyReservedStock() {
+        String a = newSku("a", 3);
+        String b = newSku("b", 2);
+        reserved(line(b, 2));
+
+        assertThat(inventory.findStocks(List.of())).isEmpty();
+        assertThat(inventory.findStocks(List.of(b, newId("sku_unknown"), a, b)))
+                .containsExactly(new StockLevel(a, SELLER, 3, 0, NOW), new StockLevel(b, SELLER, 0, 2, NOW));
+    }
+
+    @Test
+    void skipsEmptyQueriesAndPropagatesDatabaseFailures() {
+        new TransactionTemplate(TRANSACTIONS).executeWithoutResult(tx -> {
+            // PostgreSQL rejects further statements in an aborted transaction.
+            assertThatThrownBy(() -> JDBC.sql("SELECT 1 / 0").query(Integer.class).single())
+                    .isInstanceOf(org.springframework.dao.DataAccessException.class);
+            assertThat(inventory.findStocks(List.of())).isEmpty();
+            assertThatThrownBy(() -> inventory.findStocks(List.of("sku_missing")))
+                    .isInstanceOf(org.jooq.exception.DataAccessException.class);
+            tx.setRollbackOnly();
+        });
+    }
 
     @Test
     void returnsOnlySkusWithAvailableStock() {
@@ -47,6 +73,11 @@ class InStockQueryTest extends InventoryTestBase {
             reserved(line(skuId, 1));
             try (ExecutorService executor = Executors.newSingleThreadExecutor()) {
                 // Another connection sees the last committed quantity, without waiting for this transaction.
+                assertThat(executor.submit(() -> new TransactionTemplate(TRANSACTIONS).execute(read -> {
+                    JDBC.sql("SET LOCAL lock_timeout = '2s'").update();
+                    return inventory.findStocks(List.of(skuId));
+                }))
+                        .get(10, TimeUnit.SECONDS)).containsExactly(new StockLevel(skuId, SELLER, 1, 0, NOW));
                 assertThat(executor.submit(() -> inventory.findInStockSkuIds(List.of(skuId)))
                         .get(10, TimeUnit.SECONDS)).isEqualTo(Set.of(skuId));
             } catch (Exception ex) {

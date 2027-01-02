@@ -1,8 +1,8 @@
 package io.github.joe830507.mercato.inventory.internal;
 
 import io.github.joe830507.mercato.iam.api.Permissions;
+import io.github.joe830507.mercato.inventory.api.StockLevel;
 import io.github.joe830507.mercato.inventory.internal.jooq.tables.records.StockMovementRecord;
-import io.github.joe830507.mercato.inventory.internal.jooq.tables.records.StockRecord;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
@@ -32,10 +32,10 @@ class AdminStockController {
     }
 
     record Stock(String skuId, int availableQty, int reservedQty, int totalQty, Instant updatedAt) {
-        static Stock of(String id, StockRecord row) {
+        static Stock of(String id, StockLevel row) {
             return row == null ? new Stock(id, 0, 0, 0, null)
-                    : new Stock(id, row.getAvailableQty(), row.getReservedQty(),
-                            row.getAvailableQty() + row.getReservedQty(), row.getUpdatedAt());
+                    : new Stock(id, row.availableQty(), row.reservedQty(),
+                            row.availableQty() + row.reservedQty(), row.updatedAt());
         }
     }
 
@@ -46,7 +46,7 @@ class AdminStockController {
     @PreAuthorize(READ)
     StockList list(@RequestParam(required = false) String skuIds) {
         Set<String> ids = StockInput.skuIds(skuIds);
-        Map<String, StockRecord> rows = repository.stocks(ids);
+        Map<String, StockLevel> rows = repository.stocks(ids);
         return new StockList(ids.stream().map(id -> Stock.of(id, rows.get(id))).toList());
     }
 
@@ -56,7 +56,7 @@ class AdminStockController {
         if (!StockInput.ID.matcher(skuId).matches()) {
             throw StockProblem.missingSku();
         }
-        StockRecord row = repository.stocks(Set.of(skuId)).get(skuId);
+        StockLevel row = repository.stocks(Set.of(skuId)).get(skuId);
         if (row == null) {
             service.requireSku(skuId);
         }

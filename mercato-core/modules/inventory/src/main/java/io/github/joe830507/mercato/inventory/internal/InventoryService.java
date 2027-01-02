@@ -262,7 +262,12 @@ class InventoryService implements InventoryModuleApi {
 
     @Override
     public Optional<StockLevel> findStock(String skuId) {
-        return repository.findStock(skuId);
+        return Optional.ofNullable(repository.stocks(List.of(skuId)).get(skuId));
+    }
+
+    @Override
+    public List<StockLevel> findStocks(Collection<String> skuIds) {
+        return List.copyOf(repository.stocks(skuIds).values());
     }
 
     @Override
