@@ -594,6 +594,7 @@ P0 使用 Keycloak 頁面加後端 API，不做自製 SPA。Keycloak theme 只�
 | 後台被拒都要記錄 | 目前所有 403 都寫，含買家路徑 | `/api/v1/admin/**` 的 `403`、`404`、`409` 都寫審計；買家路徑寫日誌與指標，避免被停權的 Token 灌爆審計表 |
 
 * **`before_state`、`after_state` 白名單**：`status`、`roleCode`、`scopeType`、`scopeId`、`permissionCodes`、`version`。不放 Email、姓名。`resource_type` 為 `product`、`sku`、`category` 時改用[商品目錄設計 8.1](catalog-search.md#81-審計新增) 各自的白名單。登入、登出等沒有異動資料的事件，兩欄都為空。`reason` 由人輸入，API 文件要註明不可填個資，P1 的畫面也要提示。
+* **訂單後台審計**：`resource_type` 為 `order` 時，前後狀態只保留 `status`、`version`、`carrier`、`trackingNumber`。`metadata` 記錄 `orderNo`，拒絕時另記 `code`、`currentStatus`。只有取消操作填寫 `reason`。買家確認收貨只記狀態歷程，詳見[訂單設計 10.2](ordering.md#102-審計)。
 * **敏感資料**：審計寫入後無法刪改，所以在寫入前處理。每命中一處就遞增 `mercato_iam_sensitive_field_blocked_total`，並寫一筆只含欄位名的 `ERROR`；其餘內容照常寫入。
 
   | 位置 | 規則 |
@@ -709,7 +710,7 @@ P0 使用 Keycloak 頁面加後端 API，不做自製 SPA。Keycloak theme 只�
 | `inventory:stock:adjust` | ✓ | ✓ | |
 | `order:read`、`order:ship`、`order:cancel` | ✓ | ✓ | |
 | `iam:self:read`、`iam:self:revoke_sessions` | ✓ | ✓ | ✓ |
-| `cart:own:manage`、`checkout:own:create`、`order:own:read`、`order:own:cancel` | | | ✓ |
+| `cart:own:manage`、`checkout:own:create`、`order:own:read`、`order:own:cancel`、`order:own:confirm_receipt` | | | ✓ |
 
 * `inventory:stock:read` 與調帳權限分開。IAM V4 將讀取權限指派給 `SUPER_ADMIN` 和 `OPS_ADMIN`，詳見[庫存設計 §六](inventory.md#六權限)。
 * **保留權限只能屬於 `SUPER_ADMIN`**。`iam:role:manage` 能指派 `SUPER_ADMIN`，放進自訂角色就等於讓持有人自行升級；其餘四項能開帳、停權或解鎖。以 `permissions.is_reserved` 標示，API 與[資料庫約束](#42-鍵與約束)各擋一次。

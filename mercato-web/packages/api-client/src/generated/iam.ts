@@ -717,7 +717,7 @@ export interface components {
         /** @description `PLATFORM` 時必須為空，其他類型必填 */
         ScopeId: string | null;
         /**
-         * @description 權限點。P0 共 24 個，日後會隨功能增加，用戶端必須能接受不認得的值。
+         * @description 權限點。目前共 26 個，日後會隨功能增加，用戶端必須能接受不認得的值。
          *
          *     | 權限點 | `SUPER_ADMIN` | `OPS_ADMIN` | `BUYER` | 保留 |
          *     | --- | :---: | :---: | :---: | :---: |
@@ -746,6 +746,7 @@ export interface components {
          *     | `checkout:own:create` | | | ✓ | |
          *     | `order:own:read` | | | ✓ | |
          *     | `order:own:cancel` | | | ✓ | |
+         *     | `order:own:confirm_receipt` | | | ✓ | |
          *
          *     保留權限只能屬於 `SUPER_ADMIN`，放進其他角色回 `409 RESERVED_PERMISSION`。
          * @example order:ship
@@ -1192,6 +1193,7 @@ export interface operations {
                      *         "iam:self:read",
                      *         "iam:self:revoke_sessions",
                      *         "order:own:cancel",
+                     *         "order:own:confirm_receipt",
                      *         "order:own:read"
                      *       ]
                      *     }

@@ -17,7 +17,7 @@ final class TokenRolePermissions {
 
     private static final Set<String> BUYER = Set.of(
             IAM_SELF_READ, IAM_SELF_REVOKE_SESSIONS,
-            CART_OWN_MANAGE, CHECKOUT_OWN_CREATE, ORDER_OWN_READ, ORDER_OWN_CANCEL
+            CART_OWN_MANAGE, CHECKOUT_OWN_CREATE, ORDER_OWN_READ, ORDER_OWN_CANCEL, ORDER_OWN_CONFIRM_RECEIPT
     );
 
     private static final Set<String> OPS_ADMIN = Set.of(

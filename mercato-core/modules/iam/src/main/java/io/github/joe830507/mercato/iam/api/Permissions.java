@@ -31,6 +31,7 @@ public final class Permissions {
     public static final String CHECKOUT_OWN_CREATE = "checkout:own:create";
     public static final String ORDER_OWN_READ = "order:own:read";
     public static final String ORDER_OWN_CANCEL = "order:own:cancel";
+    public static final String ORDER_OWN_CONFIRM_RECEIPT = "order:own:confirm_receipt";
 
     private Permissions() {
     }

@@ -242,7 +242,7 @@ class DatabaseAuthorizationIntegrationTest {
         assertThat(created.get("roles").valueStream().map(JsonNode::asString)).containsExactly("BUYER");
         assertThat(created.get("permissions").valueStream().map(JsonNode::asString)).containsExactly(
                 "cart:own:manage", "checkout:own:create", "iam:self:read", "iam:self:revoke_sessions",
-                "order:own:cancel", "order:own:read");
+                "order:own:cancel", "order:own:confirm_receipt", "order:own:read");
 
         String staff = newId();
         rows.create(staff, "STAFF", "ACTIVE", "SUPER_ADMIN", "OPS_ADMIN");

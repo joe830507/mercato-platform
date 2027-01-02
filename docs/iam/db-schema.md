@@ -274,12 +274,13 @@ P0 種子：
 | `created_at` | `TIMESTAMPTZ` | ✓ | |
 
 * `uq_permissions_code_reserved`：`UNIQUE (permission_code, is_reserved)`，供 `role_permissions` 的複合外鍵參照。
-* 種子與各角色的對應照設計 [7.1 的矩陣](../design/iam.md#71-角色與權限矩陣)（P0 共 24 項）。`is_reserved = true` 剛好五項：`iam:role:manage`、`iam:account:create`、`iam:account:disable`、`iam:account:suspend`、`iam:account:unlock`。
+* 種子與各角色的對應照設計 [7.1 的矩陣](../design/iam.md#71-角色與權限矩陣)（V3 共 24 項，V4、V5 各新增一項，共 26 項）。`is_reserved = true` 剛好五項：`iam:role:manage`、`iam:account:create`、`iam:account:disable`、`iam:account:suspend`、`iam:account:unlock`。
 * 模組二（Catalog）對應之非保留種子權限點共四項，均指派給 `SUPER_ADMIN` 與 `OPS_ADMIN`：
   * `catalog:product:read`：後台查看任何狀態的商品
   * `catalog:product:write`：建立、編輯、改價、新增與修改 SKU
   * `catalog:product:publish`：上架、下架、封存、SKU 停售與恢復
   * `catalog:category:write`：建立、更名、刪除分類
+* V5 新增非保留權限 `order:own:confirm_receipt`（確認自己的訂單已收貨），只指派給 `BUYER`。
 * 已被其他角色使用的權限點，要先從那些角色移除，才能改成保留；否則外鍵會擋下。
 
 ### 3.6 `role_permissions`（新增）

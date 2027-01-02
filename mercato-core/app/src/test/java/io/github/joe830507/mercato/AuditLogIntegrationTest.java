@@ -389,6 +389,25 @@ class AuditLogIntegrationTest {
     }
 
     @Test
+    void storesOrderStatesWithoutRecipientDetailsAndKeepsOrderNumberInMetadata() {
+        AuditLogRecord written = new TransactionTemplate(transactionManager).execute(status ->
+                auditLogWriter.recordSuccess(entry().action("ORDER_SHIP").resourceType("order")
+                        .beforeState(Map.of("status", "PREPARING", "version", 2, "recipientPhone", "123"))
+                        .afterState(Map.of("status", "SHIPPED", "version", 3, "carrier", "POST",
+                                "trackingNumber", "TRACK-1", "shippingAddress", "Somewhere"))
+                        .metadata(Map.of("orderNo", "ORD-1"))
+                        .build()));
+
+        assertThat(jdbcTemplate.queryForObject("""
+                SELECT before_state = '{"status": "PREPARING", "version": 2}'::jsonb
+                   AND after_state = '{"status": "SHIPPED", "version": 3,
+                                       "carrier": "POST", "trackingNumber": "TRACK-1"}'::jsonb
+                   AND metadata ->> 'orderNo' = 'ORD-1'
+                  FROM mercato_iam.audit_logs WHERE audit_id = ?
+                """, Boolean.class, written.auditId())).isTrue();
+    }
+
+    @Test
     void failedAuditSurvivesRollbackWhileSuccessAndItsClientInfoDoNot() {
         new TransactionTemplate(transactionManager).executeWithoutResult(status -> {
             auditLogWriter.recordSuccess(entry().ipAddress("192.0.2.1").build());

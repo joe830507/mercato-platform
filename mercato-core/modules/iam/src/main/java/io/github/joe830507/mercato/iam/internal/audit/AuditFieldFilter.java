@@ -35,7 +35,8 @@ final class AuditFieldFilter {
             "sku", Set.of(
                     "status", "version", "skuCode", "specName", "priceMinor", "currency", "priceVersion", "imageUrl"),
             "category", Set.of("name", "parentId", "version"),
-            "stock", Set.of("availableQty", "reservedQty"));
+            "stock", Set.of("availableQty", "reservedQty"),
+            "order", Set.of("status", "version", "carrier", "trackingNumber"));
     /** Compared with names in lower case and without punctuation, so {@code card_number} matches too. */
     static final List<String> SENSITIVE_NAME_PARTS = List.of(
             "password", "token", "secret", "cookie", "authorization",

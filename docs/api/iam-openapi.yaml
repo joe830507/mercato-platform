@@ -105,7 +105,7 @@ paths:
                 displayName: null
                 realm: mercato-buyer
                 roles: [BUYER]
-                permissions: ['cart:own:manage', 'checkout:own:create', 'iam:self:read', 'iam:self:revoke_sessions', 'order:own:cancel', 'order:own:read']
+                permissions: ['cart:own:manage', 'checkout:own:create', 'iam:self:read', 'iam:self:revoke_sessions', 'order:own:cancel', 'order:own:confirm_receipt', 'order:own:read']
         '403': {$ref: '#/components/responses/Forbidden'}
         '401': {$ref: '#/components/responses/Unauthenticated'}
         '500': {$ref: '#/components/responses/InternalError'}
@@ -1225,7 +1225,7 @@ components:
       type: string
       maxLength: 128
       description: |
-        權限點。P0 共 24 個，日後會隨功能增加，用戶端必須能接受不認得的值。
+        權限點。目前共 26 個，日後會隨功能增加，用戶端必須能接受不認得的值。
 
         | 權限點 | `SUPER_ADMIN` | `OPS_ADMIN` | `BUYER` | 保留 |
         | --- | :---: | :---: | :---: | :---: |
@@ -1254,6 +1254,7 @@ components:
         | `checkout:own:create` | | | ✓ | |
         | `order:own:read` | | | ✓ | |
         | `order:own:cancel` | | | ✓ | |
+        | `order:own:confirm_receipt` | | | ✓ | |
 
         保留權限只能屬於 `SUPER_ADMIN`，放進其他角色回 `409 RESERVED_PERMISSION`。
       examples: ['order:ship']

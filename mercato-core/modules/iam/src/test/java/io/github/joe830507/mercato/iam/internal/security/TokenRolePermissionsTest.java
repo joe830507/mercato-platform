@@ -15,7 +15,8 @@ class TokenRolePermissionsTest {
 
     private static final Set<String> BUYER = Set.of(
             "iam:self:read", "iam:self:revoke_sessions",
-            "cart:own:manage", "checkout:own:create", "order:own:read", "order:own:cancel"
+            "cart:own:manage", "checkout:own:create", "order:own:read", "order:own:cancel",
+            "order:own:confirm_receipt"
     );
     private static final Set<String> OPERATOR = Set.of(
             "iam:self:read", "iam:self:revoke_sessions",
