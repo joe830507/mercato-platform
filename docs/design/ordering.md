@@ -1034,7 +1034,7 @@ public enum PaymentEligibility { PAYABLE, DEADLINE_PASSED, ALREADY_PAID, CLOSED 
 
 ## 八、API
 
-OpenAPI 由後端下一步產出到 `docs/api/ordering-openapi.yaml`，以下是邊界。所有回應都是 `Cache-Control: no-store`。
+OpenAPI 見 [`ordering-openapi.yaml`](../api/ordering-openapi.yaml)，以下是邊界。所有回應都是 `Cache-Control: no-store`。
 
 ### 8.1 端點
 
