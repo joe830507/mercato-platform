@@ -59,7 +59,8 @@ class RefundExecutionScheduler implements DisposableBean {
             refundExecutor.executeDueRefunds();
             metrics.recordRefundJobSucceeded(clock.instant());
         } catch (RuntimeException ex) {
-            log.warn("Refund scan round failed: exceptionType={}", ex.getClass().getName());
+            log.warn("Refund scan round failed: exceptionType={}, sqlState={}",
+                    ex.getClass().getName(), RefundExecutor.sqlStateOf(ex));
             metrics.recordRefundJobFailed();
         }
     }

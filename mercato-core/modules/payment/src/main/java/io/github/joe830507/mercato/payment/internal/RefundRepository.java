@@ -317,7 +317,6 @@ class RefundRepository {
         dsl.update(REFUNDS)
                 .set(REFUNDS.NEXT_ATTEMPT_AT, nextAttemptAt)
                 .setNull(REFUNDS.LEASE_TOKEN)
-                .setNull(REFUNDS.PROVIDER_ACCEPTED_AT)
                 .set(REFUNDS.LAST_FAILURE_CODE, failureCode)
                 .set(REFUNDS.UPDATED_AT, now)
                 .where(REFUNDS.REFUND_ID.eq(refundId))

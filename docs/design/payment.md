@@ -1356,6 +1356,10 @@ public record PaymentQuery(String paymentId, String transactionId, Instant creat
 /** refundId is also the provider's idempotency key and never changes. */
 public record RefundRequest(String refundId, String paymentId, String paymentTransactionId,
                             long amountMinor, String currency) {}
+/**
+ * Must resolve authoritatively by refundId with precedence: SUCCEEDED > PROCESSING > latest FAILED.
+ * providerRefundId is only a hint and must never hide a newer attempt after an earlier failure.
+ */
 public record RefundQuery(String refundId, String paymentTransactionId, String providerRefundId) {}
 
 public sealed interface PaymentResult {
@@ -1411,7 +1415,7 @@ public interface WebhookAdapter {
 | `charge` | 建立並確認 PaymentIntent：`confirm=true`、`error_on_requires_action=true`，`metadata` 放 `paymentId`，冪等鍵為 `paymentId` | 卡片被拒轉 `Failed`；需要 3D 驗證的卡當作被拒，轉 `Failed`，原因是 `AUTHENTICATION_REQUIRED`，見[已定事項](#183-已定事項) |
 | `queryPayment` | 有編號就直接讀取；沒有編號就以 `created` 範圍[列出 PaymentIntent](https://docs.stripe.com/api/payment_intents/list)，比對 `metadata` | 不用 Search：[剛建立的資料不保證查得到](https://docs.stripe.com/search)。也不可用重送建立來查詢 |
 | `refund` | 建立 Refund，`metadata` 放 `refundId`，冪等鍵為 `refundId` | 狀態 `pending`、`requires_action` 轉 `Processing`；`failed`、`canceled` 轉 `Failed` |
-| `queryRefund` | 有編號直接讀取，否則依 PaymentIntent 列出再比對 `metadata` | – |
+| `queryRefund` | 一律依 PaymentIntent 列出全部 Refund 再比對 `metadata` 的 `refundId`，回傳優先順序為成功 > 處理中 > 最近一次失敗；不可只讀舊的 `providerRefundId`（避免舊失敗紀錄遮蔽重送後的新成功退款） | `providerRefundId` 僅作輔助 |
 | `fetchSettlementRecords` | 列出 Balance Transaction，以來源的 Charge 或 Refund 的金額與建立時間為準 | 範圍前後多抓一小時再過濾，避免入帳時間與建立時間差幾秒 |
 | `WebhookAdapter` | `Stripe-Signature` 的 `t` 與 `v1`，待簽內容同樣是時間戳、`.`、原始主體，容許 5 分鐘 | 訂閱 `charge.succeeded`（自帶卡別與時間）、`payment_intent.payment_failed`、`refund.*`。雜湊排除會變動的欄位 |
 

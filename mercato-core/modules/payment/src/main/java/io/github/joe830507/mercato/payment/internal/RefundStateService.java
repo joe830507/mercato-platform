@@ -236,11 +236,11 @@ class RefundStateService {
                 case RefundResult.Succeeded succeeded -> handleSucceeded(claimed, row, succeeded, now);
                 case RefundResult.Processing processing -> handleProcessing(claimed, row, processing, now);
                 case RefundResult.Failed failed -> handleFailure(
-                        claimed, row, RefundLastFailureCode.fromGatewayCode(failed.code()), true, now);
+                        claimed, row, RefundLastFailureCode.fromGatewayCode(failed.code()), now);
                 case RefundResult.Indeterminate indeterminate -> handleFailure(
-                        claimed, row, RefundLastFailureCode.PROVIDER_INDETERMINATE, false, now);
+                        claimed, row, RefundLastFailureCode.PROVIDER_INDETERMINATE, now);
                 case RefundResult.NotFound ignored -> handleFailure(
-                        claimed, row, RefundLastFailureCode.NOT_PROCESSED, false, now);
+                        claimed, row, RefundLastFailureCode.NOT_PROCESSED, now);
             }
             return null;
         });
@@ -342,25 +342,41 @@ class RefundStateService {
                 now);
     }
 
-    private void handleFailure(
-            ClaimedRefund claimed,
-            RefundRepository.LockedRefundRow row,
-            RefundLastFailureCode failureCode,
-            boolean explicitProviderFailure,
-            Instant now) {
-        if ("SUCCEEDED".equals(row.status())) {
-            if (explicitProviderFailure
+    /**
+     * Handles an asynchronous provider {@code refund.failed} notification (reserved for PAY6 webhooks).
+     *
+     * <p>Per §5.4: refund failure notifications never alter unfinished refund status (the worker will
+     * query on its own). The only exception is a refund already {@code SUCCEEDED} via {@code PROVIDER},
+     * which is flagged {@code FAILED_AFTER_SUCCESS} with a highest-priority alert and no second event.
+     */
+    void recordProviderFailureNotification(String refundId, String providerFailureCode) {
+        Objects.requireNonNull(refundId, "refundId");
+        inRequiresNew(tx -> {
+            Instant now = nowMicros();
+            Optional<RefundRepository.LockedRefundRow> lockedOpt = repository.lockRefundById(refundId);
+            if (lockedOpt.isEmpty()) {
+                return null;
+            }
+            RefundRepository.LockedRefundRow row = lockedOpt.get();
+            if ("SUCCEEDED".equals(row.status())
                     && "PROVIDER".equals(row.settlementMethod())
                     && row.reviewReason() == null) {
                 log.error("ALERT: Provider reported refund failure after prior success: "
                                 + "refundId={}, paymentId={}, checkoutId={}, failureCode={}",
-                        row.refundId(), row.paymentId(), row.checkoutId(), failureCode);
+                        row.refundId(), row.paymentId(), row.checkoutId(), providerFailureCode);
                 repository.flagPostSuccessReview(row.refundId(), REVIEW_FAILED_AFTER_SUCCESS, null, null, now);
                 metrics.recordReview(REVIEW_FAILED_AFTER_SUCCESS);
             }
-            return;
-        }
+            return null;
+        });
+    }
 
+    private void handleFailure(
+            ClaimedRefund claimed,
+            RefundRepository.LockedRefundRow row,
+            RefundLastFailureCode failureCode,
+            Instant now) {
+        // An executor that has lost its lease must never mutate or flag the refund (even if SUCCEEDED).
         if (!holdsLease(row, claimed.leaseToken())) {
             metrics.recordRefundResult("lease_lost");
             return;

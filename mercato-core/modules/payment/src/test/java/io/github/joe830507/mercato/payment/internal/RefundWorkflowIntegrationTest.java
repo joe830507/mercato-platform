@@ -724,7 +724,7 @@ class RefundWorkflowIntegrationTest {
         assertThat(rec1.getReviewReason()).isEqualTo("PROVIDER_SUCCESS_AFTER_MANUAL");
         assertThat(countCompletedOutboxEvents(rfdManual)).isZero();
 
-        // 2. Provider failure after PROVIDER success -> FAILED_AFTER_SUCCESS
+        // 2. Stale executor reporting Failed after SUCCEEDED must record lease_lost and NOT flag FAILED_AFTER_SUCCESS
         String payProv = "pay_post_prov";
         insertSucceededPayment(payProv, "chk_post_prov", "mpt_post_prov", 10000L, "TWD");
         enqueueRefundCommand(payProv, "chk_post_prov", "ord_post_prov", 10000L, "TWD", "ORDER_CANCELLED", null);
@@ -735,20 +735,301 @@ class RefundWorkflowIntegrationTest {
         stateService.recordOutcome(claim2, new RefundResult.Succeeded("mrf_prov_ok", 10000L, "TWD", T0));
         assertThat(countCompletedOutboxEvents(rfdProv)).isEqualTo(1);
 
+        double leaseLostBefore = meterRegistry.get(PaymentRefundMetrics.REFUNDS_TOTAL)
+                .tag("result", "lease_lost").counter().count();
         stateService.recordOutcome(claim2, new RefundResult.Failed(RefundFailureCode.PROVIDER_REJECTED));
-        RefundsRecord rec2 = findRefundByPaymentId(payProv);
-        assertThat(rec2.getStatus()).isEqualTo("SUCCEEDED");
-        assertThat(rec2.getReviewReason()).isEqualTo("FAILED_AFTER_SUCCESS");
+        RefundsRecord afterStaleFailure = findRefundByPaymentId(payProv);
+        assertThat(afterStaleFailure.getStatus()).isEqualTo("SUCCEEDED");
+        assertThat(afterStaleFailure.getReviewReason()).isNull();
+        assertThat(meterRegistry.get(PaymentRefundMetrics.REFUNDS_TOTAL)
+                .tag("result", "lease_lost").counter().count()).isEqualTo(leaseLostBefore + 1.0);
+        assertThat(countCompletedOutboxEvents(rfdProv)).isEqualTo(1);
+
+        // 3. Dedicated webhook entry point (PAY6) flags FAILED_AFTER_SUCCESS without changing status or emitting a 2nd event
+        stateService.recordProviderFailureNotification(rfdProv, "PROVIDER_REJECTED");
+        RefundsRecord afterWebhookFailure = findRefundByPaymentId(payProv);
+        assertThat(afterWebhookFailure.getStatus()).isEqualTo("SUCCEEDED");
+        assertThat(afterWebhookFailure.getReviewReason()).isEqualTo("FAILED_AFTER_SUCCESS");
         assertThat(countCompletedOutboxEvents(rfdProv)).isEqualTo(1);
     }
 
     @Test
-    void backlogMetricsReportManualReviewCountAndOldestUnfinishedRefundAge() {
+    void processingThenIndeterminateQueryThenProcessingPreservesFirstAcceptedAtFor24HourTimeout() {
+        // Test A: T0 accepted -> T0+10m Indeterminate (retry +1m) -> T0+11m Processing ->
+        // at T0+24h-1ms STILL PROCESSING (provider_accepted_at was NOT reset by scheduleRetry)
+        String payBefore = "pay_p24_before";
+        insertSucceededPayment(payBefore, "chk_p24_before", "mpt_p24_before", 10000L, "TWD");
+        enqueueRefundCommand(payBefore, "chk_p24_before", "ord_p24_before", 10000L, "TWD", "ORDER_CANCELLED", null);
+        outboxRelay.pollOnce();
+        String rfdBefore = findRefundByPaymentId(payBefore).getRefundId();
+
+        AtomicInteger queryStepA = new AtomicInteger();
+        controllableGateway.onRefund(rfdBefore, req -> new RefundResult.Processing("mrf_p24_a"));
+        controllableGateway.onQuery(rfdBefore, q -> {
+            if (queryStepA.incrementAndGet() == 1) {
+                return new RefundResult.Indeterminate(IndeterminateReason.TIMEOUT);
+            }
+            return new RefundResult.Processing("mrf_p24_a");
+        });
+
+        // T0: Processing -> provider_accepted_at = T0
+        assertThat(executor.processOne()).isTrue();
+        assertThat(findRefundByPaymentId(payBefore).getProviderAcceptedAt()).isEqualTo(T0);
+
+        // T0 + 10m: Indeterminate -> scheduleRetry(+1m) MUST keep provider_accepted_at = T0
+        clock.set(T0.plus(Duration.ofMinutes(10)));
+        assertThat(executor.processOne()).isTrue();
+        RefundsRecord afterIndet = findRefundByPaymentId(payBefore);
+        assertThat(afterIndet.getStatus()).isEqualTo("PROCESSING");
+        assertThat(afterIndet.getProviderAcceptedAt()).isEqualTo(T0);
+        assertThat(afterIndet.getNextAttemptAt()).isEqualTo(T0.plus(Duration.ofMinutes(11)));
+
+        // T0 + 11m: Processing again -> provider_accepted_at still T0
+        clock.set(T0.plus(Duration.ofMinutes(11)));
+        assertThat(executor.processOne()).isTrue();
+        assertThat(findRefundByPaymentId(payBefore).getProviderAcceptedAt()).isEqualTo(T0);
+
+        // Fast-forward to T0 + 24h - 1ms (1ms before 24h from FIRST acceptance T0): must STILL be PROCESSING
+        Instant oneMsBefore24h = T0.plus(Duration.ofHours(24)).minusMillis(1);
+        clock.set(oneMsBefore24h);
+        assertThat(executor.processOne()).isTrue();
+        RefundsRecord atMinus1Ms = findRefundByPaymentId(payBefore);
+        assertThat(atMinus1Ms.getStatus()).isEqualTo("PROCESSING");
+        assertThat(atMinus1Ms.getProviderAcceptedAt()).isEqualTo(T0);
+
+        // Test B: Same sequence, checked at exact T0 + 24h -> transitions to MANUAL_REVIEW (PENDING_TIMEOUT)
+        clock.set(T0);
+        String payExact = "pay_p24_exact";
+        insertSucceededPayment(payExact, "chk_p24_exact", "mpt_p24_exact", 10000L, "TWD");
+        enqueueRefundCommand(payExact, "chk_p24_exact", "ord_p24_exact", 10000L, "TWD", "ORDER_CANCELLED", null);
+        outboxRelay.pollOnce();
+        String rfdExact = findRefundByPaymentId(payExact).getRefundId();
+
+        AtomicInteger queryStepB = new AtomicInteger();
+        controllableGateway.onRefund(rfdExact, req -> new RefundResult.Processing("mrf_p24_b"));
+        controllableGateway.onQuery(rfdExact, q -> {
+            if (queryStepB.incrementAndGet() == 1) {
+                return new RefundResult.Indeterminate(IndeterminateReason.TIMEOUT);
+            }
+            return new RefundResult.Processing("mrf_p24_b");
+        });
+
+        // T0: Processing -> T0+10m: Indeterminate -> T0+11m: Processing -> T0+24h: PENDING_TIMEOUT
+        assertThat(executor.processOne()).isTrue();
+        clock.set(T0.plus(Duration.ofMinutes(10)));
+        assertThat(executor.processOne()).isTrue();
+        clock.set(T0.plus(Duration.ofMinutes(11)));
+        assertThat(executor.processOne()).isTrue();
+        assertThat(findRefundByPaymentId(payExact).getProviderAcceptedAt()).isEqualTo(T0);
+
+        // Clear payBefore from queue so payExact is claimed cleanly at exact T0 + 24h
+        dsl.update(REFUNDS)
+                .set(REFUNDS.NEXT_ATTEMPT_AT, T0.plus(Duration.ofHours(30)))
+                .where(REFUNDS.REFUND_ID.eq(rfdBefore))
+                .execute();
+
+        clock.set(T0.plus(Duration.ofHours(24)));
+        assertThat(executor.processOne()).isTrue();
+        RefundsRecord atExact24h = findRefundByPaymentId(payExact);
+        assertThat(atExact24h.getStatus()).isEqualTo("MANUAL_REVIEW");
+        assertThat(atExact24h.getLastFailureCode()).isEqualTo("PENDING_TIMEOUT");
+        assertThat(atExact24h.getProviderAcceptedAt()).isEqualTo(T0);
+    }
+
+    @Test
+    void adminRetryAutoRetryFalseCoversSuccessFailureCrashTakeoverAndProcessing() {
+        // 1. Admin retry succeeds: queries first, sends refund once -> SUCCEEDED + 1 event
+        String payOk = "pay_adm_ok";
+        String rfdOk = seedAdminRetryRefund(payOk, "chk_adm_ok", "mpt_adm_ok");
+        AtomicInteger queryOk = new AtomicInteger();
+        AtomicInteger refundOk = new AtomicInteger();
+        controllableGateway.onQuery(rfdOk, q -> {
+            queryOk.incrementAndGet();
+            return new RefundResult.NotFound();
+        });
+        controllableGateway.onRefund(rfdOk, req -> {
+            refundOk.incrementAndGet();
+            return new RefundResult.Succeeded("mrf_adm_ok", req.amountMinor(), req.currency(), T0);
+        });
+        assertThat(executor.processOne()).isTrue();
+        assertThat(queryOk.get()).isEqualTo(1);
+        assertThat(refundOk.get()).isEqualTo(1);
+        assertThat(findRefundByPaymentId(payOk).getStatus()).isEqualTo("SUCCEEDED");
+        assertThat(countCompletedOutboxEvents(rfdOk)).isEqualTo(1);
+
+        // 2. Admin retry fails: goes straight back to MANUAL_REVIEW after 1 send (no auto-retry)
+        String payFail = "pay_adm_fail";
+        String rfdFail = seedAdminRetryRefund(payFail, "chk_adm_fail", "mpt_adm_fail");
+        AtomicInteger refundFail = new AtomicInteger();
+        controllableGateway.onQuery(rfdFail, q -> new RefundResult.NotFound());
+        controllableGateway.onRefund(rfdFail, req -> {
+            refundFail.incrementAndGet();
+            return new RefundResult.Failed(RefundFailureCode.PROVIDER_REJECTED);
+        });
+        assertThat(executor.processOne()).isTrue();
+        assertThat(refundFail.get()).isEqualTo(1);
+        RefundsRecord afterFail = findRefundByPaymentId(payFail);
+        assertThat(afterFail.getStatus()).isEqualTo("MANUAL_REVIEW");
+        assertThat(afterFail.getAutoRetry()).isFalse();
+        assertThat(afterFail.getNextAttemptAt()).isNull();
+        assertThat(afterFail.getLastFailureCode()).isEqualTo("PROVIDER_REJECTED");
+
+        // 3. Admin retry crashes mid-flight -> takeover is QUERY_ONLY (never sends a 2nd refund)
+        String payCrash = "pay_adm_crash";
+        String rfdCrash = seedAdminRetryRefund(payCrash, "chk_adm_crash", "mpt_adm_crash");
+        ClaimedRefund crashedClaim = executor.claimNext().orElseThrow();
+        assertThat(crashedClaim.refundId()).isEqualTo(rfdCrash);
+        assertThat(crashedClaim.mode()).isEqualTo(ClaimMode.QUERY_THEN_REFUND);
+
+        // Lease expires after 2m -> takeover must be QUERY_ONLY
+        clock.advance(Duration.ofMinutes(2));
+        AtomicInteger refundCrash = new AtomicInteger();
+        controllableGateway.onQuery(rfdCrash, q -> new RefundResult.NotFound());
+        controllableGateway.onRefund(rfdCrash, req -> {
+            refundCrash.incrementAndGet();
+            return new RefundResult.Succeeded("mrf_should_not", 10000L, "TWD", clock.instant());
+        });
+        ClaimedRefund takeover = executor.claimNext().orElseThrow();
+        assertThat(takeover.refundId()).isEqualTo(rfdCrash);
+        assertThat(takeover.mode()).isEqualTo(ClaimMode.QUERY_ONLY);
+        executor.processClaimed(takeover);
+        assertThat(refundCrash.get()).isZero();
+        RefundsRecord afterCrash = findRefundByPaymentId(payCrash);
+        assertThat(afterCrash.getStatus()).isEqualTo("MANUAL_REVIEW");
+        assertThat(afterCrash.getLastFailureCode()).isEqualTo("NOT_PROCESSED");
+
+        // 4. Admin retry returns Processing -> subsequent poll is QUERY_ONLY (no 2nd refund even on Failed)
+        clock.set(T0);
+        String payProc = "pay_adm_proc";
+        String rfdProc = seedAdminRetryRefund(payProc, "chk_adm_proc", "mpt_adm_proc");
+        AtomicInteger refundProc = new AtomicInteger();
+        AtomicInteger queryProc = new AtomicInteger();
+        controllableGateway.onQuery(rfdProc, q -> {
+            if (queryProc.incrementAndGet() == 1) {
+                return new RefundResult.NotFound();
+            }
+            return new RefundResult.Failed(RefundFailureCode.PROVIDER_REJECTED);
+        });
+        controllableGateway.onRefund(rfdProc, req -> {
+            refundProc.incrementAndGet();
+            return new RefundResult.Processing("mrf_adm_proc");
+        });
+
+        assertThat(executor.processOne()).isTrue();
+        assertThat(refundProc.get()).isEqualTo(1);
+        assertThat(findRefundByPaymentId(payProc).getStatus()).isEqualTo("PROCESSING");
+
+        clock.advance(Duration.ofMinutes(10));
+        ClaimedRefund pollClaim = executor.claimNext().orElseThrow();
+        assertThat(pollClaim.mode()).isEqualTo(ClaimMode.QUERY_ONLY);
+        executor.processClaimed(pollClaim);
+        assertThat(refundProc.get()).isEqualTo(1); // still 1, never sent again!
+        assertThat(findRefundByPaymentId(payProc).getStatus()).isEqualTo("MANUAL_REVIEW");
+    }
+
+    @Test
+    void backlogMetricsReportExactManualReviewDeltaAndOldestNonManualRefundAge() {
         metrics.sample();
-        double manualCount = meterRegistry.get(PaymentRefundMetrics.REFUNDS_MANUAL_REVIEW).gauge().value();
-        double oldestAge = meterRegistry.get(PaymentRefundMetrics.OLDEST_REFUND_SECONDS).gauge().value();
-        assertThat(manualCount).isGreaterThanOrEqualTo(0.0);
-        assertThat(oldestAge).isGreaterThanOrEqualTo(0.0);
+        double manualBefore = meterRegistry.get(PaymentRefundMetrics.REFUNDS_MANUAL_REVIEW).gauge().value();
+        assertThat(meterRegistry.get(PaymentRefundMetrics.OLDEST_REFUND_SECONDS).gauge().value()).isEqualTo(0.0);
+
+        // Seed 2 MANUAL_REVIEW refunds created 5 hours ago (older than unfinished ones, must be excluded from oldest age)
+        for (int i = 1; i <= 2; i++) {
+            String payId = "pay_bm_mr_" + i;
+            insertSucceededPayment(payId, "chk_bm_mr_" + i, "mpt_bm_mr_" + i, 10000L, "TWD");
+            String rfdId = "rfd_bm_mr_" + i;
+            Instant fiveHoursAgo = T0.minus(Duration.ofHours(5));
+            insertPendingRefundAt(rfdId, payId, "chk_bm_mr_" + i, "ord_bm_mr_" + i, fiveHoursAgo);
+            dsl.update(REFUNDS)
+                    .set(REFUNDS.STATUS, "PROCESSING")
+                    .set(REFUNDS.ATTEMPT_COUNT, 6)
+                    .set(REFUNDS.NEXT_ATTEMPT_AT, fiveHoursAgo.plusSeconds(120))
+                    .set(REFUNDS.UPDATED_AT, fiveHoursAgo)
+                    .where(REFUNDS.REFUND_ID.eq(rfdId))
+                    .execute();
+            dsl.update(REFUNDS)
+                    .set(REFUNDS.STATUS, "MANUAL_REVIEW")
+                    .set(REFUNDS.AUTO_RETRY, false)
+                    .setNull(REFUNDS.NEXT_ATTEMPT_AT)
+                    .setNull(REFUNDS.LEASE_TOKEN)
+                    .set(REFUNDS.LAST_FAILURE_CODE, "PROVIDER_REJECTED")
+                    .set(REFUNDS.UPDATED_AT, fiveHoursAgo)
+                    .where(REFUNDS.REFUND_ID.eq(rfdId))
+                    .execute();
+        }
+
+        // Seed 1 PENDING refund created 120s ago and 1 PROCESSING refund created 30s ago
+        insertSucceededPayment("pay_bm_old", "chk_bm_old", "mpt_bm_old", 10000L, "TWD");
+        insertPendingRefundAt("rfd_bm_old", "pay_bm_old", "chk_bm_old", "ord_bm_old", T0.minusSeconds(120));
+
+        insertSucceededPayment("pay_bm_new", "chk_bm_new", "mpt_bm_new", 10000L, "TWD");
+        insertPendingRefundAt("rfd_bm_new", "pay_bm_new", "chk_bm_new", "ord_bm_new", T0.minusSeconds(30));
+        dsl.update(REFUNDS)
+                .set(REFUNDS.STATUS, "PROCESSING")
+                .set(REFUNDS.ATTEMPT_COUNT, 1)
+                .set(REFUNDS.NEXT_ATTEMPT_AT, T0.plusSeconds(60))
+                .set(REFUNDS.UPDATED_AT, T0.minusSeconds(30))
+                .where(REFUNDS.REFUND_ID.eq("rfd_bm_new"))
+                .execute();
+
+        metrics.sample();
+        assertThat(meterRegistry.get(PaymentRefundMetrics.REFUNDS_MANUAL_REVIEW).gauge().value())
+                .isEqualTo(manualBefore + 2.0);
+        assertThat(meterRegistry.get(PaymentRefundMetrics.OLDEST_REFUND_SECONDS).gauge().value())
+                .isEqualTo(120.0);
+    }
+
+    private String seedAdminRetryRefund(String paymentId, String checkoutId, String providerTxId) {
+        insertSucceededPayment(paymentId, checkoutId, providerTxId, 10000L, "TWD");
+        String refundId = "rfd_" + paymentId;
+        insertPendingRefundAt(refundId, paymentId, checkoutId, "ord_" + paymentId, T0);
+        // Advance PENDING -> PROCESSING -> MANUAL_REVIEW -> PROCESSING (admin retry: auto_retry=false, lease_token=null)
+        dsl.update(REFUNDS)
+                .set(REFUNDS.STATUS, "PROCESSING")
+                .set(REFUNDS.ATTEMPT_COUNT, 6)
+                .set(REFUNDS.NEXT_ATTEMPT_AT, T0.plusSeconds(120))
+                .set(REFUNDS.UPDATED_AT, T0)
+                .where(REFUNDS.REFUND_ID.eq(refundId))
+                .execute();
+        dsl.update(REFUNDS)
+                .set(REFUNDS.STATUS, "MANUAL_REVIEW")
+                .set(REFUNDS.AUTO_RETRY, false)
+                .setNull(REFUNDS.NEXT_ATTEMPT_AT)
+                .setNull(REFUNDS.LEASE_TOKEN)
+                .set(REFUNDS.LAST_FAILURE_CODE, "PROVIDER_REJECTED")
+                .set(REFUNDS.UPDATED_AT, T0)
+                .where(REFUNDS.REFUND_ID.eq(refundId))
+                .execute();
+        dsl.update(REFUNDS)
+                .set(REFUNDS.STATUS, "PROCESSING")
+                .set(REFUNDS.AUTO_RETRY, false)
+                .setNull(REFUNDS.LEASE_TOKEN)
+                .setNull(REFUNDS.PROVIDER_ACCEPTED_AT)
+                .set(REFUNDS.NEXT_ATTEMPT_AT, clock.instant().truncatedTo(ChronoUnit.MICROS))
+                .set(REFUNDS.UPDATED_AT, clock.instant().truncatedTo(ChronoUnit.MICROS))
+                .where(REFUNDS.REFUND_ID.eq(refundId))
+                .execute();
+        return refundId;
+    }
+
+    private void insertPendingRefundAt(
+            String refundId, String paymentId, String checkoutId, String orderId, Instant createdAt) {
+        dsl.insertInto(REFUNDS)
+                .set(REFUNDS.REFUND_ID, refundId)
+                .set(REFUNDS.PAYMENT_ID, paymentId)
+                .set(REFUNDS.CHECKOUT_ID, checkoutId)
+                .set(REFUNDS.ORDER_ID, orderId)
+                .set(REFUNDS.PROVIDER, "mock")
+                .set(REFUNDS.AMOUNT_MINOR, 10000L)
+                .set(REFUNDS.CURRENCY, "TWD")
+                .set(REFUNDS.REASON_CODE, "ORDER_CANCELLED")
+                .set(REFUNDS.STATUS, "PENDING")
+                .set(REFUNDS.ATTEMPT_COUNT, 0)
+                .set(REFUNDS.AUTO_RETRY, true)
+                .set(REFUNDS.NEXT_ATTEMPT_AT, createdAt)
+                .set(REFUNDS.CREATED_AT, createdAt)
+                .set(REFUNDS.UPDATED_AT, createdAt)
+                .execute();
     }
 
     private void insertPendingPayment(String paymentId, String checkoutId, long amountMinor, String currency) {

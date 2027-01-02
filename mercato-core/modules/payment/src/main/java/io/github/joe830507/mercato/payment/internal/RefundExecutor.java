@@ -1,11 +1,13 @@
 package io.github.joe830507.mercato.payment.internal;
 
+import io.github.joe830507.mercato.libs.observability.CorrelationId;
 import io.github.joe830507.mercato.payment.internal.RefundStateService.ClaimMode;
 import io.github.joe830507.mercato.payment.internal.RefundStateService.ClaimedRefund;
 import io.github.joe830507.mercato.payment.internal.gateway.PaymentGateway;
 import io.github.joe830507.mercato.payment.internal.gateway.RefundQuery;
 import io.github.joe830507.mercato.payment.internal.gateway.RefundRequest;
 import io.github.joe830507.mercato.payment.internal.gateway.RefundResult;
+import java.sql.SQLException;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -18,6 +20,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.slf4j.MDC;
 import org.springframework.beans.factory.DisposableBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnExpression;
 import org.springframework.stereotype.Component;
@@ -126,40 +129,42 @@ class RefundExecutor implements DisposableBean {
     void processClaimed(ClaimedRefund claimed) {
         Objects.requireNonNull(claimed, "claimed");
 
-        if (claimed.mode() == ClaimMode.DIRECT_REFUND) {
-            if (isLeaseExpired(claimed)) {
-                abandonExpiredLease(claimed, "direct_refund");
-                return;
-            }
-            RefundResult result = callRefund(claimed);
-            refundStateService.recordOutcome(claimed, result);
-            return;
-        }
-
-        // QUERY_THEN_REFUND or QUERY_ONLY: always query the provider first.
-        RefundResult queryResult = paymentGateway.queryRefund(new RefundQuery(
-                claimed.refundId(),
-                claimed.paymentTransactionId(),
-                claimed.providerRefundId()));
-
-        if (claimed.mode() == ClaimMode.QUERY_ONLY) {
-            refundStateService.recordOutcome(claimed, queryResult);
-            return;
-        }
-
-        // QUERY_THEN_REFUND:
-        // Only NotFound or explicit Failed may proceed to send refund; Succeeded, Processing,
-        // and Indeterminate are recorded directly without calling refund again.
-        switch (queryResult) {
-            case RefundResult.Succeeded _, RefundResult.Processing _, RefundResult.Indeterminate _ ->
-                    refundStateService.recordOutcome(claimed, queryResult);
-            case RefundResult.NotFound _, RefundResult.Failed _ -> {
+        try (MDC.MDCCloseable ignored = MDC.putCloseable(CorrelationId.MDC_KEY, CorrelationId.current())) {
+            if (claimed.mode() == ClaimMode.DIRECT_REFUND) {
                 if (isLeaseExpired(claimed)) {
-                    abandonExpiredLease(claimed, "retry_after_query");
+                    abandonExpiredLease(claimed, "direct_refund");
                     return;
                 }
-                RefundResult refundResult = callRefund(claimed);
-                refundStateService.recordOutcome(claimed, refundResult);
+                RefundResult result = callRefund(claimed);
+                refundStateService.recordOutcome(claimed, result);
+                return;
+            }
+
+            // QUERY_THEN_REFUND or QUERY_ONLY: always query the provider first.
+            RefundResult queryResult = paymentGateway.queryRefund(new RefundQuery(
+                    claimed.refundId(),
+                    claimed.paymentTransactionId(),
+                    claimed.providerRefundId()));
+
+            if (claimed.mode() == ClaimMode.QUERY_ONLY) {
+                refundStateService.recordOutcome(claimed, queryResult);
+                return;
+            }
+
+            // QUERY_THEN_REFUND:
+            // Only NotFound or explicit Failed may proceed to send refund; Succeeded, Processing,
+            // and Indeterminate are recorded directly without calling refund again.
+            switch (queryResult) {
+                case RefundResult.Succeeded _, RefundResult.Processing _, RefundResult.Indeterminate _ ->
+                        refundStateService.recordOutcome(claimed, queryResult);
+                case RefundResult.NotFound _, RefundResult.Failed _ -> {
+                    if (isLeaseExpired(claimed)) {
+                        abandonExpiredLease(claimed, "retry_after_query");
+                        return;
+                    }
+                    RefundResult refundResult = callRefund(claimed);
+                    refundStateService.recordOutcome(claimed, refundResult);
+                }
             }
         }
     }
@@ -186,13 +191,25 @@ class RefundExecutor implements DisposableBean {
     }
 
     private void processClaimedSafely(ClaimedRefund claimed) {
-        try {
-            processClaimed(claimed);
-        } catch (RuntimeException ex) {
-            log.error("Unexpected failure processing refund: refundId={}, paymentId={}, exceptionType={}",
-                    claimed.refundId(), claimed.paymentId(), ex.getClass().getName());
-            metrics.recordRefundJobFailed();
+        try (MDC.MDCCloseable ignored = MDC.putCloseable(CorrelationId.MDC_KEY, CorrelationId.current())) {
+            try {
+                processClaimed(claimed);
+            } catch (RuntimeException ex) {
+                log.error("Unexpected failure processing refund: refundId={}, paymentId={}, "
+                                + "exceptionType={}, sqlState={}",
+                        claimed.refundId(), claimed.paymentId(), ex.getClass().getName(), sqlStateOf(ex));
+                metrics.recordRefundJobFailed();
+            }
         }
+    }
+
+    static String sqlStateOf(Throwable ex) {
+        for (Throwable cause = ex; cause != null; cause = cause.getCause()) {
+            if (cause instanceof SQLException sqlEx && sqlEx.getSQLState() != null) {
+                return sqlEx.getSQLState();
+            }
+        }
+        return "none";
     }
 
     @Override
