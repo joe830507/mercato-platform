@@ -8,3 +8,8 @@ mercato:
       # Spring caches the contexts of finished test classes, whose database is already stopped. A purge there
       # would log errors in the middle of another test.
       client-info-purge-initial-delay: 1d
+  inventory:
+    # For the same reason: one sample at startup only, and no reconciliation in a cached context
+    metrics-sample-interval: 1d
+    reconcile:
+      initial-delay: 1d

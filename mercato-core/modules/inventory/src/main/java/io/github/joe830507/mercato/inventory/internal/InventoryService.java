@@ -13,6 +13,7 @@ import io.github.joe830507.mercato.inventory.api.ReservationStatus;
 import io.github.joe830507.mercato.inventory.api.ReserveResult;
 import io.github.joe830507.mercato.inventory.api.StockAdjustment;
 import io.github.joe830507.mercato.inventory.api.StockLevel;
+import io.github.joe830507.mercato.inventory.internal.InventoryMetrics.Operation;
 import io.github.joe830507.mercato.inventory.internal.InventoryRepository.StockChange;
 import io.github.joe830507.mercato.inventory.internal.jooq.tables.records.StockMovementRecord;
 import io.github.joe830507.mercato.libs.observability.CorrelationId;
@@ -48,16 +49,19 @@ class InventoryService implements InventoryModuleApi {
     private final InventoryRepository repository;
     private final TransactionTemplate transaction;
     private final Clock clock;
+    private final InventoryMetrics metrics;
     private final int maxQuantityPerLine;
 
     InventoryService(
             InventoryRepository repository,
             PlatformTransactionManager transactionManager,
             Clock clock,
+            InventoryMetrics metrics,
             @Value("${mercato.inventory.max-quantity-per-line:99}") int maxQuantityPerLine
     ) {
         this.repository = repository;
         this.clock = clock;
+        this.metrics = metrics;
         this.maxQuantityPerLine = maxQuantityPerLine;
         this.transaction = new TransactionTemplate(transactionManager);
         // A savepoint inside a caller's transaction, a new transaction otherwise. A refused command
@@ -72,7 +76,7 @@ class InventoryService implements InventoryModuleApi {
             throw new IllegalArgumentException("paymentDeadlineAt must not be null");
         }
         requireValidLines(lines);
-        return inTransaction(tx -> {
+        return inTransaction(Operation.RESERVE, tx -> {
             Instant now = clock.instant();
             String correlationId = CorrelationId.current();
             if (!repository.insertReservationIfAbsent(checkoutId, HELD, paymentDeadlineAt, now)) {
@@ -116,7 +120,7 @@ class InventoryService implements InventoryModuleApi {
     @Override
     public CommandResult commit(String checkoutId) {
         requireCheckoutId(checkoutId);
-        return inTransaction(tx -> {
+        return inTransaction(Operation.COMMAND, tx -> {
             Optional<ReservationStatus> current = repository.lockReservation(checkoutId);
             if (current.isEmpty()) {
                 return new CommandResult(CommandResult.Outcome.NOT_FOUND, null);
@@ -132,7 +136,7 @@ class InventoryService implements InventoryModuleApi {
     @Override
     public CommandResult release(String checkoutId) {
         requireCheckoutId(checkoutId);
-        return inTransaction(tx -> {
+        return inTransaction(Operation.COMMAND, tx -> {
             if (repository.insertReservationIfAbsent(checkoutId, RELEASED, null, clock.instant())) {
                 return applied(RELEASED);
             }
@@ -146,7 +150,7 @@ class InventoryService implements InventoryModuleApi {
     @Override
     public CommandResult cancelRestock(String checkoutId) {
         requireCheckoutId(checkoutId);
-        return inTransaction(tx -> {
+        return inTransaction(Operation.COMMAND, tx -> {
             if (repository.insertReservationIfAbsent(checkoutId, CANCELLED_RESTOCKED, null, clock.instant())) {
                 return applied(CANCELLED_RESTOCKED);
             }
@@ -168,7 +172,7 @@ class InventoryService implements InventoryModuleApi {
     @Override
     public CommandResult reacquire(String checkoutId) {
         requireCheckoutId(checkoutId);
-        return inTransaction(tx -> {
+        return inTransaction(Operation.COMMAND, tx -> {
             Optional<ReservationStatus> current = repository.lockReservation(checkoutId);
             if (current.isEmpty()) {
                 return new CommandResult(CommandResult.Outcome.NOT_FOUND, null);
@@ -201,13 +205,17 @@ class InventoryService implements InventoryModuleApi {
     }
 
     AdjustmentResult adjust(StockAdjustment adjustment) {
-        return inTransaction(tx -> {
-            AdjustmentResult result = applyAdjustment(adjustment, clock.instant());
-            if (result.outcome() != AdjustmentOutcome.APPLIED) {
+        AdjustmentResult result = inTransaction(Operation.ADJUST, tx -> {
+            AdjustmentResult applied = applyAdjustment(adjustment, clock.instant());
+            if (applied.outcome() != AdjustmentOutcome.APPLIED) {
                 tx.setRollbackOnly();
             }
-            return result;
+            return applied;
         });
+        if (result.outcome() == AdjustmentOutcome.APPLIED) {
+            metrics.adjusted(adjustment.quantityDelta());
+        }
+        return result;
     }
 
     /**
@@ -305,7 +313,7 @@ class InventoryService implements InventoryModuleApi {
     }
 
     /** Every stock write goes through here: a savepoint or transaction with bounded waits. */
-    private <T> T inTransaction(TransactionCallback<T> work) {
+    private <T> T inTransaction(Operation operation, TransactionCallback<T> work) {
         try {
             return transaction.execute(tx -> {
                 repository.limitWaits();
@@ -318,6 +326,9 @@ class InventoryService implements InventoryModuleApi {
                 cause.addSuppressed(e);
                 throw cause;
             }
+            throw e;
+        } catch (RuntimeException e) {
+            metrics.countLockTimeout(operation, e);
             throw e;
         }
     }

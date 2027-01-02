@@ -240,6 +240,100 @@ class InventoryRepository {
                 .fetchOptional();
     }
 
+    record Overdue(long count, Optional<Instant> oldestDeadline) {
+    }
+
+    /** {@code HELD} reservations whose payment deadline is before {@code now}. */
+    Overdue findOverdueHeld(Instant now) {
+        return dsl.select(DSL.count(), DSL.min(RESERVATION.PAYMENT_DEADLINE_AT))
+                .from(RESERVATION)
+                .where(RESERVATION.STATUS.eq(ReservationStatus.HELD.name()))
+                .and(RESERVATION.PAYMENT_DEADLINE_AT.lt(now))
+                .fetchSingle(row -> new Overdue(row.value1(), Optional.ofNullable(row.value2())));
+    }
+
+    /** A SKU whose stock row, ledger sums and {@code HELD} lines differ; sums are null without rows. */
+    record StockMismatch(
+            String skuId,
+            long availableQty,
+            Long ledgerAvailable,
+            long reservedQty,
+            Long ledgerReserved,
+            Long held
+    ) {
+    }
+
+    /** The first query of section 11 of the design. One statement, so it sees one moment, without locks. */
+    List<StockMismatch> findStockMismatches() {
+        return jdbc.sql("""
+                        WITH ledger AS (
+                            SELECT sku_id, SUM(available_delta) AS available_sum, SUM(reserved_delta) AS reserved_sum
+                              FROM mercato_inventory.stock_movement
+                             GROUP BY sku_id
+                        ), held AS (
+                            SELECT l.sku_id, SUM(l.quantity) AS held_sum
+                              FROM mercato_inventory.reservation_line l
+                              JOIN mercato_inventory.reservation r USING (checkout_id)
+                             WHERE r.status = 'HELD'
+                             GROUP BY l.sku_id
+                        )
+                        SELECT s.sku_id, s.available_qty, g.available_sum, s.reserved_qty, g.reserved_sum, h.held_sum
+                          FROM mercato_inventory.stock s
+                          LEFT JOIN ledger g USING (sku_id)
+                          LEFT JOIN held h USING (sku_id)
+                         WHERE s.available_qty <> COALESCE(g.available_sum, 0)
+                            OR s.reserved_qty <> COALESCE(g.reserved_sum, 0)
+                            OR s.reserved_qty <> COALESCE(h.held_sum, 0)
+                         ORDER BY s.sku_id
+                        """)
+                .query((rs, row) -> new StockMismatch(
+                        rs.getString("sku_id"),
+                        rs.getLong("available_qty"),
+                        rs.getObject("available_sum", Long.class),
+                        rs.getLong("reserved_qty"),
+                        rs.getObject("reserved_sum", Long.class),
+                        rs.getObject("held_sum", Long.class)))
+                .list();
+    }
+
+    /** A movement whose quantities before do not continue from the SKU's previous movement. */
+    record LedgerBreak(
+            String skuId,
+            long movementId,
+            long availableBefore,
+            long previousAvailable,
+            long reservedBefore,
+            long previousReserved
+    ) {
+    }
+
+    /** The second query of section 11 of the design, reduced to the first break of each SKU. */
+    List<LedgerBreak> findLedgerBreaks() {
+        return jdbc.sql("""
+                        SELECT DISTINCT ON (sku_id)
+                               sku_id, movement_id, available_before, previous_available,
+                               reserved_before, previous_reserved
+                          FROM (
+                                SELECT sku_id, movement_id, available_before, reserved_before,
+                                       LAG(available_after, 1, 0) OVER w AS previous_available,
+                                       LAG(reserved_after, 1, 0)  OVER w AS previous_reserved
+                                  FROM mercato_inventory.stock_movement
+                                WINDOW w AS (PARTITION BY sku_id ORDER BY movement_id)
+                               ) chain
+                         WHERE available_before <> previous_available
+                            OR reserved_before <> previous_reserved
+                         ORDER BY sku_id, movement_id
+                        """)
+                .query((rs, row) -> new LedgerBreak(
+                        rs.getString("sku_id"),
+                        rs.getLong("movement_id"),
+                        rs.getLong("available_before"),
+                        rs.getLong("previous_available"),
+                        rs.getLong("reserved_before"),
+                        rs.getLong("previous_reserved")))
+                .list();
+    }
+
     private InsertSetMoreStep<StockMovementRecord> movement(
             MovementType type,
             String skuId,
