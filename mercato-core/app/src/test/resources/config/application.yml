@@ -18,3 +18,8 @@ mercato:
     metrics-sample-interval: 1d
     expiry-scan:
       interval: 1d
+  payment:
+    # Same reason: avoid polling a stopped Testcontainers database from cached test contexts
+    metrics-sample-interval: 1d
+    refund:
+      scan-interval: 1d

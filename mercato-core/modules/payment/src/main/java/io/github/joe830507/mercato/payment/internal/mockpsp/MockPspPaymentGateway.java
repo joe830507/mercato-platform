@@ -293,12 +293,11 @@ final class MockPspPaymentGateway implements PaymentGateway {
 
     private RefundResult doQueryRefund(RefundQuery query) {
         Instant now = nowMicros();
-        Optional<TxRow> row;
-        if (query.providerRefundId() != null) {
+        // Resolve authoritatively by refundId with precedence: SUCCEEDED > PROCESSING > latest FAILED.
+        // providerRefundId is only a fallback hint so an earlier failed attempt never hides a newer success.
+        Optional<TxRow> row = findRefundByPriority(query.refundId());
+        if (row.isEmpty() && query.providerRefundId() != null) {
             row = findTransactionById(query.providerRefundId());
-        } else {
-            row = findActiveTransaction("REFUND", query.refundId())
-                    .or(() -> findLatestTransaction("REFUND", query.refundId()));
         }
 
         RefundResult result;
@@ -565,6 +564,22 @@ final class MockPspPaymentGateway implements PaymentGateway {
     private Optional<TxRow> findTransactionById(String transactionId) {
         return jdbcClient.sql("SELECT * FROM mercato_mock_psp.transactions WHERE transaction_id = :id")
                 .param("id", transactionId)
+                .query(MockPspPaymentGateway::mapTxRow)
+                .optional();
+    }
+
+    private Optional<TxRow> findRefundByPriority(String refundId) {
+        return jdbcClient.sql("""
+                SELECT * FROM mercato_mock_psp.transactions
+                WHERE kind = 'REFUND' AND merchant_reference = :merchantReference
+                ORDER BY CASE status
+                    WHEN 'SUCCEEDED' THEN 0
+                    WHEN 'PROCESSING' THEN 1
+                    ELSE 2
+                END ASC, created_at DESC, transaction_id DESC
+                LIMIT 1
+                """)
+                .param("merchantReference", refundId)
                 .query(MockPspPaymentGateway::mapTxRow)
                 .optional();
     }

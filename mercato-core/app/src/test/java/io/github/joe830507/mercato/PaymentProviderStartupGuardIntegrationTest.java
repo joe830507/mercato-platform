@@ -160,19 +160,21 @@ class PaymentProviderStartupGuardIntegrationTest {
 
     private static void assertStartupFailsWithoutLeaking(
             CapturedOutput output, List<String> secretProbes, String expectedErrorFragment, String... properties) {
-        Throwable thrown = null;
-        try (ConfigurableApplicationContext ignored = start(null, properties)) {
-            throw new AssertionError("Expected startup failure for " + expectedErrorFragment);
-        } catch (Throwable ex) {
-            thrown = ex;
-        }
-        String stackTrace = stackTraceOf(thrown);
-        assertThat(stackTrace).contains(expectedErrorFragment);
-        String allOutput = output.getAll();
-        for (String probe : secretProbes) {
-            assertThat(stackTrace).as("Stack trace must not contain secret %s", probe).doesNotContain(probe);
-            assertThat(allOutput).as("Startup output must not contain secret %s", probe).doesNotContain(probe);
-        }
+        assertThatThrownBy(() -> start(null, properties).close())
+                .as("Expected startup failure for %s", expectedErrorFragment)
+                .satisfies(thrown -> {
+                    String stackTrace = stackTraceOf(thrown);
+                    assertThat(stackTrace).contains(expectedErrorFragment);
+                    String allOutput = output.getAll();
+                    for (String probe : secretProbes) {
+                        assertThat(stackTrace)
+                                .as("Stack trace must not contain secret %s", probe)
+                                .doesNotContain(probe);
+                        assertThat(allOutput)
+                                .as("Startup output must not contain secret %s", probe)
+                                .doesNotContain(probe);
+                    }
+                });
     }
 
     private static String stackTraceOf(Throwable t) {

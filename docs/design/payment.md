@@ -1075,6 +1075,21 @@ sequenceDiagram
 * **金流商回「已受理、處理中」**：不算失敗、不消耗次數，每 10 分鐘查一次，從第一次受理算起最長 24 小時，超過轉 `MANUAL_REVIEW`（`PENDING_TIMEOUT`）。
 * 每 5 秒掃一次，同時最多 5 筆。金額不符直接轉 `MANUAL_REVIEW`（`AMOUNT_MISMATCH`），不重試。
 
+**退款失敗代碼（`refunds.last_failure_code`）**
+
+| `last_failure_code` | 來源 | 意思 |
+| ----- | ----- | ----- |
+| `PROVIDER_REJECTED` | 金流商 | 金流商明確拒絕退款，或其他無法對應的拒絕原因 |
+| `INSUFFICIENT_FUNDS` | 金流商 | 商戶於金流商帳戶餘額不足，無法退款 |
+| `CARD_EXPIRED` | 金流商 | 原付款卡片已過期或失效，金流商無法原路退回 |
+| `INVALID_REQUEST` | 金流商 | 金流商回報退款請求無效（例如原交易不存在、不可退款或已退過） |
+| `PROVIDER_INDETERMINATE` | 系統 | 呼叫金流商逾時、斷線、5xx 或回應不明，無法確定結果 |
+| `NOT_PROCESSED` | 系統 | 連續當機或重試機會耗盡後，向金流商查詢仍查無此筆退款 |
+| `PENDING_TIMEOUT` | 系統 | 金流商受理後持續處理中超過最長等待時間（預設 24 小時） |
+| `AMOUNT_MISMATCH` | 系統 | 金流商回報的退款金額或幣別與我方紀錄不符 |
+
+轉接器負責把金流商的明確失敗代碼對應到前四項，對不到的用 `PROVIDER_REJECTED`，原始代碼只進日誌。
+
 **為什麼每次都先查**：金流商的冪等鍵通常只保留一段時間，過了就會當成新的退款。例如 [Stripe 在至少 24 小時後刪除](https://docs.stripe.com/api/idempotent_requests)。自動重試都在 9 小時內，但後台重試可能在幾天後。先查的結果不受保留時間影響；冪等鍵則補上「查詢當下請求還在路上」的空隙。兩層都要有。
 
 ### 6.3 後台重試
@@ -1341,6 +1356,10 @@ public record PaymentQuery(String paymentId, String transactionId, Instant creat
 /** refundId is also the provider's idempotency key and never changes. */
 public record RefundRequest(String refundId, String paymentId, String paymentTransactionId,
                             long amountMinor, String currency) {}
+/**
+ * Must resolve authoritatively by refundId with precedence: SUCCEEDED > PROCESSING > latest FAILED.
+ * providerRefundId is only a hint and must never hide a newer attempt after an earlier failure.
+ */
 public record RefundQuery(String refundId, String paymentTransactionId, String providerRefundId) {}
 
 public sealed interface PaymentResult {
@@ -1396,7 +1415,7 @@ public interface WebhookAdapter {
 | `charge` | 建立並確認 PaymentIntent：`confirm=true`、`error_on_requires_action=true`，`metadata` 放 `paymentId`，冪等鍵為 `paymentId` | 卡片被拒轉 `Failed`；需要 3D 驗證的卡當作被拒，轉 `Failed`，原因是 `AUTHENTICATION_REQUIRED`，見[已定事項](#183-已定事項) |
 | `queryPayment` | 有編號就直接讀取；沒有編號就以 `created` 範圍[列出 PaymentIntent](https://docs.stripe.com/api/payment_intents/list)，比對 `metadata` | 不用 Search：[剛建立的資料不保證查得到](https://docs.stripe.com/search)。也不可用重送建立來查詢 |
 | `refund` | 建立 Refund，`metadata` 放 `refundId`，冪等鍵為 `refundId` | 狀態 `pending`、`requires_action` 轉 `Processing`；`failed`、`canceled` 轉 `Failed` |
-| `queryRefund` | 有編號直接讀取，否則依 PaymentIntent 列出再比對 `metadata` | – |
+| `queryRefund` | 一律依 PaymentIntent 列出全部 Refund 再比對 `metadata` 的 `refundId`，回傳優先順序為成功 > 處理中 > 最近一次失敗；不可只讀舊的 `providerRefundId`（避免舊失敗紀錄遮蔽重送後的新成功退款） | `providerRefundId` 僅作輔助 |
 | `fetchSettlementRecords` | 列出 Balance Transaction，以來源的 Charge 或 Refund 的金額與建立時間為準 | 範圍前後多抓一小時再過濾，避免入帳時間與建立時間差幾秒 |
 | `WebhookAdapter` | `Stripe-Signature` 的 `t` 與 `v1`，待簽內容同樣是時間戳、`.`、原始主體，容許 5 分鐘 | 訂閱 `charge.succeeded`（自帶卡別與時間）、`payment_intent.payment_failed`、`refund.*`。雜湊排除會變動的欄位 |
 

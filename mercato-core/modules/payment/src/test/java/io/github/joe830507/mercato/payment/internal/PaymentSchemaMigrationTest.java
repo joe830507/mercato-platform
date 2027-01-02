@@ -162,6 +162,172 @@ class PaymentSchemaMigrationTest {
     }
 
     @Test
+    void refundStateMachineGuardEnforcesAll16Transitions() throws Exception {
+        List<String> statuses = List.of("PENDING", "PROCESSING", "SUCCEEDED", "MANUAL_REVIEW");
+        int checked = 0;
+        try (Connection conn = connect()) {
+            for (String from : statuses) {
+                for (String to : statuses) {
+                    checked++;
+                    String suffix = from.toLowerCase() + "_to_" + to.toLowerCase();
+                    String paymentId = "pay_rsm_" + suffix;
+                    String refundId = "rfd_rsm_" + suffix;
+                    insertPendingPayment(conn, paymentId, "chk_rsm_" + suffix, "buyer_rsm", "key_" + suffix, 10000L, "TWD");
+                    succeedPayment(conn, paymentId, "mpt_rsm_" + suffix, T0.plusSeconds(1));
+                    insertPendingRefund(conn, refundId, paymentId, "chk_rsm_" + suffix, "ord_rsm_" + suffix, 10000L, "TWD");
+
+                    // Advance refund to the desired `from` state via valid transitions.
+                    switch (from) {
+                        case "PENDING" -> { }
+                        case "PROCESSING" -> transitionRefundToProcessing(conn, refundId);
+                        case "MANUAL_REVIEW" -> {
+                            transitionRefundToProcessing(conn, refundId);
+                            transitionRefundToManualReview(conn, refundId);
+                        }
+                        case "SUCCEEDED" -> transitionRefundToSucceeded(conn, refundId, "mrf_rsm_" + suffix);
+                        default -> throw new IllegalStateException("Unexpected status: " + from);
+                    }
+
+                    boolean allowed = from.equals(to)
+                            || ("PENDING".equals(from) && ("PROCESSING".equals(to) || "SUCCEEDED".equals(to)))
+                            || ("PROCESSING".equals(from) && ("SUCCEEDED".equals(to) || "MANUAL_REVIEW".equals(to)))
+                            || ("MANUAL_REVIEW".equals(from) && ("PROCESSING".equals(to) || "SUCCEEDED".equals(to)));
+
+                    if (allowed) {
+                        attemptRefundTransition(conn, refundId, from, to, "mrf_rsm_to_" + suffix);
+                        try (PreparedStatement ps = conn.prepareStatement(
+                                "SELECT status FROM mercato_payment.refunds WHERE refund_id = ?")) {
+                            ps.setString(1, refundId);
+                            try (ResultSet rs = ps.executeQuery()) {
+                                assertThat(rs.next()).isTrue();
+                                assertThat(rs.getString("status")).isEqualTo(to);
+                            }
+                        }
+                    } else {
+                        assertThatThrownBy(() -> attemptRefundTransition(conn, refundId, from, to, "mrf_rsm_to_" + suffix))
+                                .as("Transition %s -> %s must be rejected by guard_refund", from, to)
+                                .isInstanceOf(SQLException.class)
+                                .hasMessageContaining("is not permitted");
+                    }
+                }
+            }
+        }
+        assertThat(checked).isEqualTo(16);
+    }
+
+    private static void transitionRefundToProcessing(Connection conn, String refundId) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement("""
+                UPDATE mercato_payment.refunds
+                SET status = 'PROCESSING',
+                    attempt_count = 1,
+                    last_attempt_at = ?,
+                    next_attempt_at = ?,
+                    lease_token = ?,
+                    updated_at = ?
+                WHERE refund_id = ?
+                """)) {
+            ps.setObject(1, utc(T0.plusSeconds(10)));
+            ps.setObject(2, utc(T0.plusSeconds(130)));
+            ps.setObject(3, UUID.randomUUID());
+            ps.setObject(4, utc(T0.plusSeconds(10)));
+            ps.setString(5, refundId);
+            ps.executeUpdate();
+        }
+    }
+
+    private static void transitionRefundToManualReview(Connection conn, String refundId) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement("""
+                UPDATE mercato_payment.refunds
+                SET status = 'MANUAL_REVIEW',
+                    auto_retry = false,
+                    next_attempt_at = NULL,
+                    lease_token = NULL,
+                    last_failure_code = 'PROVIDER_REJECTED',
+                    updated_at = ?
+                WHERE refund_id = ?
+                """)) {
+            ps.setObject(1, utc(T0.plusSeconds(20)));
+            ps.setString(2, refundId);
+            ps.executeUpdate();
+        }
+    }
+
+    private static void transitionRefundToSucceeded(Connection conn, String refundId, String providerRefundId)
+            throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement("""
+                UPDATE mercato_payment.refunds
+                SET status = 'SUCCEEDED',
+                    next_attempt_at = NULL,
+                    lease_token = NULL,
+                    settlement_method = 'PROVIDER',
+                    provider_refund_id = ?,
+                    provider_processed_at = ?,
+                    completed_at = ?,
+                    updated_at = ?
+                WHERE refund_id = ?
+                """)) {
+            ps.setString(1, providerRefundId);
+            ps.setObject(2, utc(T0.plusSeconds(30)));
+            ps.setObject(3, utc(T0.plusSeconds(30)));
+            ps.setObject(4, utc(T0.plusSeconds(30)));
+            ps.setString(5, refundId);
+            ps.executeUpdate();
+        }
+    }
+
+    private static void attemptRefundTransition(
+            Connection conn, String refundId, String from, String to, String providerRefundId) throws SQLException {
+        if ("SUCCEEDED".equals(from) && !"SUCCEEDED".equals(to)) {
+            // Keep immutable settlement columns unchanged so guard_refund hits the transition rule directly.
+            try (PreparedStatement ps = conn.prepareStatement(
+                    "UPDATE mercato_payment.refunds SET status = ?, updated_at = ? WHERE refund_id = ?")) {
+                ps.setString(1, to);
+                ps.setObject(2, utc(T0.plusSeconds(40)));
+                ps.setString(3, refundId);
+                ps.executeUpdate();
+            }
+            return;
+        }
+        switch (to) {
+            case "PENDING" -> {
+                try (PreparedStatement ps = conn.prepareStatement("""
+                        UPDATE mercato_payment.refunds
+                        SET status = 'PENDING',
+                            attempt_count = 0,
+                            auto_retry = true,
+                            next_attempt_at = ?,
+                            lease_token = NULL,
+                            updated_at = ?
+                        WHERE refund_id = ?
+                        """)) {
+                    ps.setObject(1, utc(T0.plusSeconds(40)));
+                    ps.setObject(2, utc(T0.plusSeconds(40)));
+                    ps.setString(3, refundId);
+                    ps.executeUpdate();
+                }
+            }
+            case "PROCESSING" -> transitionRefundToProcessing(conn, refundId);
+            case "MANUAL_REVIEW" -> transitionRefundToManualReview(conn, refundId);
+            case "SUCCEEDED" -> {
+                if ("SUCCEEDED".equals(from)) {
+                    try (PreparedStatement ps = conn.prepareStatement("""
+                            UPDATE mercato_payment.refunds
+                            SET review_reason = 'FAILED_AFTER_SUCCESS', updated_at = ?
+                            WHERE refund_id = ?
+                            """)) {
+                        ps.setObject(1, utc(T0.plusSeconds(40)));
+                        ps.setString(2, refundId);
+                        ps.executeUpdate();
+                    }
+                } else {
+                    transitionRefundToSucceeded(conn, refundId, providerRefundId);
+                }
+            }
+            default -> throw new IllegalStateException("Unexpected target status: " + to);
+        }
+    }
+
+    @Test
     void reconciliationImmutabilityAndDeferredReportCompletenessWork() throws Exception {
         try (Connection conn = connect()) {
             conn.setAutoCommit(false);
