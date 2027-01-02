@@ -13,3 +13,7 @@ mercato:
     metrics-sample-interval: 1d
     reconcile:
       initial-delay: 1d
+  ordering:
+    # Same reason: keep the bean wired, but do not run expiry scans against a stopped test database
+    expiry-scan:
+      interval: 1d

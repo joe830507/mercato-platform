@@ -67,6 +67,10 @@ mercato:
     orphan-scan:
       enabled: false
       interval: 5m
+  ordering:
+    expiry-scan:
+      enabled: true
+      interval: 10s
   outbox:
     schema: mercato_outbox
     max-auto-retries: 5
