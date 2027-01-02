@@ -3,7 +3,10 @@ package io.github.joe830507.mercato;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.context.properties.ConfigurationPropertiesBean;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.context.ApplicationContext;
 import org.springframework.context.annotation.Import;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import tools.jackson.databind.JsonNode;
@@ -26,6 +29,19 @@ import tools.jackson.databind.JsonNode;
 )
 @Import(TestTokens.Decoders.class)
 class CartLoweredLimitsIntegrationTest extends CartIntegrationTestBase {
+
+    @Test
+    void allThreeModulesBindTheSamePurchaseLimits(
+            @Autowired ApplicationContext context) {
+        var limits = ConfigurationPropertiesBean.getAll(context)
+                .values().stream().filter(bean -> bean.getAnnotation().prefix().equals("mercato.purchase-limits"))
+                .map(ConfigurationPropertiesBean::getInstance).toList();
+        assertThat(limits).extracting(limit -> limit.getClass().getSimpleName())
+                .containsExactlyInAnyOrder("CartLimits", "CheckoutLimits", "InventoryLimits");
+        assertThat(limits).allSatisfy(limit -> assertThat(limit)
+                .hasFieldOrPropertyWithValue("maxDistinctSkus", 3)
+                .hasFieldOrPropertyWithValue("maxQtyPerSku", 20));
+    }
 
     @Test
     void eachLimitOnlyStopsWhatIsOverIt() {

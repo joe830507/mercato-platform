@@ -45,7 +45,7 @@ paths:
         多送的金額或身分欄位忽略。
       security: [{buyerBearer: []}]
       x-required-permissions: ['checkout:own:create']
-      x-implementation-status: planned
+      x-implementation-status: implemented
       parameters:
         - name: Idempotency-Key
           in: header
@@ -81,7 +81,7 @@ paths:
                 totalAmountMinor: 128000
                 createdAt: '2026-12-26T13:45:12.345Z'
                 paymentDeadlineAt: '2026-12-26T14:00:12.345Z'
-        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '400': {$ref: '#/components/responses/InvalidCheckout'}
         '401': {$ref: '#/components/responses/Unauthenticated'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '409': {$ref: '#/components/responses/CheckoutConflict'}
@@ -570,6 +570,39 @@ components:
             shippedAt: null
             deliveredAt: null
             completedAt: null
+    InvalidCheckout:
+      description: |
+        結帳輸入無效。details.errors 的 field 使用從 0 起算的索引，例如 items[0].quantity。
+        REQUIRED 表示缺少必填欄位或為 null，INVALID_FORMAT 表示字串型別或格式不符，
+        INVALID_VALUE 表示空清單、非正整數、長度不符或含控制字元，
+        DUPLICATE 表示 SKU 重複，LIMIT_EXCEEDED 表示超過購買上限。
+        無法解析 JSON 時省略 errors。任何錯誤都不回顯輸入值。
+      headers:
+        X-Correlation-Id: {$ref: '#/components/headers/CorrelationId'}
+        Cache-Control: {$ref: '#/components/headers/NoStore'}
+      content:
+        application/problem+json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/Problem'
+              - type: object
+                properties:
+                  code: {const: INVALID_REQUEST}
+                  details:
+                    type: object
+                    properties:
+                      errors:
+                        type: array
+                        items:
+                          allOf:
+                            - $ref: '#/components/schemas/FieldError'
+                            - type: object
+                              properties:
+                                field:
+                                  type: string
+                                  pattern: '^(Idempotency-Key|items|items\[[0-9]+\]\.(skuId|quantity|expectedPriceMinor)|recipient(\.(name|phone|address))?)$'
+                                code:
+                                  enum: [REQUIRED, INVALID_FORMAT, INVALID_VALUE, DUPLICATE, LIMIT_EXCEEDED]
     InvalidRequest:
       description: 輸入不合規則，結帳缺少 Idempotency-Key 也是。details.errors 只寫欄位與原因，不含輸入值。
       headers:

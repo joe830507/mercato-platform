@@ -51,6 +51,19 @@ class OrderingMetrics {
 
     OrderingMetrics(MeterRegistry registry) {
         this.registry = registry;
+        for (String result : new String[]{"created", "item_unavailable", "price_changed", "out_of_stock",
+                "replayed", "key_conflict", "in_progress", "rate_limited", "failed"}) {
+            registry.counter("mercato_ordering_checkouts_total", "result", result);
+        }
+        for (String action : new String[]{"resumed", "restarted"}) {
+            registry.counter("mercato_ordering_checkout_takeovers_total", "action", action);
+        }
+        for (String result : new String[]{"released", "already_ordered", "lease_lost", "failed"}) {
+            registry.counter("mercato_ordering_checkout_compensations_total", "result", result);
+        }
+        for (String dependency : new String[]{"catalog", "inventory"}) {
+            registry.counter("mercato_ordering_dependency_failures_total", "dependency", dependency);
+        }
         for (OrderTrigger trigger : OrderTrigger.values()) {
             if (trigger != OrderTrigger.CHECKOUT) {
                 transitions(trigger);
@@ -71,6 +84,22 @@ class OrderingMetrics {
         for (LockOperation op : LockOperation.values()) {
             lockTimeouts(op);
         }
+    }
+
+    void checkout(String result) {
+        registry.counter("mercato_ordering_checkouts_total", "result", result).increment();
+    }
+
+    void takeover(String action) {
+        registry.counter("mercato_ordering_checkout_takeovers_total", "action", action).increment();
+    }
+
+    void compensation(String result) {
+        registry.counter("mercato_ordering_checkout_compensations_total", "result", result).increment();
+    }
+
+    void dependencyFailure(String dependency) {
+        registry.counter("mercato_ordering_dependency_failures_total", "dependency", dependency).increment();
     }
 
     void transitioned(OrderTrigger trigger) {

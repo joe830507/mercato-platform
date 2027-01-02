@@ -27,7 +27,7 @@ public interface InventoryModuleApi {
      * @param paymentDeadlineAt when payment is due; only monitoring uses it, inventory never releases
      *     because of it, and a repeated call keeps the first value
      * @throws IllegalArgumentException if the deadline is missing, or {@code lines} is empty, repeats
-     *     a SKU or asks for more of one than allowed (99 unless configured otherwise)
+     *     a SKU or exceeds either shared purchase limit (default 50 SKUs and 99 of each)
      */
     ReserveResult reserve(String checkoutId, Instant paymentDeadlineAt, List<ReservationLine> lines);
 
