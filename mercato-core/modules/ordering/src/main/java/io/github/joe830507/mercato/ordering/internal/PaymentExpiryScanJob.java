@@ -19,6 +19,9 @@ import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.event.EventListener;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionTemplate;
 
 /**
  * Periodically expires {@code PENDING_PAYMENT} orders whose 15-minute payment deadline has passed
@@ -45,6 +48,7 @@ class PaymentExpiryScanJob implements DisposableBean {
     private final OrderingMetrics metrics;
     private final Clock clock;
     private final Duration interval;
+    private final TransactionTemplate readTransaction;
     private final ThreadPoolTaskScheduler scheduler = new ThreadPoolTaskScheduler();
 
     PaymentExpiryScanJob(
@@ -52,6 +56,7 @@ class PaymentExpiryScanJob implements DisposableBean {
             OrderStateMachine stateMachine,
             OrderingMetrics metrics,
             Clock clock,
+            PlatformTransactionManager transactionManager,
             @Value("${mercato.ordering.expiry-scan.interval:10s}") Duration interval
     ) {
         this.repository = Objects.requireNonNull(repository, "repository must not be null");
@@ -62,6 +67,10 @@ class PaymentExpiryScanJob implements DisposableBean {
         if (interval.isNegative() || interval.isZero()) {
             throw new IllegalArgumentException("mercato.ordering.expiry-scan.interval must be positive");
         }
+        this.readTransaction = new TransactionTemplate(
+                Objects.requireNonNull(transactionManager, "transactionManager must not be null"));
+        this.readTransaction.setReadOnly(true);
+        this.readTransaction.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
         scheduler.setThreadNamePrefix("ordering-expiry-scan-");
         scheduler.setDaemon(true);
         scheduler.setAwaitTerminationMillis(TimeUnit.SECONDS.toMillis(5));
@@ -83,7 +92,11 @@ class PaymentExpiryScanJob implements DisposableBean {
         List<PaymentDueCandidate> page;
         try (MDC.MDCCloseable ignored = MDC.putCloseable(CorrelationId.MDC_KEY, correlationId)) {
             do {
-                page = repository.findPaymentDueCandidates(now, last, BATCH_SIZE);
+                PaymentDueCandidate cursor = last;
+                page = Objects.requireNonNull(readTransaction.execute(tx -> {
+                    repository.limitQueryWait();
+                    return repository.findPaymentDueCandidates(now, cursor, BATCH_SIZE);
+                }));
                 if (page.isEmpty()) {
                     break;
                 }

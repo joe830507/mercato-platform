@@ -273,4 +273,17 @@ class OrderRepository {
                         r.get(ORDERS.ORDER_ID),
                         r.get(ORDERS.PAYMENT_DEADLINE_AT)));
     }
+
+    /**
+     * Returns the oldest {@code payment_deadline_at} among {@code PENDING_PAYMENT} orders whose deadline
+     * is at or before {@code now}, backed by partial index {@code idx_orders_payment_due}.
+     */
+    Optional<Instant> findOldestOverduePendingDeadline(Instant now) {
+        return Optional.ofNullable(
+                dsl.select(DSL.min(ORDERS.PAYMENT_DEADLINE_AT))
+                        .from(ORDERS)
+                        .where(ORDERS.STATUS.eq(OrderStatus.PENDING_PAYMENT.name()))
+                        .and(ORDERS.PAYMENT_DEADLINE_AT.le(now))
+                        .fetchOne(0, Instant.class));
+    }
 }

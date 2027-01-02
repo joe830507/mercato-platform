@@ -22,22 +22,6 @@ final class OrderTransitionRules {
     private OrderTransitionRules() {
     }
 
-    /** Returns {@code true} iff {@code from -> to} appears in the Section 3.2 transition table. */
-    static boolean isEdgeAllowed(OrderStatus from, OrderStatus to) {
-        Objects.requireNonNull(from, "from must not be null");
-        Objects.requireNonNull(to, "to must not be null");
-        return switch (from) {
-            case PENDING_PAYMENT -> to == PAID || to == EXPIRED || to == CANCELLED;
-            case EXPIRED -> to == PAID;
-            case PAID -> to == PREPARING || to == CANCELLING;
-            case PREPARING -> to == SHIPPED || to == CANCELLING;
-            case SHIPPED -> to == DELIVERED;
-            case DELIVERED -> to == COMPLETED;
-            case CANCELLING -> to == CANCELLED;
-            case CANCELLED, COMPLETED -> false;
-        };
-    }
-
     /**
      * Resolves the target status for {@code (currentStatus, trigger, actorType)},
      * or empty when the combination is not an allowed state change.

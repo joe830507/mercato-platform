@@ -68,6 +68,8 @@ mercato:
       enabled: false
       interval: 5m
   ordering:
+    # How often the gauge of overdue PENDING_PAYMENT orders queries the database
+    metrics-sample-interval: 30s
     expiry-scan:
       enabled: true
       interval: 10s

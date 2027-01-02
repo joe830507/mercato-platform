@@ -20,6 +20,7 @@ import io.github.joe830507.mercato.ordering.internal.OrderTransitionResult.Outco
 import io.github.joe830507.mercato.ordering.internal.OrderingMetrics.LockOperation;
 import java.time.Clock;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.Objects;
 import java.util.Optional;
 import org.slf4j.Logger;
@@ -105,7 +106,7 @@ class OrderStateMachine {
                 buyerId,
                 null,
                 correlationId,
-                createdAt);
+                createdAt.truncatedTo(ChronoUnit.MICROS));
     }
 
     /**
@@ -182,7 +183,7 @@ class OrderStateMachine {
                     order.orderId(), current, order.version(), order.updatedAt());
         }
 
-        Instant now = clock.instant();
+        Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
         if (request.trigger() == OrderTrigger.PAYMENT_TIMEOUT && now.isBefore(order.paymentDeadlineAt())) {
             return OrderTransitionResult.skipped(order.orderId(), current);
         }
@@ -205,7 +206,7 @@ class OrderStateMachine {
                     });
         }
 
-        Instant paidAt = target == PAID ? request.paidAt() : null;
+        Instant paidAt = target == PAID ? request.paidAt().truncatedTo(ChronoUnit.MICROS) : null;
         String carrier = target == SHIPPED ? request.carrier() : null;
         String trackingNumber = target == SHIPPED ? request.trackingNumber() : null;
         Instant shippedAt = target == SHIPPED ? now : null;
@@ -358,7 +359,7 @@ class OrderStateMachine {
             OrderTransitionRequest request,
             OrderStatus currentStatus
     ) {
-        Instant now = clock.instant();
+        Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
         rejectionTransaction.executeWithoutResult(tx -> {
             repository.limitWaits();
             repository.insertTransitionRejection(

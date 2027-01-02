@@ -1,5 +1,8 @@
 package io.github.joe830507.mercato.ordering.internal;
 
+import static io.github.joe830507.mercato.ordering.internal.OrderActorType.BUYER;
+import static io.github.joe830507.mercato.ordering.internal.OrderActorType.PAYMENT;
+import static io.github.joe830507.mercato.ordering.internal.OrderActorType.SYSTEM;
 import static io.github.joe830507.mercato.ordering.internal.OrderStatus.CANCELLED;
 import static io.github.joe830507.mercato.ordering.internal.OrderStatus.CANCELLING;
 import static io.github.joe830507.mercato.ordering.internal.OrderStatus.COMPLETED;
@@ -17,12 +20,23 @@ import static io.github.joe830507.mercato.ordering.internal.OrderTransitionResul
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.networknt.schema.InputFormat;
+import com.networknt.schema.Schema;
+import com.networknt.schema.SchemaRegistry;
+import com.networknt.schema.SchemaRegistryConfig;
+import com.networknt.schema.SpecificationVersion;
 import io.github.joe830507.mercato.inventory.api.InventoryCommandType;
 import io.github.joe830507.mercato.libs.eventenvelope.EventTopics;
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
-import java.util.Set;
+import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CyclicBarrier;
@@ -31,15 +45,33 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
-import org.springframework.dao.DataAccessException;
 import tools.jackson.databind.JsonNode;
 
 /**
- * Verifies the 11 order state transitions, creation history (CHECKOUT / BUYER), complete 9x9 matrix,
- * 9x6 API operation matrix, rejection recording rules (BUYER/STAFF only, independent tx after rollback),
- * outbox command payloads, concurrent CAS arbitration, and lock timeout metrics.
+ * Verifies the 11 order state transitions, creation history (CHECKOUT / BUYER), exhaustive
+ * {@link OrderTransitionRules#targetFor} matrix (all 9 x 13 x 4 combinations), complete 54-cell
+ * (9 x 6) API operation matrix, duplicate cancel preservation, missing settled_payment_id guard,
+ * JSON Schema validation of {@code mercato.payment.request_refund}, microsecond timestamp precision,
+ * rejection recording rules, concurrent CAS arbitration, and lock timeout metrics.
  */
 class OrderStateMachineTest extends OrderingTestBase {
+
+    private static final Schema PAYMENT_REQUEST_REFUND_SCHEMA = loadRefundSchema();
+
+    private static Schema loadRefundSchema() {
+        try {
+            String content = Files.readString(Path.of(
+                    "..", "..", "contracts", "json-schema", "payment-request-refund.v1.schema.json"));
+            SchemaRegistryConfig config = SchemaRegistryConfig.builder()
+                    .formatAssertionsEnabled(true)
+                    .build();
+            return SchemaRegistry.withDefaultDialect(SpecificationVersion.DRAFT_2020_12,
+                            builder -> builder.schemaRegistryConfig(config))
+                    .getSchema(content, InputFormat.JSON);
+        } catch (IOException ex) {
+            throw new UncheckedIOException(ex);
+        }
+    }
 
     @Test
     void creationHistoryUsesCheckoutTriggerAndBuyerActor() {
@@ -67,43 +99,57 @@ class OrderStateMachineTest extends OrderingTestBase {
 
         // CHECKOUT is creation history only, never a state transition
         assertThatThrownBy(() -> new OrderTransitionRequest(
-                order.orderId(), OrderTrigger.CHECKOUT, OrderActorType.BUYER, order.buyerId(),
+                order.orderId(), OrderTrigger.CHECKOUT, BUYER, order.buyerId(),
                 null, null, null, null, null, null, null, null, "corr-1", null))
                 .isInstanceOf(IllegalArgumentException.class);
     }
 
     @Test
-    void eightyOneStateCombinationsAllowExactlyTheDefinedEdges() {
-        Set<String> allowed = Set.of(
-                "PENDING_PAYMENT->PAID",
-                "PENDING_PAYMENT->EXPIRED",
-                "PENDING_PAYMENT->CANCELLED",
-                "EXPIRED->PAID",
-                "PAID->PREPARING",
-                "PAID->CANCELLING",
-                "PREPARING->CANCELLING",
-                "PREPARING->SHIPPED",
-                "SHIPPED->DELIVERED",
-                "DELIVERED->COMPLETED",
-                "CANCELLING->CANCELLED"
+    void targetForAllowsExactlyTheSection32CombinationsAcrossAllStatusTriggerActorTriples() {
+        record Triple(OrderStatus from, OrderTrigger trigger, OrderActorType actor) {
+        }
+
+        Map<Triple, OrderStatus> expectedAllowed = Map.ofEntries(
+                Map.entry(new Triple(PENDING_PAYMENT, OrderTrigger.PAYMENT_CONFIRMED, PAYMENT), PAID),
+                Map.entry(new Triple(PENDING_PAYMENT, OrderTrigger.PAYMENT_TIMEOUT, SYSTEM), EXPIRED),
+                Map.entry(new Triple(PENDING_PAYMENT, OrderTrigger.LATE_PAYMENT, PAYMENT), EXPIRED),
+                Map.entry(new Triple(PENDING_PAYMENT, OrderTrigger.BUYER_CANCEL, BUYER), CANCELLED),
+                Map.entry(new Triple(EXPIRED, OrderTrigger.PAYMENT_RECOVERED, PAYMENT), PAID),
+                Map.entry(new Triple(PAID, OrderTrigger.ACCEPT, OrderActorType.STAFF), PREPARING),
+                Map.entry(new Triple(PAID, OrderTrigger.BUYER_CANCEL, BUYER), CANCELLING),
+                Map.entry(new Triple(PAID, OrderTrigger.STAFF_CANCEL, OrderActorType.STAFF), CANCELLING),
+                Map.entry(new Triple(PREPARING, OrderTrigger.BUYER_CANCEL, BUYER), CANCELLING),
+                Map.entry(new Triple(PREPARING, OrderTrigger.STAFF_CANCEL, OrderActorType.STAFF), CANCELLING),
+                Map.entry(new Triple(PREPARING, OrderTrigger.SHIP, OrderActorType.STAFF), SHIPPED),
+                Map.entry(new Triple(SHIPPED, OrderTrigger.DELIVER, OrderActorType.STAFF), DELIVERED),
+                Map.entry(new Triple(DELIVERED, OrderTrigger.CONFIRM_RECEIPT, BUYER), COMPLETED),
+                Map.entry(new Triple(DELIVERED, OrderTrigger.AUTO_COMPLETE, SYSTEM), COMPLETED),
+                Map.entry(new Triple(CANCELLING, OrderTrigger.REFUND_COMPLETED, PAYMENT), CANCELLED)
         );
 
+        int checked = 0;
         int allowedCount = 0;
         for (OrderStatus from : OrderStatus.values()) {
-            for (OrderStatus to : OrderStatus.values()) {
-                boolean actual = OrderTransitionRules.isEdgeAllowed(from, to);
-                boolean expected = allowed.contains(from.name() + "->" + to.name());
-                assertThat(actual).as("%s -> %s", from, to).isEqualTo(expected);
-                if (actual) {
-                    allowedCount++;
+            for (OrderTrigger trigger : OrderTrigger.values()) {
+                for (OrderActorType actor : OrderActorType.values()) {
+                    checked++;
+                    Optional<OrderStatus> actual = OrderTransitionRules.targetFor(from, trigger, actor);
+                    OrderStatus expected = expectedAllowed.get(new Triple(from, trigger, actor));
+                    assertThat(actual)
+                            .as("(%s, %s, %s)", from, trigger, actor)
+                            .isEqualTo(Optional.ofNullable(expected));
+                    if (actual.isPresent()) {
+                        allowedCount++;
+                    }
                 }
             }
         }
-        assertThat(allowedCount).isEqualTo(11);
+        assertThat(checked).isEqualTo(OrderStatus.values().length * OrderTrigger.values().length * OrderActorType.values().length);
+        assertThat(allowedCount).isEqualTo(expectedAllowed.size());
     }
 
     @Test
-    void allElevenTransitionsCommitHistoryAndOutboxCommands() throws Exception {
+    void allElevenTransitionsCommitHistoryAndSchemaValidOutboxCommands() throws Exception {
         // 1. PENDING_PAYMENT -> PAID (PAYMENT_CONFIRMED) -> commit_reservation
         SeededOrder o1 = seedPendingOrder();
         Instant paidAt = clock.instant();
@@ -130,7 +176,7 @@ class OrderStateMachineTest extends OrderingTestBase {
         assertThat(o2Events.getFirst().eventType()).isEqualTo(InventoryCommandType.RELEASE.eventType());
         assertThat(o2Events.getFirst().idempotencyKey()).isEqualTo(o2.orderId() + ":v2:release");
 
-        // 3. PENDING_PAYMENT -> EXPIRED (LATE_PAYMENT) -> release_reservation + request_refund (topic-sorted)
+        // 3. PENDING_PAYMENT -> EXPIRED (LATE_PAYMENT) -> release_reservation + request_refund (validated by JSON Schema)
         SeededOrder o3 = seedPendingOrder();
         String latePayId = newId("pay");
         OrderTransitionResult r3 = stateMachine.transition(
@@ -144,11 +190,17 @@ class OrderStateMachineTest extends OrderingTestBase {
         assertThat(o3Events.get(1).topic()).isEqualTo(EventTopics.PAYMENT_COMMANDS_V1);
         assertThat(o3Events.get(1).eventType()).isEqualTo(PaymentRequestRefundCommand.EVENT_TYPE);
         assertThat(o3Events.get(1).idempotencyKey()).isEqualTo(latePayId + ":refund");
-        JsonNode refundEnvelope = OBJECT_MAPPER.readTree(o3Events.get(1).payload());
-        assertThat(refundEnvelope.get("aggregateType").asString()).isEqualTo("payment");
-        assertThat(refundEnvelope.get("aggregateId").asString()).isEqualTo(latePayId);
-        assertThat(refundEnvelope.get("aggregateVersion").asLong()).isEqualTo(1L);
-        assertThat(refundEnvelope.get("data").get("reasonCode").asString()).isEqualTo("LATE_PAYMENT");
+        assertThat(PAYMENT_REQUEST_REFUND_SCHEMA.validate(o3Events.get(1).payload(), InputFormat.JSON))
+                .as("LATE_PAYMENT request_refund must satisfy payment-request-refund.v1.schema.json")
+                .isEmpty();
+        JsonNode lateRefundEnvelope = OBJECT_MAPPER.readTree(o3Events.get(1).payload());
+        assertThat(lateRefundEnvelope.get("aggregateType").asString()).isEqualTo("payment");
+        assertThat(lateRefundEnvelope.get("aggregateId").asString()).isEqualTo(latePayId);
+        assertThat(lateRefundEnvelope.get("aggregateVersion").asLong()).isEqualTo(1L);
+        assertThat(lateRefundEnvelope.get("data").get("paymentId").asString()).isEqualTo(latePayId);
+        assertThat(lateRefundEnvelope.get("data").get("amountMinor").asLong()).isEqualTo(128000L);
+        assertThat(lateRefundEnvelope.get("data").get("currency").asString()).isEqualTo("TWD");
+        assertThat(lateRefundEnvelope.get("data").get("reasonCode").asString()).isEqualTo("LATE_PAYMENT");
 
         // 4. PENDING_PAYMENT -> CANCELLED (BUYER_CANCEL) -> release_reservation, no refund
         SeededOrder o4 = seedPendingOrder();
@@ -197,8 +249,13 @@ class OrderStateMachineTest extends OrderingTestBase {
         assertThat(rAuto.outcome()).isEqualTo(TRANSITIONED);
         assertThat(rAuto.currentStatus()).isEqualTo(COMPLETED);
 
-        // 7 & 11. PREPARING -> CANCELLING (STAFF_CANCEL) -> cancel_restock + request_refund -> CANCELLED (REFUND_COMPLETED)
+        // 7 & 11. PREPARING -> CANCELLING (STAFF_CANCEL) -> cancel_restock + request_refund (schema-validated) -> CANCELLED
         SeededOrder oCancel = seedOrderInStatus(PREPARING);
+        String expectedSettledPaymentId = JDBC.sql(
+                        "SELECT settled_payment_id FROM mercato_ordering.checkout_sessions WHERE checkout_id = :chk")
+                .param("chk", oCancel.checkoutId())
+                .query(String.class)
+                .single();
         int beforeCancelEvents = outboxEventsForCheckout(oCancel.checkoutId()).size();
         OrderTransitionResult rCancel = stateMachine.transition(
                 OrderTransitionRequest.staffCancel(oCancel.orderId(), STAFF, "out of region", "corr-7"));
@@ -213,7 +270,19 @@ class OrderStateMachineTest extends OrderingTestBase {
         assertThat(restockEvent.idempotencyKey()).isEqualTo(oCancel.orderId() + ":v4:cancel_restock");
         assertThat(refundEvent.topic()).isEqualTo(EventTopics.PAYMENT_COMMANDS_V1);
         assertThat(refundEvent.eventType()).isEqualTo(PaymentRequestRefundCommand.EVENT_TYPE);
+        assertThat(refundEvent.idempotencyKey()).isEqualTo(expectedSettledPaymentId + ":refund");
         assertThat(refundEvent.payload()).doesNotContain("out of region");
+        assertThat(PAYMENT_REQUEST_REFUND_SCHEMA.validate(refundEvent.payload(), InputFormat.JSON))
+                .as("ORDER_CANCELLED request_refund must satisfy payment-request-refund.v1.schema.json")
+                .isEmpty();
+        JsonNode cancelRefundEnvelope = OBJECT_MAPPER.readTree(refundEvent.payload());
+        assertThat(cancelRefundEnvelope.get("aggregateId").asString()).isEqualTo(expectedSettledPaymentId);
+        assertThat(cancelRefundEnvelope.get("data").get("checkoutId").asString()).isEqualTo(oCancel.checkoutId());
+        assertThat(cancelRefundEnvelope.get("data").get("orderId").asString()).isEqualTo(oCancel.orderId());
+        assertThat(cancelRefundEnvelope.get("data").get("paymentId").asString()).isEqualTo(expectedSettledPaymentId);
+        assertThat(cancelRefundEnvelope.get("data").get("amountMinor").asLong()).isEqualTo(128000L);
+        assertThat(cancelRefundEnvelope.get("data").get("currency").asString()).isEqualTo("TWD");
+        assertThat(cancelRefundEnvelope.get("data").get("reasonCode").asString()).isEqualTo("ORDER_CANCELLED");
 
         OrderTransitionResult rRefundDone = stateMachine.transition(
                 OrderTransitionRequest.refundCompleted(oCancel.orderId(), "corr-11", "evt-11"));
@@ -222,52 +291,86 @@ class OrderStateMachineTest extends OrderingTestBase {
     }
 
     @Test
-    void apiOperationsMatrixAndRejectionPersistenceMatchSection32() {
-        // Staff cannot cancel PENDING_PAYMENT (P0 rule) -> REJECTED + rejection row persisted
-        SeededOrder pending = seedPendingOrder();
-        OrderTransitionResult staffCancelPending = stateMachine.transition(
-                OrderTransitionRequest.staffCancel(pending.orderId(), STAFF, "staff cancel pending", "corr-m1"));
-        assertThat(staffCancelPending.outcome()).isEqualTo(REJECTED);
-        assertThat(staffCancelPending.currentStatus()).isEqualTo(PENDING_PAYMENT);
-        assertThat(rejectionCount(pending.orderId())).isEqualTo(1);
+    void completeFiftyFourCellApiOperationMatrixMatchesSection32() {
+        // Every one of the 9 statuses x 6 API operations (54 cells) tested on its own independent order,
+        // plus SHIPPED re-ship with different carrier and different tracking number.
+        enum ApiOp { BUYER_CANCEL, STAFF_CANCEL, ACCEPT, SHIP_SAME, DELIVER, CONFIRM_RECEIPT }
 
-        // SHIPPED replay: same carrier & tracking -> ALREADY_IN_STATE (no rejection); different -> REJECTED (+1 row)
-        SeededOrder shipped = seedOrderInStatus(SHIPPED);
-        assertThat(stateMachine.transition(
-                OrderTransitionRequest.ship(shipped.orderId(), STAFF, "TCAT", "TRK-123456", "corr-m2")).outcome())
-                .isEqualTo(ALREADY_IN_STATE);
-        assertThat(rejectionCount(shipped.orderId())).isZero();
+        int cellsTested = 0;
+        for (OrderStatus status : OrderStatus.values()) {
+            for (ApiOp op : ApiOp.values()) {
+                cellsTested++;
+                SeededOrder order = seedOrderInStatus(status);
+                String corr = "corr-matrix-" + status + "-" + op;
+                OrderTransitionRequest request = switch (op) {
+                    case BUYER_CANCEL -> OrderTransitionRequest.buyerCancel(
+                            order.orderId(), order.buyerId(), "buyer cancel reason", corr);
+                    case STAFF_CANCEL -> OrderTransitionRequest.staffCancel(
+                            order.orderId(), STAFF, "staff cancel reason", corr);
+                    case ACCEPT -> OrderTransitionRequest.accept(order.orderId(), STAFF, corr);
+                    case SHIP_SAME -> OrderTransitionRequest.ship(
+                            order.orderId(), STAFF, "TCAT", "TRK-123456", corr);
+                    case DELIVER -> OrderTransitionRequest.deliver(order.orderId(), STAFF, corr);
+                    case CONFIRM_RECEIPT -> OrderTransitionRequest.confirmReceipt(
+                            order.orderId(), order.buyerId(), corr);
+                };
 
-        assertThat(stateMachine.transition(
-                OrderTransitionRequest.ship(shipped.orderId(), STAFF, "TCAT", "TRK-DIFFERENT", "corr-m3")).outcome())
-                .isEqualTo(REJECTED);
-        assertThat(stateMachine.transition(
-                OrderTransitionRequest.ship(shipped.orderId(), STAFF, "HCT", "TRK-123456", "corr-m4")).outcome())
-                .isEqualTo(REJECTED);
-        assertThat(rejectionCount(shipped.orderId())).isEqualTo(2);
+                OrderTransitionResult.Outcome expected = switch (op) {
+                    case BUYER_CANCEL -> switch (status) {
+                        case PENDING_PAYMENT, PAID, PREPARING -> TRANSITIONED;
+                        case CANCELLING, CANCELLED -> ALREADY_IN_STATE;
+                        case SHIPPED, DELIVERED, COMPLETED, EXPIRED -> REJECTED;
+                    };
+                    case STAFF_CANCEL -> switch (status) {
+                        case PAID, PREPARING -> TRANSITIONED;
+                        case CANCELLING, CANCELLED -> ALREADY_IN_STATE;
+                        case PENDING_PAYMENT, SHIPPED, DELIVERED, COMPLETED, EXPIRED -> REJECTED;
+                    };
+                    case ACCEPT -> switch (status) {
+                        case PAID -> TRANSITIONED;
+                        case PREPARING -> ALREADY_IN_STATE;
+                        case PENDING_PAYMENT, SHIPPED, DELIVERED, COMPLETED, CANCELLING, CANCELLED, EXPIRED -> REJECTED;
+                    };
+                    case SHIP_SAME -> switch (status) {
+                        case PREPARING -> TRANSITIONED;
+                        case SHIPPED -> ALREADY_IN_STATE;
+                        case PENDING_PAYMENT, PAID, DELIVERED, COMPLETED, CANCELLING, CANCELLED, EXPIRED -> REJECTED;
+                    };
+                    case DELIVER -> switch (status) {
+                        case SHIPPED -> TRANSITIONED;
+                        case DELIVERED -> ALREADY_IN_STATE;
+                        case PENDING_PAYMENT, PAID, PREPARING, COMPLETED, CANCELLING, CANCELLED, EXPIRED -> REJECTED;
+                    };
+                    case CONFIRM_RECEIPT -> switch (status) {
+                        case DELIVERED -> TRANSITIONED;
+                        case COMPLETED -> ALREADY_IN_STATE;
+                        case PENDING_PAYMENT, PAID, PREPARING, SHIPPED, CANCELLING, CANCELLED, EXPIRED -> REJECTED;
+                    };
+                };
 
-        // Idempotent replays: PREPARING re-accept, DELIVERED re-deliver, COMPLETED re-confirm, CANCELLING/CANCELLED re-cancel
-        SeededOrder preparing = seedOrderInStatus(PREPARING);
-        assertThat(stateMachine.transition(OrderTransitionRequest.accept(preparing.orderId(), STAFF, "c")).outcome())
-                .isEqualTo(ALREADY_IN_STATE);
+                OrderTransitionResult result = stateMachine.transition(request);
+                assertThat(result.outcome())
+                        .as("API matrix cell (%s, %s)", status, op)
+                        .isEqualTo(expected);
+                assertThat(rejectionCount(order.orderId()))
+                        .as("Rejection count for (%s, %s)", status, op)
+                        .isEqualTo(expected == REJECTED ? 1 : 0);
+            }
+        }
+        assertThat(cellsTested).isEqualTo(54);
 
-        SeededOrder delivered = seedOrderInStatus(DELIVERED);
-        assertThat(stateMachine.transition(OrderTransitionRequest.deliver(delivered.orderId(), STAFF, "c")).outcome())
-                .isEqualTo(ALREADY_IN_STATE);
+        // SHIPPED with different tracking number or different carrier -> REJECTED + rejection row
+        SeededOrder shippedDiffTracking = seedOrderInStatus(SHIPPED);
+        assertThat(stateMachine.transition(
+                OrderTransitionRequest.ship(shippedDiffTracking.orderId(), STAFF, "TCAT", "TRK-OTHER", "corr-ship-dt"))
+                .outcome()).isEqualTo(REJECTED);
+        assertThat(rejectionCount(shippedDiffTracking.orderId())).isEqualTo(1);
 
-        SeededOrder completed = seedOrderInStatus(COMPLETED);
+        SeededOrder shippedDiffCarrier = seedOrderInStatus(SHIPPED);
         assertThat(stateMachine.transition(
-                OrderTransitionRequest.confirmReceipt(completed.orderId(), completed.buyerId(), "c")).outcome())
-                .isEqualTo(ALREADY_IN_STATE);
-
-        SeededOrder cancelling = seedOrderInStatus(CANCELLING);
-        assertThat(stateMachine.transition(
-                OrderTransitionRequest.buyerCancel(cancelling.orderId(), cancelling.buyerId(), "new reason", "c")).outcome())
-                .isEqualTo(ALREADY_IN_STATE);
-        assertThat(stateMachine.transition(
-                OrderTransitionRequest.staffCancel(cancelling.orderId(), STAFF, "staff reason", "c")).outcome())
-                .isEqualTo(ALREADY_IN_STATE);
-        assertThat(rejectionCount(cancelling.orderId())).isZero();
+                OrderTransitionRequest.ship(shippedDiffCarrier.orderId(), STAFF, "HCT", "TRK-123456", "corr-ship-dc"))
+                .outcome()).isEqualTo(REJECTED);
+        assertThat(rejectionCount(shippedDiffCarrier.orderId())).isEqualTo(1);
 
         // Buyer ownership isolation: another buyer gets NOT_FOUND and writes no rejection
         SeededOrder otherBuyerOrder = seedPendingOrder();
@@ -275,6 +378,85 @@ class OrderStateMachineTest extends OrderingTestBase {
                 OrderTransitionRequest.buyerCancel(otherBuyerOrder.orderId(), newId("acc_other"), "hijack", "c"));
         assertThat(wrongBuyer.outcome()).isEqualTo(NOT_FOUND);
         assertThat(rejectionCount(otherBuyerOrder.orderId())).isZero();
+    }
+
+    @Test
+    void duplicateCancelPreservesOriginalReasonAndAddsNoHistory() {
+        SeededOrder order = seedOrderInStatus(PAID);
+        String originalReason = "first cancellation reason";
+
+        OrderTransitionResult first = stateMachine.transition(
+                OrderTransitionRequest.buyerCancel(order.orderId(), order.buyerId(), originalReason, "corr-dup-1"));
+        assertThat(first.outcome()).isEqualTo(TRANSITIONED);
+        int historyCountAfterFirst = historyCount(order.orderId());
+        int outboxCountAfterFirst = outboxEventsForCheckout(order.checkoutId()).size();
+
+        // Replay with a different reason (both BUYER and STAFF)
+        OrderTransitionResult secondBuyer = stateMachine.transition(
+                OrderTransitionRequest.buyerCancel(order.orderId(), order.buyerId(), "second different reason", "corr-dup-2"));
+        assertThat(secondBuyer.outcome()).isEqualTo(ALREADY_IN_STATE);
+
+        OrderTransitionResult secondStaff = stateMachine.transition(
+                OrderTransitionRequest.staffCancel(order.orderId(), STAFF, "staff override reason", "corr-dup-3"));
+        assertThat(secondStaff.outcome()).isEqualTo(ALREADY_IN_STATE);
+
+        assertThat(historyCount(order.orderId())).isEqualTo(historyCountAfterFirst);
+        assertThat(outboxEventsForCheckout(order.checkoutId())).hasSize(outboxCountAfterFirst);
+        assertThat(rejectionCount(order.orderId())).isZero();
+
+        String storedReason = JDBC.sql("""
+                SELECT reason FROM mercato_ordering.order_status_history
+                 WHERE order_id = :id AND to_status = 'CANCELLING'
+                """)
+                .param("id", order.orderId())
+                .query(String.class)
+                .single();
+        assertThat(storedReason).isEqualTo(originalReason);
+    }
+
+    @Test
+    void cancellingPaidOrderWithoutSettledPaymentIdThrowsAndLeavesDataUnchanged() {
+        SeededOrder order = seedPendingOrder();
+        // Transition to PAID without setting checkout_sessions.settled_payment_id (corrupt state guard)
+        assertThat(stateMachine.transition(
+                OrderTransitionRequest.paymentConfirmed(order.orderId(), clock.instant(), "corr-pay", "evt-pay"))
+                .outcome()).isEqualTo(TRANSITIONED);
+
+        int historyBefore = historyCount(order.orderId());
+        int outboxBefore = outboxEventsForCheckout(order.checkoutId()).size();
+
+        assertThatThrownBy(() -> stateMachine.transition(
+                OrderTransitionRequest.buyerCancel(order.orderId(), order.buyerId(), "cancel corrupt order", "corr-bad")))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("settled_payment_id");
+
+        String statusAfter = JDBC.sql("SELECT status FROM mercato_ordering.orders WHERE order_id = :id")
+                .param("id", order.orderId())
+                .query(String.class)
+                .single();
+        assertThat(statusAfter).isEqualTo("PAID");
+        assertThat(historyCount(order.orderId())).isEqualTo(historyBefore);
+        assertThat(outboxEventsForCheckout(order.checkoutId())).hasSize(outboxBefore);
+        assertThat(rejectionCount(order.orderId())).isZero();
+    }
+
+    @Test
+    void timestampsAreTruncatedToMicrosecondsSoFirstResponseMatchesReplay() {
+        SeededOrder order = seedOrderInStatus(PAID);
+        Instant nanosTime = Instant.parse("2027-01-02T04:05:06.123456789Z");
+        Instant expectedMicros = nanosTime.truncatedTo(ChronoUnit.MICROS);
+        clock.set(nanosTime);
+
+        OrderTransitionResult first = stateMachine.transition(
+                OrderTransitionRequest.accept(order.orderId(), STAFF, "corr-micro-1"));
+        assertThat(first.outcome()).isEqualTo(TRANSITIONED);
+        assertThat(first.updatedAt()).isEqualTo(expectedMicros);
+
+        // Replay reads updated_at back from PostgreSQL (microsecond precision)
+        OrderTransitionResult replay = stateMachine.transition(
+                OrderTransitionRequest.accept(order.orderId(), STAFF, "corr-micro-2"));
+        assertThat(replay.outcome()).isEqualTo(ALREADY_IN_STATE);
+        assertThat(replay.updatedAt()).isEqualTo(first.updatedAt());
     }
 
     @Test
@@ -386,5 +568,12 @@ class OrderStateMachineTest extends OrderingTestBase {
             release.countDown();
             holder.shutdownNow();
         }
+    }
+
+    private int historyCount(String orderId) {
+        return JDBC.sql("SELECT COUNT(*) FROM mercato_ordering.order_status_history WHERE order_id = :id")
+                .param("id", orderId)
+                .query(Integer.class)
+                .single();
     }
 }

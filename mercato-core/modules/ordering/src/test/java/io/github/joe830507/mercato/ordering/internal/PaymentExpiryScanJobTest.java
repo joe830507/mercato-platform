@@ -29,7 +29,7 @@ class PaymentExpiryScanJobTest extends OrderingTestBase {
         Instant deadline = createdAt.plus(Duration.ofMinutes(15));
         SeededOrder order = seedPendingOrder(createdAt, deadline);
         PaymentExpiryScanJob job = new PaymentExpiryScanJob(
-                repository, stateMachine, orderingMetrics, clock, Duration.ofSeconds(10));
+                repository, stateMachine, orderingMetrics, clock, TRANSACTIONS, Duration.ofSeconds(10));
 
         // 1 ms before deadline: stays PENDING_PAYMENT
         clock.set(deadline.minusMillis(1));
@@ -65,7 +65,7 @@ class PaymentExpiryScanJobTest extends OrderingTestBase {
         clock.set(deadline);
 
         PaymentExpiryScanJob job = new PaymentExpiryScanJob(
-                repository, stateMachine, orderingMetrics, clock, Duration.ofSeconds(10));
+                repository, stateMachine, orderingMetrics, clock, TRANSACTIONS, Duration.ofSeconds(10));
 
         CountDownLatch locked = new CountDownLatch(1);
         CountDownLatch release = new CountDownLatch(1);
@@ -127,7 +127,7 @@ class PaymentExpiryScanJobTest extends OrderingTestBase {
         };
 
         PaymentExpiryScanJob job = new PaymentExpiryScanJob(
-                repository, flakyStateMachine, orderingMetrics, clock, Duration.ofSeconds(10));
+                repository, flakyStateMachine, orderingMetrics, clock, TRANSACTIONS, Duration.ofSeconds(10));
         double failuresBefore = meterRegistry.get(OrderingMetrics.SCAN_FAILURES_METRIC_NAME)
                 .tag("job", "expiry")
                 .counter()
@@ -163,9 +163,9 @@ class PaymentExpiryScanJobTest extends OrderingTestBase {
         clock.set(deadline);
 
         PaymentExpiryScanJob instanceA = new PaymentExpiryScanJob(
-                repository, stateMachine, orderingMetrics, clock, Duration.ofSeconds(10));
+                repository, stateMachine, orderingMetrics, clock, TRANSACTIONS, Duration.ofSeconds(10));
         PaymentExpiryScanJob instanceB = new PaymentExpiryScanJob(
-                repository, stateMachine, orderingMetrics, clock, Duration.ofSeconds(10));
+                repository, stateMachine, orderingMetrics, clock, TRANSACTIONS, Duration.ofSeconds(10));
 
         CyclicBarrier barrier = new CyclicBarrier(2);
         ExecutorService pool = Executors.newFixedThreadPool(2);

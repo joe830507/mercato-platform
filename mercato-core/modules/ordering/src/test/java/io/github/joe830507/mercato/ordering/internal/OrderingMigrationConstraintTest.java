@@ -197,28 +197,34 @@ class OrderingMigrationConstraintTest extends OrderingTestBase {
         String paymentId = newId("pay");
         insertPaymentDecision(paymentId, order.checkoutId(), order.orderId(), "SETTLED", null);
 
-        // order_items: UPDATE and DELETE blocked
+        // order_items: UPDATE, DELETE, and TRUNCATE blocked
         assertThatThrownBy(() -> JDBC.sql("UPDATE mercato_ordering.order_items SET quantity = 3 WHERE order_id = :id")
                 .param("id", order.orderId()).update())
                 .hasMessageContaining("append-only");
         assertThatThrownBy(() -> JDBC.sql("DELETE FROM mercato_ordering.order_items WHERE order_id = :id")
                 .param("id", order.orderId()).update())
                 .hasMessageContaining("append-only");
+        assertThatThrownBy(() -> JDBC.sql("TRUNCATE mercato_ordering.order_items").update())
+                .hasMessageContaining("append-only");
 
-        // order_status_history: UPDATE and DELETE blocked
+        // order_status_history: UPDATE, DELETE, and TRUNCATE blocked
         assertThatThrownBy(() -> JDBC.sql("UPDATE mercato_ordering.order_status_history SET reason = 'x' WHERE order_id = :id")
                 .param("id", order.orderId()).update())
                 .hasMessageContaining("append-only");
         assertThatThrownBy(() -> JDBC.sql("DELETE FROM mercato_ordering.order_status_history WHERE order_id = :id")
                 .param("id", order.orderId()).update())
                 .hasMessageContaining("append-only");
+        assertThatThrownBy(() -> JDBC.sql("TRUNCATE mercato_ordering.order_status_history").update())
+                .hasMessageContaining("append-only");
 
-        // payment_decisions: UPDATE and DELETE blocked
+        // payment_decisions: UPDATE, DELETE, and TRUNCATE blocked
         assertThatThrownBy(() -> JDBC.sql("UPDATE mercato_ordering.payment_decisions SET decision = 'REFUND' WHERE payment_id = :id")
                 .param("id", paymentId).update())
                 .hasMessageContaining("append-only");
         assertThatThrownBy(() -> JDBC.sql("DELETE FROM mercato_ordering.payment_decisions WHERE payment_id = :id")
                 .param("id", paymentId).update())
+                .hasMessageContaining("append-only");
+        assertThatThrownBy(() -> JDBC.sql("TRUNCATE mercato_ordering.payment_decisions").update())
                 .hasMessageContaining("append-only");
 
         // order_recipients: DELETE allowed (for future legal PII erasure)
