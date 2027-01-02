@@ -17,6 +17,10 @@
     <dependencies>
         <dependency>
             <groupId>io.github.joe830507.mercato</groupId>
+            <artifactId>mercato-iam</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>io.github.joe830507.mercato</groupId>
             <artifactId>mercato-inventory</artifactId>
         </dependency>
         <dependency>
@@ -42,6 +46,10 @@
         <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-jooq</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-webmvc</artifactId>
         </dependency>
         <dependency>
             <groupId>tools.jackson.core</groupId>

@@ -1,0 +1,440 @@
+package io.github.joe830507.mercato;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
+import io.github.joe830507.mercato.libs.testsupport.MercatoContainers;
+import java.net.URI;
+import java.net.URLEncoder;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.sql.Connection;
+import java.sql.Statement;
+import java.sql.Timestamp;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.atomic.AtomicInteger;
+import javax.sql.DataSource;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.context.annotation.Import;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.testcontainers.containers.GenericContainer;
+import org.testcontainers.junit.jupiter.Container;
+import org.testcontainers.junit.jupiter.Testcontainers;
+import org.testcontainers.postgresql.PostgreSQLContainer;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+
+/**
+ * Full-stack HTTP integration tests for OR4b buyer order list and detail endpoints
+ * ({@code GET /api/v1/orders}, {@code GET /api/v1/orders/{orderId}}), covering ORD-QA-12,
+ * ORD-QA-14, and ORD-QA-15.
+ */
+@Testcontainers
+@SpringBootTest(
+        webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
+        properties = {
+                "mercato.outbox.relay-scheduling-enabled=false",
+                "management.otlp.metrics.export.enabled=false",
+                "management.tracing.export.otlp.enabled=false",
+                "management.logging.export.otlp.enabled=false",
+                "mercato.security.buyer.issuer-uri=" + TestTokens.BUYER_ISSUER,
+                "mercato.security.staff.issuer-uri=" + TestTokens.STAFF_ISSUER,
+                "mercato.security.authorization-source=database"
+        }
+)
+@Import(TestTokens.Decoders.class)
+class BuyerOrderIntegrationTest {
+
+    private static final String ORDERS = "/api/v1/orders";
+    private static final String ORDER_NO_ALPHABET = "23456789ABCDEFGHJKMNPQRSTVWXYZ";
+    private static final AtomicInteger ORDER_NO_SEQ = new AtomicInteger(1000);
+    private static final String VALID_HASH = "b".repeat(64);
+    private static final HttpClient HTTP = HttpClient.newHttpClient();
+
+    @Container
+    static final PostgreSQLContainer POSTGRES = MercatoContainers.newPostgresContainer();
+
+    @Container
+    static final GenericContainer<?> REDIS = MercatoContainers.newRedisContainer();
+
+    @DynamicPropertySource
+    static void registerContainerProperties(DynamicPropertyRegistry registry) {
+        MercatoContainers.registerProperties(registry, POSTGRES, REDIS);
+    }
+
+    @LocalServerPort
+    int port;
+
+    @Autowired
+    JdbcTemplate jdbc;
+
+    @Autowired
+    DataSource dataSource;
+
+    @Autowired
+    ObjectMapper json;
+
+    private record Buyer(String id, String token) {
+    }
+
+    private record SeededOrder(String orderId, String orderNo, String checkoutId) {
+    }
+
+    private Buyer activeBuyer() {
+        String id = UUID.randomUUID().toString();
+        new AccountRows(jdbc).create(id, "BUYER", "ACTIVE", "BUYER");
+        return new Buyer(id, TestTokens.buyer(id, "BUYER"));
+    }
+
+    private static String nextOrderNo() {
+        int seq = ORDER_NO_SEQ.getAndIncrement();
+        char[] code = new char[6];
+        int rem = seq;
+        for (int i = 5; i >= 0; i--) {
+            code[i] = ORDER_NO_ALPHABET.charAt(rem % ORDER_NO_ALPHABET.length());
+            rem /= ORDER_NO_ALPHABET.length();
+        }
+        return "ORD-20270102-" + new String(code);
+    }
+
+    private static String newId(String prefix) {
+        return prefix + "_" + UUID.randomUUID().toString().replace("-", "");
+    }
+
+    private SeededOrder seedOrder(
+            String buyerId,
+            Instant createdAt,
+            String status,
+            String recipientName,
+            String recipientPhone,
+            String recipientAddress,
+            boolean staffCancelled
+    ) {
+        String requestId = newId("crq");
+        String checkoutId = newId("chk");
+        String orderId = newId("ord");
+        String orderNo = nextOrderNo();
+        Instant deadline = createdAt.plusSeconds(900);
+        Instant paidAt = ("PAID".equals(status) || "SHIPPED".equals(status) || "CANCELLING".equals(status))
+                ? createdAt.plusSeconds(60) : null;
+        Instant shippedAt = "SHIPPED".equals(status) ? createdAt.plusSeconds(120) : null;
+        String carrier = shippedAt != null ? "TCAT" : null;
+        String tracking = shippedAt != null ? "TRK-0001" : null;
+        long version = "PENDING_PAYMENT".equals(status) ? 1L
+                : ("PAID".equals(status) ? 2L : ("CANCELLING".equals(status) ? 3L : 4L));
+
+        jdbc.update("""
+                INSERT INTO mercato_ordering.checkout_requests
+                    (request_id, buyer_id, idempotency_key, content_hash, status, checkout_id,
+                     result_status, result_body, created_at, updated_at)
+                VALUES (?, ?, ?, ?, 'COMPLETED', ?, 201, CAST('{"ok":true}' AS jsonb), ?, ?)
+                """, requestId, buyerId, newId("idem"), VALID_HASH, checkoutId,
+                Timestamp.from(createdAt), Timestamp.from(createdAt));
+
+        jdbc.update("""
+                INSERT INTO mercato_ordering.checkout_sessions
+                    (checkout_id, request_id, status, items, currency,
+                     subtotal_minor, shipping_fee_minor, discount_amount_minor, total_amount_minor,
+                     payment_deadline_at, created_at, updated_at)
+                VALUES (?, ?, 'ORDERED', CAST('[{"skuId":"sku_1"}]' AS jsonb), 'TWD',
+                        128000, 0, 0, 128000, ?, ?, ?)
+                """, checkoutId, requestId, Timestamp.from(deadline),
+                Timestamp.from(createdAt), Timestamp.from(createdAt));
+
+        jdbc.update("""
+                INSERT INTO mercato_ordering.orders
+                    (order_id, order_no, checkout_id, buyer_id, seller_id, status, version,
+                     currency, subtotal_minor, shipping_fee_minor, discount_amount_minor, total_amount_minor,
+                     payment_deadline_at, carrier, tracking_number, paid_at, shipped_at, created_at, updated_at)
+                VALUES (?, ?, ?, ?, 'sel_self_operated', ?, ?,
+                        'TWD', 128000, 0, 0, 128000,
+                        ?, ?, ?, ?, ?, ?, ?)
+                """, orderId, orderNo, checkoutId, buyerId, status, version,
+                Timestamp.from(deadline), carrier, tracking,
+                paidAt == null ? null : Timestamp.from(paidAt),
+                shippedAt == null ? null : Timestamp.from(shippedAt),
+                Timestamp.from(createdAt), Timestamp.from(createdAt));
+
+        jdbc.update("""
+                INSERT INTO mercato_ordering.order_items
+                    (order_id, sku_id, line_no, product_id, product_title, spec_name,
+                     attributes, unit_price_minor, quantity, subtotal_minor)
+                VALUES (?, 'sku_001', 1, 'prd_001', '無線耳機', '黑',
+                        CAST('[{"name":"顏色","value":"黑"}]' AS jsonb), 64000, 2, 128000)
+                """, orderId);
+
+        jdbc.update("""
+                INSERT INTO mercato_ordering.order_recipients
+                    (order_id, recipient_name, phone, address, created_at)
+                VALUES (?, ?, ?, ?, ?)
+                """, orderId, recipientName, recipientPhone, recipientAddress, Timestamp.from(createdAt));
+
+        jdbc.update("""
+                INSERT INTO mercato_ordering.order_status_history
+                    (order_id, order_version, from_status, to_status, trigger_code, actor_type, actor_id,
+                     reason, correlation_id, occurred_at)
+                VALUES (?, 1, NULL, 'PENDING_PAYMENT', 'CHECKOUT', 'BUYER', ?, NULL, 'corr-seed', ?)
+                """, orderId, buyerId, Timestamp.from(createdAt));
+
+        if (paidAt != null) {
+            jdbc.update("""
+                    INSERT INTO mercato_ordering.order_status_history
+                        (order_id, order_version, from_status, to_status, trigger_code, actor_type, actor_id,
+                         reason, correlation_id, occurred_at)
+                    VALUES (?, 2, 'PENDING_PAYMENT', 'PAID', 'PAYMENT_CONFIRMED', 'PAYMENT', NULL, NULL, 'corr-seed', ?)
+                    """, orderId, Timestamp.from(paidAt));
+        }
+        if ("CANCELLING".equals(status)) {
+            if (staffCancelled) {
+                jdbc.update("""
+                        INSERT INTO mercato_ordering.order_status_history
+                            (order_id, order_version, from_status, to_status, trigger_code, actor_type, actor_id,
+                             reason, correlation_id, occurred_at)
+                        VALUES (?, 3, 'PAID', 'CANCELLING', 'STAFF_CANCEL', 'STAFF', 'staff_secret_01',
+                                'Secret internal staff reason', 'corr-seed', ?)
+                        """, orderId, Timestamp.from(paidAt.plusSeconds(30)));
+            } else {
+                jdbc.update("""
+                        INSERT INTO mercato_ordering.order_status_history
+                            (order_id, order_version, from_status, to_status, trigger_code, actor_type, actor_id,
+                             reason, correlation_id, occurred_at)
+                        VALUES (?, 3, 'PAID', 'CANCELLING', 'BUYER_CANCEL', 'BUYER', ?,
+                                'Want another color', 'corr-seed', ?)
+                        """, orderId, buyerId, Timestamp.from(paidAt.plusSeconds(30)));
+            }
+        }
+        if ("SHIPPED".equals(status)) {
+            jdbc.update("""
+                    INSERT INTO mercato_ordering.order_status_history
+                        (order_id, order_version, from_status, to_status, trigger_code, actor_type, actor_id,
+                         reason, correlation_id, occurred_at)
+                    VALUES (?, 3, 'PAID', 'PREPARING', 'ACCEPT', 'STAFF', 'staff_01', NULL, 'corr-seed', ?)
+                    """, orderId, Timestamp.from(paidAt.plusSeconds(30)));
+            jdbc.update("""
+                    INSERT INTO mercato_ordering.order_status_history
+                        (order_id, order_version, from_status, to_status, trigger_code, actor_type, actor_id,
+                         reason, correlation_id, occurred_at)
+                    VALUES (?, 4, 'PREPARING', 'SHIPPED', 'SHIP', 'STAFF', 'staff_01', NULL, 'corr-seed', ?)
+                    """, orderId, Timestamp.from(shippedAt));
+        }
+        return new SeededOrder(orderId, orderNo, checkoutId);
+    }
+
+    private HttpResponse<String> get(String path, String token) {
+        try {
+            var builder = HttpRequest.newBuilder(URI.create("http://localhost:" + port + path)).GET();
+            if (token != null) {
+                builder.header("Authorization", "Bearer " + token);
+            }
+            return HTTP.send(builder.build(), HttpResponse.BodyHandlers.ofString());
+        } catch (Exception ex) {
+            throw new IllegalStateException(ex);
+        }
+    }
+
+    private JsonNode assertProblem(HttpResponse<String> response, int status, String code) {
+        assertThat(response.statusCode()).as(response.body()).isEqualTo(status);
+        assertThat(response.headers().firstValue("Content-Type").orElse("")).startsWith("application/problem+json");
+        assertThat(response.headers().firstValue("Cache-Control").orElse("")).contains("no-store");
+        assertThat(response.headers().firstValue("X-Correlation-Id").orElse("")).isNotBlank();
+        JsonNode body = json.readTree(response.body());
+        assertThat(body.get("code").asString()).isEqualTo(code);
+        assertThat(body.get("correlationId").asString()).isNotBlank();
+        return body;
+    }
+
+    @Test
+    void enforcesAuthenticationRealmAndAccountStatus() {
+        // 401 unauthenticated
+        assertProblem(get(ORDERS, null), 401, "UNAUTHENTICATED");
+        assertProblem(get(ORDERS + "/ord_001", null), 401, "UNAUTHENTICATED");
+
+        // 403 staff token calling buyer endpoint
+        String staffId = UUID.randomUUID().toString();
+        new AccountRows(jdbc).create(staffId, "STAFF", "ACTIVE", "OPS_ADMIN");
+        String staffToken = TestTokens.staff(staffId, "OPS_ADMIN");
+        assertProblem(get(ORDERS, staffToken), 403, "FORBIDDEN");
+        assertProblem(get(ORDERS + "/ord_001", staffToken), 403, "FORBIDDEN");
+
+        // 403 suspended buyer
+        String suspendedId = UUID.randomUUID().toString();
+        new AccountRows(jdbc).create(suspendedId, "BUYER", "SUSPENDED", "BUYER");
+        String suspendedToken = TestTokens.buyer(suspendedId, "BUYER");
+        assertProblem(get(ORDERS, suspendedToken), 403, "ACCOUNT_NOT_ACTIVE");
+        assertProblem(get(ORDERS + "/ord_001", suspendedToken), 403, "ACCOUNT_NOT_ACTIVE");
+    }
+
+    @Test
+    void listsAndGetsBuyerOrdersWithNoStoreAndZeroPiiInLogs() {
+        Buyer buyerA = activeBuyer();
+        Buyer buyerB = activeBuyer();
+
+        String sentinelName = "機密收件人XYZ";
+        String sentinelPhone = "0987654321";
+        String sentinelAddress = "台北市測試區絕密路999號";
+
+        Instant t1 = Instant.parse("2027-01-02T05:00:00Z");
+        SeededOrder order1 = seedOrder(buyerA.id(), t1, "PENDING_PAYMENT", sentinelName, sentinelPhone, sentinelAddress, false);
+        SeededOrder order2 = seedOrder(buyerA.id(), t1.plusSeconds(30), "CANCELLING", sentinelName, sentinelPhone, sentinelAddress, true);
+        SeededOrder order3 = seedOrder(buyerA.id(), t1.plusSeconds(60), "SHIPPED", sentinelName, sentinelPhone, sentinelAddress, false);
+
+        Logger orderingLogger = (Logger) LoggerFactory.getLogger("io.github.joe830507.mercato.ordering");
+        ListAppender<ILoggingEvent> logAppender = new ListAppender<>();
+        logAppender.start();
+        orderingLogger.addAppender(logAppender);
+
+        try {
+            // Page 1 (size=2)
+            HttpResponse<String> listResp1 = get(ORDERS + "?size=2", buyerA.token());
+            assertThat(listResp1.statusCode()).isEqualTo(200);
+            assertThat(listResp1.headers().firstValue("Cache-Control").orElse("")).contains("no-store");
+            assertThat(listResp1.headers().firstValue("X-Correlation-Id").orElse("")).isNotBlank();
+            JsonNode page1 = json.readTree(listResp1.body());
+            assertThat(page1.get("hasMore").asBoolean()).isTrue();
+            assertThat(page1.get("items").size()).isEqualTo(2);
+            assertThat(page1.get("items").get(0).get("orderId").asString()).isEqualTo(order3.orderId());
+            assertThat(page1.get("items").get(0).has("recipient")).isFalse();
+            assertThat(page1.get("items").get(1).get("orderId").asString()).isEqualTo(order2.orderId());
+
+            String nextCursor = page1.get("nextCursor").asString();
+
+            // Page 2 with cursor
+            HttpResponse<String> listResp2 = get(
+                    ORDERS + "?size=2&cursor=" + URLEncoder.encode(nextCursor, StandardCharsets.UTF_8), buyerA.token());
+            assertThat(listResp2.statusCode()).isEqualTo(200);
+            JsonNode page2 = json.readTree(listResp2.body());
+            assertThat(page2.get("hasMore").asBoolean()).isFalse();
+            assertThat(page2.get("nextCursor").isNull()).isTrue();
+            assertThat(page2.get("items").size()).isEqualTo(1);
+            assertThat(page2.get("items").get(0).get("orderId").asString()).isEqualTo(order1.orderId());
+
+            // Cross-buyer cursor reuse rejected with 400 INVALID_CURSOR
+            JsonNode crossCursorProblem = assertProblem(
+                    get(ORDERS + "?size=2&cursor=" + URLEncoder.encode(nextCursor, StandardCharsets.UTF_8), buyerB.token()),
+                    400, "INVALID_REQUEST");
+            assertThat(crossCursorProblem.at("/details/errors/0/field").asString()).isEqualTo("cursor");
+            assertThat(crossCursorProblem.at("/details/errors/0/code").asString()).isEqualTo("INVALID_CURSOR");
+
+            // Detail of staff-cancelled order: checkoutId, paymentDeadlineAt, totalAmountMinor, recipient, PLATFORM cancellation
+            HttpResponse<String> detailResp = get(ORDERS + "/" + order2.orderId(), buyerA.token());
+            assertThat(detailResp.statusCode()).isEqualTo(200);
+            assertThat(detailResp.headers().firstValue("Cache-Control").orElse("")).contains("no-store");
+            JsonNode detail = json.readTree(detailResp.body());
+            assertThat(detail.get("checkoutId").asString()).isEqualTo(order2.checkoutId());
+            assertThat(detail.get("paymentDeadlineAt").asString()).isNotBlank();
+            assertThat(detail.get("totalAmountMinor").asLong()).isEqualTo(128000L);
+            assertThat(detail.at("/recipient/name").asString()).isEqualTo(sentinelName);
+            assertThat(detail.at("/recipient/phone").asString()).isEqualTo(sentinelPhone);
+            assertThat(detail.at("/recipient/address").asString()).isEqualTo(sentinelAddress);
+            assertThat(detail.at("/cancellation/cancelledBy").asString()).isEqualTo("PLATFORM");
+            assertThat(detail.at("/cancellation/reason").isNull()).isTrue();
+            assertThat(detailResp.body()).doesNotContain("Secret internal staff reason").doesNotContain("staff_secret_01");
+
+            // History entries contain ONLY status and occurredAt
+            for (JsonNode entry : detail.get("history")) {
+                assertThat(entry.propertyNames()).containsExactlyInAnyOrder("status", "occurredAt");
+            }
+
+            // Cross-account isolation: Buyer B gets 404 for Buyer A's orderId and empty list for Buyer A's orderNo
+            assertProblem(get(ORDERS + "/" + order1.orderId(), buyerB.token()), 404, "NOT_FOUND");
+            HttpResponse<String> crossOrderNo = get(ORDERS + "?orderNo=" + order1.orderNo(), buyerB.token());
+            assertThat(crossOrderNo.statusCode()).isEqualTo(200);
+            assertThat(json.readTree(crossOrderNo.body()).get("items").size()).isZero();
+
+            // Zero recipient PII in ordering logs
+            List<String> loggedMessages = logAppender.list.stream()
+                    .map(ILoggingEvent::getFormattedMessage)
+                    .toList();
+            assertThat(loggedMessages).noneSatisfy(msg -> assertThat(msg)
+                    .containsAnyOf(sentinelName, sentinelPhone, sentinelAddress));
+        } finally {
+            orderingLogger.detachAppender(logAppender);
+            logAppender.stop();
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"ord.bad", "ord%20bad", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"})
+    void rejectsInvalidOrderIdPathParameterWith400WithoutEchoingInput(String badOrderId) {
+        Buyer buyer = activeBuyer();
+        HttpResponse<String> resp = get(ORDERS + "/" + badOrderId, buyer.token());
+        JsonNode problem = assertProblem(resp, 400, "INVALID_REQUEST");
+        assertThat(problem.at("/details/errors/0/field").asString()).isEqualTo("orderId");
+        assertThat(problem.at("/details/errors/0/code").asString()).isEqualTo("INVALID_FORMAT");
+        assertThat(problem.at("/details/errors/0/reason").asString()).doesNotContain(badOrderId);
+    }
+
+    @Test
+    void validatesQueryParametersWithStructuredFieldErrors() {
+        Buyer buyer = activeBuyer();
+
+        JsonNode badSize0 = assertProblem(get(ORDERS + "?size=0", buyer.token()), 400, "INVALID_REQUEST");
+        assertThat(badSize0.at("/details/errors/0/field").asString()).isEqualTo("size");
+        assertThat(badSize0.at("/details/errors/0/code").asString()).isEqualTo("INVALID_VALUE");
+
+        JsonNode badSize101 = assertProblem(get(ORDERS + "?size=101", buyer.token()), 400, "INVALID_REQUEST");
+        assertThat(badSize101.at("/details/errors/0/field").asString()).isEqualTo("size");
+        assertThat(badSize101.at("/details/errors/0/code").asString()).isEqualTo("INVALID_VALUE");
+
+        JsonNode badSizeAlpha = assertProblem(get(ORDERS + "?size=abc", buyer.token()), 400, "INVALID_REQUEST");
+        assertThat(badSizeAlpha.at("/details/errors/0/field").asString()).isEqualTo("size");
+        assertThat(badSizeAlpha.at("/details/errors/0/code").asString()).isEqualTo("INVALID_VALUE");
+        assertThat(badSizeAlpha.at("/details/errors/0/reason").asString()).doesNotContain("abc");
+
+        JsonNode badStatus = assertProblem(get(ORDERS + "?status=BOGUS", buyer.token()), 400, "INVALID_REQUEST");
+        assertThat(badStatus.at("/details/errors/0/field").asString()).isEqualTo("status");
+        assertThat(badStatus.at("/details/errors/0/code").asString()).isEqualTo("INVALID_VALUE");
+        assertThat(badStatus.at("/details/errors/0/reason").asString()).doesNotContain("BOGUS");
+
+        String longOrderNo = "X".repeat(65);
+        JsonNode badOrderNo = assertProblem(get(ORDERS + "?orderNo=" + longOrderNo, buyer.token()), 400, "INVALID_REQUEST");
+        assertThat(badOrderNo.at("/details/errors/0/field").asString()).isEqualTo("orderNo");
+        assertThat(badOrderNo.at("/details/errors/0/code").asString()).isEqualTo("INVALID_FORMAT");
+        assertThat(badOrderNo.at("/details/errors/0/reason").asString()).doesNotContain(longOrderNo);
+
+        JsonNode badCursor = assertProblem(get(ORDERS + "?cursor=tampered-val", buyer.token()), 400, "INVALID_REQUEST");
+        assertThat(badCursor.at("/details/errors/0/field").asString()).isEqualTo("cursor");
+        assertThat(badCursor.at("/details/errors/0/code").asString()).isEqualTo("INVALID_CURSOR");
+        assertThat(badCursor.at("/details/errors/0/reason").asString()).doesNotContain("tampered-val");
+    }
+
+    @Test
+    void returns503WithNoStoreAndNoSqlLeakWhenQueryExceedsStatementTimeout() throws Exception {
+        Buyer buyer = activeBuyer();
+        try (Connection lockConn = dataSource.getConnection()) {
+            lockConn.setAutoCommit(false);
+            try (Statement stmt = lockConn.createStatement()) {
+                stmt.execute("LOCK TABLE mercato_ordering.orders IN ACCESS EXCLUSIVE MODE");
+
+                Instant start = Instant.now();
+                HttpResponse<String> response = get(ORDERS, buyer.token());
+                Duration elapsed = Duration.between(start, Instant.now());
+
+                assertProblem(response, 503, "SERVICE_UNAVAILABLE");
+                assertThat(elapsed).isBetween(Duration.ofSeconds(4), Duration.ofSeconds(15));
+                assertThat(response.body())
+                        .doesNotContainIgnoringCase("SELECT")
+                        .doesNotContainIgnoringCase("mercato_ordering")
+                        .doesNotContainIgnoringCase("statement timeout")
+                        .doesNotContainIgnoringCase("canceling statement");
+            } finally {
+                lockConn.rollback();
+            }
+        }
+    }
+}
