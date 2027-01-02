@@ -485,17 +485,20 @@ class OrderStateMachineTest extends OrderingTestBase {
     }
 
     @Test
-    void cancelVsShipRaceArbitratesCleanlyAcrossTwentyRounds() throws Exception {
+    void cancelVsShipRaceArbitratesCleanlyAcrossOneHundredRounds() throws Exception {
         ExecutorService pool = Executors.newFixedThreadPool(2);
         try {
-            for (int round = 0; round < 20; round++) {
+            for (int round = 0; round < 100; round++) {
                 SeededOrder order = seedOrderInStatus(PREPARING);
                 int baseOutboxCount = outboxEventsForCheckout(order.checkoutId()).size();
                 CyclicBarrier barrier = new CyclicBarrier(2);
 
+                boolean staff = round % 2 == 0;
                 Callable<OrderTransitionResult> cancelTask = () -> {
                     barrier.await(5, TimeUnit.SECONDS);
-                    return stateMachine.transition(OrderTransitionRequest.buyerCancel(
+                    return stateMachine.transition(staff
+                            ? OrderTransitionRequest.staffCancel(order.orderId(), STAFF, "staff cancel race", "corr-staff")
+                            : OrderTransitionRequest.buyerCancel(
                             order.orderId(), order.buyerId(), "buyer cancel race", "corr-cancel-" + order.orderId()));
                 };
                 Callable<OrderTransitionResult> shipTask = () -> {

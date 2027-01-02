@@ -14,15 +14,16 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ProblemDetail;
 import org.springframework.http.ResponseEntity;
+import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.transaction.TransactionException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 
 /**
- * RFC 9457 problem handler scoped to {@link BuyerOrderController};
+ * RFC 9457 problems for order reads and fulfillment operations.
  * security and fallback errors are handled by IAM's advice.
  */
-@RestControllerAdvice(assignableTypes = BuyerOrderController.class)
+@RestControllerAdvice(assignableTypes = {BuyerOrderController.class, AdminOrderController.class, FulfillmentController.class})
 @Order(Ordered.HIGHEST_PRECEDENCE)
 class BuyerOrderExceptionHandler {
 
@@ -31,9 +32,23 @@ class BuyerOrderExceptionHandler {
     @ExceptionHandler(BuyerOrderProblem.class)
     ResponseEntity<ProblemDetail> handleProblem(BuyerOrderProblem ex) {
         if (ex.status() == HttpStatus.SERVICE_UNAVAILABLE) {
-            log.error("Buyer order query unavailable (correlation_id={})", CorrelationId.current(), ex.getCause());
+            log.error("Order operation unavailable correlation_id={} {}",
+                    CorrelationId.current(), OrderFailureLog.describe(ex.getCause()));
         }
         return problem(ex.status(), ex.code(), ex.getMessage(), ex.details());
+    }
+
+    @ExceptionHandler(HttpMessageNotReadableException.class)
+    ResponseEntity<ProblemDetail> malformedBody() {
+        return problem(HttpStatus.BAD_REQUEST, "INVALID_REQUEST", "Invalid shipment body", Map.of());
+    }
+
+    // A failed commit can leave the outcome unknown. Do not advertise a retryable database failure.
+    @ExceptionHandler(OrderStateMachine.UnknownCommit.class)
+    ResponseEntity<ProblemDetail> transactionFailure(OrderStateMachine.UnknownCommit failure) {
+        log.error("Order UNKNOWN_COMMIT correlation_id={} {}",
+                CorrelationId.current(), OrderFailureLog.describe(failure));
+        return problem(HttpStatus.INTERNAL_SERVER_ERROR, "INTERNAL_ERROR", "Order transaction failed", Map.of());
     }
 
     @ExceptionHandler({
