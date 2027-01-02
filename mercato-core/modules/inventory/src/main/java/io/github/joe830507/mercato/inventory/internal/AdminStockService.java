@@ -9,6 +9,8 @@ import io.github.joe830507.mercato.iam.api.AuthenticatedActor;
 import io.github.joe830507.mercato.inventory.api.StockAdjustment;
 import io.github.joe830507.mercato.inventory.internal.StockInput.Request;
 import io.github.joe830507.mercato.inventory.internal.jooq.tables.records.StockMovementRecord;
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.MeterRegistry;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
@@ -27,14 +29,16 @@ class AdminStockService {
     private final CatalogModuleApi catalog;
     private final ActorContext actors;
     private final AuditLogWriter audit;
+    private final Counter auditWriteFailed;
     private final TransactionTemplate transaction;
 
     AdminStockService(InventoryService inventory, CatalogModuleApi catalog, ActorContext actors,
-                      AuditLogWriter audit, PlatformTransactionManager manager) {
+                      AuditLogWriter audit, PlatformTransactionManager manager, MeterRegistry meterRegistry) {
         this.inventory = inventory;
         this.catalog = catalog;
         this.actors = actors;
         this.audit = audit;
+        this.auditWriteFailed = meterRegistry.counter("mercato_audit_write_failed_total");
         this.transaction = new TransactionTemplate(manager);
     }
 
@@ -67,6 +71,7 @@ class AdminStockService {
                 audit.recordDenied(entry.metadata(Map.of("delta", request.delta(), "adjustmentId", request.key(),
                         "code", rejected.code)).build());
             } catch (RuntimeException failure) {
+                auditWriteFailed.increment();
                 log.error("AUDIT_WRITE_FAILURE: STOCK_ADJUST denied (correlation_id={})", actor.correlationId(), failure);
             }
             throw rejected;

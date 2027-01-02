@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import io.github.joe830507.mercato.inventory.api.InventoryModuleApi;
 import io.github.joe830507.mercato.inventory.api.ReservationLine;
 import io.github.joe830507.mercato.libs.testsupport.MercatoContainers;
+import io.micrometer.core.instrument.MeterRegistry;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -72,6 +73,9 @@ class AdminStockIntegrationTest {
 
     @Autowired
     private InventoryModuleApi inventory;
+
+    @Autowired
+    private MeterRegistry meters;
 
     private String actor;
     private String token;
@@ -197,6 +201,30 @@ class AdminStockIntegrationTest {
         adjust(retry, -7, 200);
         assertThat(audits(sku)).containsExactlyInAnyOrder("SUCCESS:", "SUCCESS:", "SUCCESS:", "SUCCESS:",
                 "DENIED:IDEMPOTENCY_KEY_CONFLICT", "DENIED:INSUFFICIENT_STOCK");
+    }
+
+    @Test
+    void deniedAuditFailureCountsOnceAndPreservesTheStockRefusal() throws Exception {
+        adjust(id(), 2, 200);
+        JsonNode stock = get("/" + sku);
+        JsonNode movements = get("/" + sku + "/movements");
+        var failures = meters.get("mercato_audit_write_failed_total").counter();
+        double baseline = failures.count();
+        jdbc.execute("""
+                ALTER TABLE mercato_iam.audit_logs ADD CONSTRAINT fail_stock_denied
+                CHECK (action <> 'STOCK_ADJUST' OR outcome <> 'DENIED') NOT VALID
+                """);
+        try {
+            JsonNode refusal = adjust(id(), -3, 409);
+            assertThat(refusal.get("code").asString()).isEqualTo("INSUFFICIENT_STOCK");
+            assertThat(refusal.get("details").get("availableQty").asInt()).isEqualTo(2);
+        } finally {
+            jdbc.execute("ALTER TABLE mercato_iam.audit_logs DROP CONSTRAINT fail_stock_denied");
+        }
+        assertThat(failures.count()).isEqualTo(baseline + 1);
+        assertThat(get("/" + sku)).isEqualTo(stock);
+        assertThat(get("/" + sku + "/movements")).isEqualTo(movements);
+        assertThat(audits(sku)).containsExactly("SUCCESS:");
     }
 
     @Test
