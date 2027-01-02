@@ -12,11 +12,15 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.sql.Connection;
+import java.sql.Statement;
 import java.sql.Timestamp;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
+import javax.sql.DataSource;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -78,6 +82,9 @@ class BuyerOrderIntegrationTest {
 
     @Autowired
     JdbcTemplate jdbc;
+
+    @Autowired
+    DataSource dataSource;
 
     @Autowired
     ObjectMapper json;
@@ -404,5 +411,30 @@ class BuyerOrderIntegrationTest {
         assertThat(badCursor.at("/details/errors/0/field").asString()).isEqualTo("cursor");
         assertThat(badCursor.at("/details/errors/0/code").asString()).isEqualTo("INVALID_CURSOR");
         assertThat(badCursor.at("/details/errors/0/reason").asString()).doesNotContain("tampered-val");
+    }
+
+    @Test
+    void returns503WithNoStoreAndNoSqlLeakWhenQueryExceedsStatementTimeout() throws Exception {
+        Buyer buyer = activeBuyer();
+        try (Connection lockConn = dataSource.getConnection()) {
+            lockConn.setAutoCommit(false);
+            try (Statement stmt = lockConn.createStatement()) {
+                stmt.execute("LOCK TABLE mercato_ordering.orders IN ACCESS EXCLUSIVE MODE");
+
+                Instant start = Instant.now();
+                HttpResponse<String> response = get(ORDERS, buyer.token());
+                Duration elapsed = Duration.between(start, Instant.now());
+
+                assertProblem(response, 503, "SERVICE_UNAVAILABLE");
+                assertThat(elapsed).isBetween(Duration.ofSeconds(4), Duration.ofSeconds(15));
+                assertThat(response.body())
+                        .doesNotContainIgnoringCase("SELECT")
+                        .doesNotContainIgnoringCase("mercato_ordering")
+                        .doesNotContainIgnoringCase("statement timeout")
+                        .doesNotContainIgnoringCase("canceling statement");
+            } finally {
+                lockConn.rollback();
+            }
+        }
     }
 }

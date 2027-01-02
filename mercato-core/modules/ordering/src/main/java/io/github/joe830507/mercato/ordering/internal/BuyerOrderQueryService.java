@@ -29,8 +29,9 @@ import tools.jackson.databind.ObjectMapper;
 
 /**
  * Read-only query service for buyer order list and detail (OR4b).
- * Runs inside a read-only {@code READ COMMITTED} transaction bounded by a 10s transaction timeout
- * and a 5s {@code statement_timeout} (docs/design/ordering.md Section 9).
+ * Runs inside a read-only {@code REPEATABLE READ} transaction bounded by a 10s transaction timeout
+ * and a 5s {@code statement_timeout} (docs/design/ordering.md Section 9), so multi-statement
+ * reads (order, items, recipient, history) always observe one consistent snapshot.
  */
 @Service
 class BuyerOrderQueryService {
@@ -52,7 +53,7 @@ class BuyerOrderQueryService {
         this.objectMapper = objectMapper;
         this.readTransaction = new TransactionTemplate(transactionManager);
         this.readTransaction.setReadOnly(true);
-        this.readTransaction.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
+        this.readTransaction.setIsolationLevel(TransactionDefinition.ISOLATION_REPEATABLE_READ);
         this.readTransaction.setTimeout(READ_TX_TIMEOUT_SECONDS);
     }
 

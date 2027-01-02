@@ -15,6 +15,8 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpStatus;
 
@@ -358,5 +360,47 @@ class BuyerOrderQueryServiceTest extends OrderingTestBase {
                 .doesNotContain("機密姓名")
                 .doesNotContain("0987654321")
                 .doesNotContain("機密路999號");
+    }
+
+    @Test
+    void getOrderReadsConsistentRepeatableReadSnapshotAcrossConcurrentTransition() {
+        String buyerId = newId("acc_buyer");
+        Instant now = Instant.parse("2027-01-02T05:00:00Z");
+        FullSeededOrder order = seedFullOrder(buyerId, newId("ord"), now, OrderStatus.PENDING_PAYMENT, false, 1);
+
+        AtomicBoolean mutatedConcurrently = new AtomicBoolean(false);
+        BuyerOrderQueryRepository concurrentHookRepo = new BuyerOrderQueryRepository(DSL_CONTEXT) {
+            @Override
+            List<StatusHistoryRow> findOrderStatusHistory(String orderId) {
+                if (mutatedConcurrently.compareAndSet(false, true)) {
+                    // Commit a status transition on a separate connection after orders row was already read
+                    CompletableFuture.runAsync(() -> {
+                        OrderTransitionResult result = stateMachine.transition(
+                                OrderTransitionRequest.buyerCancel(
+                                        orderId, buyerId, "Concurrent cancel during detail read", "corr-concurrent"));
+                        assertThat(result.outcome()).isEqualTo(OrderTransitionResult.Outcome.TRANSITIONED);
+                    }).join();
+                }
+                return super.findOrderStatusHistory(orderId);
+            }
+        };
+        BuyerOrderQueryService hookedService = new BuyerOrderQueryService(
+                concurrentHookRepo, OBJECT_MAPPER, TRANSACTIONS);
+
+        // Snapshot taken on first query (findBuyerOrder) stays consistent for findOrderStatusHistory
+        BuyerOrderDetail snapshot = hookedService.getOrder(buyerId, order.orderId());
+        assertThat(mutatedConcurrently).isTrue();
+        assertThat(snapshot.status()).isEqualTo(OrderStatus.PENDING_PAYMENT);
+        assertThat(snapshot.history()).extracting(BuyerOrderResponses.BuyerOrderHistoryEntry::status)
+                .containsExactly(OrderStatus.PENDING_PAYMENT);
+        assertThat(snapshot.cancellation()).isNull();
+
+        // A subsequent read observes the committed cancellation consistently
+        BuyerOrderDetail afterCommit = buyerQueryService.getOrder(buyerId, order.orderId());
+        assertThat(afterCommit.status()).isEqualTo(OrderStatus.CANCELLED);
+        assertThat(afterCommit.history()).extracting(BuyerOrderResponses.BuyerOrderHistoryEntry::status)
+                .containsExactly(OrderStatus.PENDING_PAYMENT, OrderStatus.CANCELLED);
+        assertThat(afterCommit.cancellation()).isNotNull();
+        assertThat(afterCommit.cancellation().cancelledBy()).isEqualTo(CancelledBy.BUYER);
     }
 }
