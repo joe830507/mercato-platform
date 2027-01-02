@@ -13,3 +13,8 @@ mercato:
     metrics-sample-interval: 1d
     reconcile:
       initial-delay: 1d
+  ordering:
+    # Same reason: keep the beans wired, but do not poll against a stopped test database
+    metrics-sample-interval: 1d
+    expiry-scan:
+      interval: 1d
