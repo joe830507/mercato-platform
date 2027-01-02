@@ -1,5 +1,6 @@
 package io.github.joe830507.mercato.libs.outbox;
 
+import io.opentelemetry.api.OpenTelemetry;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -47,6 +48,7 @@ public class InProcessEventPublisher implements EventPublisher {
 
     private final TransactionTemplate consumerRequiresNewTx;
     private final JdbcOperations jdbcOperations;
+    private final ConsumerTracing tracing;
     private final Map<String, List<EventConsumer>> topicConsumers = new ConcurrentHashMap<>();
     private final List<EventConsumer> allTopicConsumers = new CopyOnWriteArrayList<>();
 
@@ -64,6 +66,15 @@ public class InProcessEventPublisher implements EventPublisher {
             PlatformTransactionManager transactionManager,
             JdbcOperations jdbcOperations
     ) {
+        this(transactionManager, jdbcOperations, OpenTelemetry.noop());
+    }
+
+    InProcessEventPublisher(
+            PlatformTransactionManager transactionManager,
+            JdbcOperations jdbcOperations,
+            OpenTelemetry telemetry
+    ) {
+        this.tracing = new ConsumerTracing(telemetry);
         Objects.requireNonNull(transactionManager, "transactionManager must not be null");
         this.jdbcOperations = Objects.requireNonNull(jdbcOperations, "jdbcOperations must not be null");
         this.consumerRequiresNewTx = new TransactionTemplate(transactionManager);
@@ -102,10 +113,10 @@ public class InProcessEventPublisher implements EventPublisher {
     }
 
     private void invokeInIsolatedTransaction(EventConsumer consumer, OutboxEvent event) {
-        consumerRequiresNewTx.executeWithoutResult(status -> {
+        tracing.consume(event, () -> consumerRequiresNewTx.executeWithoutResult(status -> {
             consumer.accept(event);
             // Detect PostgreSQL 25P02 aborted transaction if consumer swallowed a SQL exception.
             jdbcOperations.queryForObject("SELECT 1", Integer.class);
-        });
+        }));
     }
 }

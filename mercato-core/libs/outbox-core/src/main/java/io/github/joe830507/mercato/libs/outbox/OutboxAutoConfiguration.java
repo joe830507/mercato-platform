@@ -3,6 +3,7 @@ package io.github.joe830507.mercato.libs.outbox;
 import io.github.joe830507.mercato.libs.eventenvelope.UuidV7Generator;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import io.opentelemetry.api.OpenTelemetry;
 import java.time.Clock;
 import javax.sql.DataSource;
 import org.springframework.beans.factory.ObjectProvider;
@@ -43,9 +44,11 @@ public class OutboxAutoConfiguration {
     @ConditionalOnMissingBean(EventPublisher.class)
     public InProcessEventPublisher inProcessEventPublisher(
             PlatformTransactionManager transactionManager,
-            NamedParameterJdbcTemplate jdbcTemplate
+            NamedParameterJdbcTemplate jdbcTemplate,
+            ObjectProvider<OpenTelemetry> telemetry
     ) {
-        return new InProcessEventPublisher(transactionManager, jdbcTemplate);
+        return new InProcessEventPublisher(transactionManager, jdbcTemplate.getJdbcOperations(),
+                telemetry.getIfAvailable(OpenTelemetry::noop));
     }
 
     @Bean

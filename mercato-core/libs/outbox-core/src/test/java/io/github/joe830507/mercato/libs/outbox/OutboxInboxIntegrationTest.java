@@ -13,11 +13,17 @@ import io.github.joe830507.mercato.libs.eventenvelope.EventTopics;
 import io.github.joe830507.mercato.libs.eventenvelope.UuidV7Generator;
 import io.github.joe830507.mercato.libs.testsupport.MercatoContainers;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import io.opentelemetry.api.OpenTelemetry;
 import io.opentelemetry.api.trace.Span;
 import io.opentelemetry.api.trace.SpanContext;
 import io.opentelemetry.api.trace.TraceFlags;
 import io.opentelemetry.api.trace.TraceState;
+import io.opentelemetry.context.Context;
 import io.opentelemetry.context.Scope;
+import io.opentelemetry.sdk.OpenTelemetrySdk;
+import io.opentelemetry.sdk.testing.exporter.InMemorySpanExporter;
+import io.opentelemetry.sdk.trace.SdkTracerProvider;
+import io.opentelemetry.sdk.trace.export.SimpleSpanProcessor;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.OffsetDateTime;
@@ -43,6 +49,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.postgresql.ds.PGSimpleDataSource;
 import org.slf4j.LoggerFactory;
+import org.slf4j.MDC;
+import org.springframework.beans.factory.support.StaticListableBeanFactory;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
@@ -1986,6 +1994,73 @@ class OutboxInboxIntegrationTest {
                 status, nextRetryAt, occurredAt, occurredAt
         );
         return Objects.requireNonNull(seq);
+    }
+
+    @Test
+    void relayRestoresThePollerBetweenFailureUntracedDeliveryAndRetry() {
+        OutboxEvent first = writeInTrace(TraceFlags.getSampled(), untracedEnvelope());
+        InMemorySpanExporter exporter = InMemorySpanExporter.create();
+        Map<String, String> previous = MDC.getCopyOfContextMap();
+        try (OpenTelemetrySdk sdk = OpenTelemetrySdk.builder()
+                .setTracerProvider(SdkTracerProvider.builder()
+                        .addSpanProcessor(SimpleSpanProcessor.create(exporter)).build())
+                .build()) {
+            var beans = new StaticListableBeanFactory(Map.of("telemetry", sdk));
+            InProcessEventPublisher publisher = new OutboxAutoConfiguration().inProcessEventPublisher(
+                    txManager, namedJdbcTemplate, beans.getBeanProvider(OpenTelemetry.class));
+            List<SpanContext> calls = new ArrayList<>();
+            publisher.subscribe(EventTopics.ORDER_EVENTS_V1, event -> {
+                calls.add(Span.current().getSpanContext());
+                MDC.put("consumer", "topic");
+                if (calls.size() == 1) {
+                    throw new IllegalStateException("first attempt");
+                }
+            });
+            publisher.subscribeAll(event -> {
+                assertThat(MDC.get("consumer")).isNull();
+                calls.add(Span.current().getSpanContext());
+            });
+            OutboxRelay relay = new OutboxRelay(namedJdbcTemplate, txManager, publisher, clock, meterRegistry, properties);
+            Span poller = sdk.getTracer("test").spanBuilder("poll").startSpan();
+            Map<String, String> outer = Map.of("correlation_id", "scheduler");
+            MDC.setContextMap(outer);
+            try (Scope ignored = poller.makeCurrent()) {
+                Context before = Context.current();
+                relay.pollOnce();
+                assertThat(loadEvent(first.eventId()).retryCount()).isOne();
+                assertThat(Context.current()).isSameAs(before);
+                assertThat(MDC.getCopyOfContextMap()).isEqualTo(outer);
+                OutboxEvent second;
+                try (Scope root = Context.root().makeCurrent()) {
+                    second = writeInTx(EventTopics.ORDER_EVENTS_V1, untracedEnvelope());
+                }
+                relay.pollOnce();
+                assertThat(loadEvent(second.eventId()).status()).isEqualTo(OutboxStatus.PUBLISHED);
+                clock.advance(Duration.ofSeconds(11));
+                relay.pollOnce();
+                assertThat(loadEvent(first.eventId()).status()).isEqualTo(OutboxStatus.PUBLISHED);
+                assertThat(Context.current()).isSameAs(before);
+                assertThat(MDC.getCopyOfContextMap()).isEqualTo(outer);
+
+                var spans = exporter.getFinishedSpanItems();
+                assertThat(spans).hasSize(5);
+                assertThat(spans).extracting(span -> span.getSpanContext()).containsExactlyElementsOf(calls);
+                assertThat(calls).extracting(SpanContext::getSpanId).doesNotHaveDuplicates();
+                for (int i : List.of(0, 3, 4)) {
+                    assertThat(spans.get(i).getTraceId()).isEqualTo(TRACE_ID);
+                    assertThat(spans.get(i).getParentSpanId()).isEqualTo(SPAN_ID);
+                    assertThat(spans.get(i).getParentSpanContext().isRemote()).isTrue();
+                }
+                assertThat(spans.subList(1, 3)).allSatisfy(span -> {
+                    assertThat(span.getParentSpanContext().isValid()).isFalse();
+                    assertThat(span.getTraceId()).isNotIn(TRACE_ID, poller.getSpanContext().getTraceId());
+                });
+            } finally {
+                poller.end();
+            }
+        } finally {
+            MDC.setContextMap(previous);
+        }
     }
 
     @Test
